@@ -560,7 +560,7 @@ describe('noteService', () => {
       await attachmentRepository.storeBlob('drawing', new ArrayBuffer(4));
       const before = await noteWithHistory();
 
-      const restored = await noteService.restoreNoteVersion(before.id, 1);
+      const restored = await noteService.restoreNoteVersion(before.id, `${before.id}:1`);
 
       expect(await noteRepository.getById(before.id)).toEqual(restored);
       expect(await textOf(before.id)).toBe('then');
@@ -576,11 +576,11 @@ describe('noteService', () => {
       const { version: savedAs } = await noteRepository.getById(id) as Note;
       expect((await historyOf(id)).map(v => v.version)).toEqual([1, savedAs]);
 
-      const restored = await noteService.restoreNoteVersion(id, 1);
+      const restored = await noteService.restoreNoteVersion(id, `${id}:1`);
 
       expect((await historyOf(id)).map(v => v.version)).toEqual([1, savedAs]);
       expect([1, savedAs]).not.toContain(restored.version);
-      await noteService.restoreNoteVersion(id, savedAs);
+      await noteService.restoreNoteVersion(id, `${id}:${savedAs}`);
       expect(await textOf(id)).toBe('now');
     });
 
@@ -592,7 +592,7 @@ describe('noteService', () => {
         const { id } = await noteWithHistory();
         await noteRepository.update({ ...await noteRepository.getById(id) as Note, attachments: [attachment] }, false, true);
 
-        await noteService.restoreNoteVersion(id, 1);
+        await noteService.restoreNoteVersion(id, `${id}:1`);
 
         expect(await textOf(id)).toBe('then');
         expect((await noteRepository.getById(id))?.attachments).toEqual([attachment]);
@@ -610,7 +610,7 @@ describe('noteService', () => {
         await versionRepository.createVersion({ ...note, version: 5, content: 'x', attachments: [attachment, lost] }, METADATA);
         const history = await historyOf(id);
 
-        await expect(noteService.restoreNoteVersion(id, 5)).rejects.toMatchObject({ count: 1, reason });
+        await expect(noteService.restoreNoteVersion(id, `${id}:5`)).rejects.toMatchObject({ count: 1, reason });
 
         expect(await noteRepository.getById(id)).toEqual(note);
         expect(await historyOf(id)).toEqual(history);
@@ -625,7 +625,7 @@ describe('noteService', () => {
         return 'repaired';
       });
 
-      await noteService.restoreNoteVersion(id, 1);
+      await noteService.restoreNoteVersion(id, `${id}:1`);
 
       const kept = (await historyOf(id))[1];
       expect(await cryptoService.decryptText(JSON.parse(kept.content), masterKey)).toBe('edited meanwhile');
@@ -635,7 +635,7 @@ describe('noteService', () => {
     describe('changes nothing, history included, when', () => {
       async function expectRefused(id: string, version: number, error: new (...args: never[]) => Error) {
         const [note, history] = [await noteRepository.getById(id), await historyOf(id)];
-        await expect(noteService.restoreNoteVersion(id, version)).rejects.toBeInstanceOf(error);
+        await expect(noteService.restoreNoteVersion(id, `${id}:${version}`)).rejects.toBeInstanceOf(error);
         expect(await noteRepository.getById(id)).toEqual(note);
         expect(await historyOf(id)).toEqual(history);
       }
@@ -665,7 +665,7 @@ describe('noteService', () => {
         });
         const history = await historyOf(id);
 
-        await expect(noteService.restoreNoteVersion(id, 1)).rejects.toBeInstanceOf(NoteReadOnlyError);
+        await expect(noteService.restoreNoteVersion(id, `${id}:1`)).rejects.toBeInstanceOf(NoteReadOnlyError);
 
         expect(await textOf(id)).toBe('now');
         expect(await historyOf(id)).toEqual(history);

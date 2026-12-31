@@ -206,7 +206,8 @@
     "noteCopied": "Note copiée dans le presse-papiers",
     "saveFailed": "Vos modifications de cette note n'ont pas pu être enregistrées.",
     "otherVersionKept": "Cette note a aussi été modifiée ailleurs. Votre texte a été enregistré, et l'autre version a été conservée dans l'historique des versions.",
-    "deletedSavedAsNew": "Cette note a été supprimée sur un autre appareil. Ce que vous étiez en train d'écrire a donc été enregistré dans une nouvelle note."
+    "deletedSavedAsNew": "Cette note a été supprimée sur un autre appareil. Ce que vous étiez en train d'écrire a donc été enregistré dans une nouvelle note.",
+    "readOnlySavedAsNew": "Cette note a été verrouillée ou archivée ailleurs. Ce que vous étiez en train d'écrire a donc été enregistré dans une nouvelle note."
   },
   "noteList": {
     "deleteNote": "Supprimer la note",

@@ -198,6 +198,17 @@ export class NoteChangedError extends AppError {
   }
 }
 
+/**
+ * The other side of a conflict isn't the one that was shown to the user any more, or the
+ * conflict is over. Nothing was written: show it again as it is now.
+ */
+export class ConflictChangedError extends AppError {
+  constructor(noteId: string) {
+    super(`The conflict of note ${noteId} changed since it was shown`);
+    this.name = 'ConflictChangedError';
+  }
+}
+
 /** The note doesn't list the attachment it was asked to change. */
 export class AttachmentNotOnNoteError extends AppError {
   constructor(noteId: string, attachmentId: string) {

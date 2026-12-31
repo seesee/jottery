@@ -6,7 +6,7 @@ vi.mock('./syncClient', async (importOriginal) => {
   return { ...actual, fetchAttachment: vi.fn() };
 });
 vi.mock('./syncRepository', () => ({
-  syncRepository: { getMetadata: vi.fn() },
+  syncRepository: { getMetadata: vi.fn(), isJoined: async () => false },
 }));
 vi.mock('./keyManager', () => ({
   keyManager: { getMasterKey: vi.fn() },

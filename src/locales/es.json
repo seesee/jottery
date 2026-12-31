@@ -206,7 +206,8 @@
     "noteCopied": "Nota copiada al portapapeles",
     "saveFailed": "No se pudieron guardar tus cambios en esta nota.",
     "otherVersionKept": "Esta nota también se modificó en otro lugar. Tu texto se guardó y la otra versión se conservó en el historial de versiones.",
-    "deletedSavedAsNew": "Esta nota se eliminó en otro dispositivo, así que lo que estabas escribiendo se guardó como una nota nueva."
+    "deletedSavedAsNew": "Esta nota se eliminó en otro dispositivo, así que lo que estabas escribiendo se guardó como una nota nueva.",
+    "readOnlySavedAsNew": "Esta nota se bloqueó o se archivó en otro lugar, así que lo que estabas escribiendo se guardó como una nota nueva."
   },
   "noteList": {
     "deleteNote": "Eliminar nota",

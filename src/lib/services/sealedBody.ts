@@ -9,9 +9,6 @@
  *
  * Fields this client doesn't know are kept in `extra` and written back, so that a later version can
  * add one without losing it here.
- *
- * Nothing calls this until sealed sync is switched on
- * (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
  */
 
 import { revisionId, type SyncKeys } from './sealedFormat';
@@ -53,7 +50,7 @@ class BadValue extends Error {}
 type Read<T> = (value: JsonValue | undefined) => T;
 
 const MAX_CHAIN_ENTRIES = 1_000;
-const MAX_VERSION = 2_147_483_647; // the TUI holds a version in 32 bits
+export const MAX_VERSION = 2_147_483_647; // the TUI holds a version in 32 bits
 const FALLBACK_MIME_TYPE = 'application/octet-stream';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -135,7 +132,33 @@ const date: Read<string> = value => {
   return read;
 };
 
-function dayExists(day: string): boolean {
+/** Whether a body can hold this date as it is written */
+export function isBodyDate(value: string): boolean {
+  try {
+    return date(value) === value;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A stored date for a legacy token, which every device has to make alike, though each client
+ * writes the same time in its own way: in UTC, cut to milliseconds. A date that not every client
+ * reads goes in as its text, as reading it here could depend on this device's timezone.
+ */
+export function legacyDate(stored: string): string {
+  // Cut as text, as Date may round what it can't hold
+  return isBodyDate(stored) ? new Date(stored.replace(/(\.\d{3})\d+/, '$1')).toISOString() : stored;
+}
+
+/** Whether it can be the id of a note, a search or a file */
+export const isUuid = (value: string): boolean => UUID.test(value);
+
+/** Whether a reader keeps this entry of a chain */
+export const isToken = (value: string): boolean => TOKEN.test(value);
+
+/** Date.parse takes 30 February for a day in March */
+export function dayExists(day: string): boolean {
   const start = new Date(`${day}T00:00:00Z`);
   return !Number.isNaN(start.getTime()) && start.toISOString().startsWith(day);
 }
@@ -304,6 +327,11 @@ function parse(bytes: Uint8Array): JsonObject {
   throw new RefusedBody({ reason: 'unreadable' });
 }
 
+/** Whether a version of a note can have this key: a UUID, or anything that starts with the note's id and a colon */
+export function isVersionKeyOf(noteId: string, versionKey: string): boolean {
+  return UUID.test(versionKey) || versionKey.startsWith(`${noteId}:`);
+}
+
 /** The body, by itself: whether it is that of the item it came from is for readBody to say */
 function decode(kind: BodyKind, bytes: Uint8Array): Body {
   const json = parse(bytes);
@@ -312,7 +340,7 @@ function decode(kind: BodyKind, bytes: Uint8Array): Body {
   if (kind === 'version') {
     if (gone) throw badField('gone'); // a version goes with its note
     const read = readFields(VERSION, json);
-    if (!UUID.test(read.versionKey) && !read.versionKey.startsWith(`${read.noteId}:`)) throw badField('versionKey');
+    if (!isVersionKeyOf(read.noteId, read.versionKey)) throw badField('versionKey');
     return { type: kind, ...read, syncedAt: read.syncedAt ?? read.createdAt };
   }
 
@@ -353,6 +381,9 @@ export async function readBody(
 }
 
 // ---------------------------------------------------------------- Writing
+
+/** A body of this device's as every client reads it. Throws as writeBody does */
+export const asRead = <Own extends NoteBody | VersionBody | SearchBody>(body: Own): Own => decode(body.type, writeBody(body)) as Own;
 
 /** Fields not known here, written back. They can't stand in for a known one that is absent */
 function writeFields(fields: Fields, { extra, ...values }: Extra): Record<string, unknown> {

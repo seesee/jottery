@@ -50,6 +50,87 @@ export interface NoteSyncMetadata {
   pendingAttachmentIds?: string[];
 }
 
+/**
+ * A note or search that was deleted for good. Until this device joins a sealed account it
+ * has only the first three, and is always a note's.
+ */
+export interface DeletionRecord {
+  id: string;
+  deletedAt: string;
+  /** The server has the deletion */
+  synced: boolean;
+  /** What was deleted. A note, if it doesn't say */
+  kind?: 'note' | 'search';
+  /** The revision that the deletion itself is, and its chain, newest first */
+  token?: string;
+  chain?: string[];
+  /** The last token of the item that a server accepted. Once this is synced, the deletion's own is */
+  acceptedToken?: string;
+}
+
+/** A device that has joined a sealed account. It has joined for as long as this is stored */
+export interface SealedDevice {
+  /** The account's sync key under this vault's master key, as JSON */
+  wrappedSyncKey: string;
+  generation: number;
+  keyId: string;
+  /** Opaque position in the server's sealed items. Not `pullCursor`, which is for version 1 */
+  cursor?: string;
+  /** When a pull from the beginning last reached the end */
+  lastFullPull?: string;
+  /** A later one has begun, and the cursor is its own */
+  isPullingAll?: true;
+}
+
+export type SealedKind = 'note' | 'version' | 'search';
+
+/** An item of version 2 of the sync protocol, as it is sent and received (docs/sync-protocol.md) */
+export interface SealedItem {
+  /** A SealedKind, or one that a later client has added */
+  kind: string;
+  id: string;
+  noteId: string | null;
+  rev: string;
+  ancestors: string[];
+  blobs: string[];
+  gone: boolean;
+  /** The sealed body, as bytes. Base64 is for the request only */
+  data: Uint8Array;
+}
+
+/** An item from the server that couldn't be verified, and so wasn't stored */
+export interface UnverifiedItem {
+  kind: SealedKind | 'file';
+  id: string;
+  /** The server's name for the revision, if it gave one. A file has none */
+  rev?: string;
+  /** For a version: the note that the server says it is of */
+  noteId?: string;
+  reason: string;
+  /** The person chose this device's copy, so the next push says that it knows that revision */
+  isReplaced?: true;
+}
+
+/** What the server refused by itself, to be tried again once it changes or a day later */
+export interface HeldBackItem {
+  kind: SealedKind | 'file';
+  id: string;
+  /** The item's token when it was refused. A file has none, as it never changes */
+  token?: string;
+  reason: string;
+  at: string;
+}
+
+/** What the server can say it holds. Notes and searches have `serverHash`, and deletions `synced` */
+export type SentKind = 'version' | 'file';
+
+/** How often in a row the connection was lost while a file was sent. The server may have closed it on one that is too large */
+export interface LostUploads {
+  lost: number;
+}
+
+export type SealedSyncRecord = SealedDevice | UnverifiedItem | HeldBackItem | LostUploads | { sent: true };
+
 // Current sync status for UI display
 export interface SyncStatus {
   isEnabled: boolean;
@@ -120,6 +201,7 @@ export interface AttachmentRef {
   mimeType: string;
   size: number;
   data: string;                 // Reference ID
+  extra?: string;               // Only in a stored conflict: as for a note's attachment
 }
 
 // Attachment with binary data (for sync transfer)
@@ -190,11 +272,27 @@ export interface ConflictData {
   serverWordWrap?: boolean;
   serverShowPreview?: boolean;
   detectedAt: string;              // When conflict was detected (ISO 8601)
-  serverDeletedAt?: string;        // Set if the note was then permanently deleted elsewhere: that time, or an earlier one
+  // What only a sealed conflict has. Version 1's sync leaves these out
+  serverCreatedAt?: string;
+  serverArchived?: boolean;
+  serverArchivedAt?: string;
+  serverLocked?: boolean;
+  serverLockedAt?: string;
+  serverDeleted?: boolean;         // In the bin there
+  serverBinnedAt?: string;         // Since when: the copy's own deletedAt, which serverDeletedAt isn't
+  serverColor?: string;
+  serverExtra?: string;            // Encrypted JSON: fields of the copy that this client doesn't know
+  // Set if the note was then permanently deleted elsewhere: that time, or an earlier one. In a
+  // sealed conflict the server's hash and chain are then the deletion's, and the rest is the last copy
+  serverDeletedAt?: string;
   // Hash chain fields for git-like conflict detection
   serverContentHash?: string;
   serverParentHash?: string | null;
   serverHashChain?: string[];
+  // Set if the other side isn't known to be what the server has: it is a copy that this device
+  // had stored, such as another tab's, or from a sealed account that it has left. This is the
+  // last hash of the note that a server took, or null
+  serverAcceptedHash?: string | null;
   // Ancestor data for 3-way merge (if divergence point found)
   ancestorHash?: string;           // Hash of common ancestor
   ancestorContent?: string;        // Encrypted content of common ancestor
@@ -249,7 +347,7 @@ export interface SyncDeletion {
 
 // Note version for sync
 export interface SyncNoteVersion {
-  versionKey: string;        // `${noteId}:${version}`
+  versionKey: string;        // `${noteId}:${version}`, or a UUID if it was made for sealed sync
   noteId: string;
   version: number;
   createdAt: string;

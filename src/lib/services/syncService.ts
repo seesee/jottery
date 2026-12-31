@@ -3,6 +3,7 @@
  */
 
 import type {
+  ConflictData,
   SyncStatus,
   SyncPushRequest,
   SyncPullRequest,
@@ -14,27 +15,27 @@ import type {
   SyncAccepted,
   SyncDeletion,
 } from '../types';
-import type { Attachment, AttachmentWarning, InboxItem, SyncPushResponse } from '../types';
-import { syncRepository } from './syncRepository';
+import type { Attachment, AttachmentWarning, InboxItem, SyncMetadata, SyncPushResponse } from '../types';
+import { isInConflict, syncRepository, type Connection } from './syncRepository';
 import { isSameSave, noteRepository } from './noteRepository';
 import { attachmentRepository } from './attachmentRepository';
 import { attachmentService } from './attachmentService';
 import { settingsRepository } from './settingsRepository';
 import { keyManager } from './keyManager';
-import { versionRepository } from './versionRepository';
+import { isKeyedByNumber, keepReplacedIn, versionRepository } from './versionRepository';
 import { savedSearchRepository } from './savedSearchRepository';
 import { cryptoService, findCommonAncestor } from './crypto';
 import { compareTimestamps } from '../utils/timestamps';
 import { storageToSync, syncToStorage } from './tagConversionService';
 import { noteService } from './noteService';
 import { deleteUnreferencedAttachments } from './storageCleanupService';
-import { storeConflict } from './conflictService';
+import { serverCopyForHistory, storeConflict } from './conflictService';
 import { arrayBufferToBase64, base64Length, base64ToArrayBuffer, pushedBlobBytes } from '../utils/base64';
 import { searchService } from './searchService';
 import { arrivedAttachments, notes, remoteNoteUpdate, settings, isSyncRefreshing, isSyncing as isSyncingStore, syncProgress, inboxItems } from '../stores/appStore';
 import { flushBeforeSync } from '../utils/pendingSave';
 import { toast } from '../utils/toast.svelte';
-import { recordRejectedRemoteRecord, reportServerMissingAttachments } from './vaultHealthService';
+import { recordRejectedRemoteRecord, reportServerMissingAttachments, sealedProblems, serverMissingAttachments } from './vaultHealthService';
 import {
   isTimestamp,
   isUuid,
@@ -46,8 +47,12 @@ import {
   validateRemoteVersion,
   validateSavedSearch,
 } from './syncValidation';
+import type { SealedServer } from './sealedClient';
+import type { StopReason } from './sealedRun';
+import { syncSealed } from './sealedSync';
+import { besideOthers } from './syncLock';
 import { isDBAvailable, wasDBTerminated } from './db';
-import { SYNC_PUSH_BATCH_SIZE, SYNC_PUSH_MAX_BYTES, SYNC_PULL_BATCH_SIZE, SYNC_AUTO_INTERVAL_MINUTES } from '../constants';
+import { MASS_DELETION_MINIMUM, MASS_DELETION_SHARE, SYNC_PUSH_BATCH_SIZE, SYNC_PUSH_MAX_BYTES, SYNC_PULL_BATCH_SIZE, SYNC_AUTO_INTERVAL_MINUTES } from '../constants';
 import {
   normalizeEndpoint,
   registerDevice as registerDeviceApi,
@@ -56,6 +61,7 @@ import {
   getServerStatus,
   revokeDevice,
   deleteInboxItem,
+  fetchInbox,
   SyncApiError,
 } from './syncClient';
 import { get } from 'svelte/store';
@@ -86,12 +92,10 @@ const TIMED_OUT_RETRY_SECONDS = 15;
 // A timer can fire a moment before the time it was set for
 const RETRY_MARGIN_MS = 100;
 
-// A pull that deletes more live notes than this is held for the user to look at.
-// Nothing authenticates the deletions list, so without this a compromised server
-// could wipe every device. Emptying a bin elsewhere doesn't count: those notes are in
-// the bin here too.
-const MASS_DELETION_MINIMUM = 10;
-const MASS_DELETION_SHARE = 0.25;
+/** Why a sealed sync stopped, as the answer to today's sync that means the same */
+const REFUSAL_STATUSES: Partial<Record<StopReason, number>> = {
+  revoked: 401, disabled: 403, timedOut: TIMED_OUT_STATUS, busy: 503, moving: 503, overQuota: 507,
+};
 
 // How often to repeat that the account is full: this comes back on every sync
 const QUOTA_NOTICE_INTERVAL_MS = 60 * 60 * 1000;
@@ -162,6 +166,7 @@ function attachmentIdsOf(holders: { attachments?: Attachment[] }[]): Set<string>
 class SyncService {
   private isSyncing = false;
   private syncStartTime = 0; // Timestamp when sync started
+  private isSealedSync = false; // It bounds every request by its progress, so it can't get stuck
   private autoSyncTimer?: number;
   private backgroundSyncTimer?: number;
   private eventSource: EventSource | null = null;
@@ -219,7 +224,7 @@ class SyncService {
    * and reset the state if needed
    */
   private checkAndResetStuckSync(): boolean {
-    if (this.isSyncing && this.syncStartTime > 0) {
+    if (this.isSyncing && !this.isSealedSync && this.syncStartTime > 0) {
       const elapsed = Date.now() - this.syncStartTime;
       if (elapsed > SYNC_STUCK_TIMEOUT_MS) {
         console.warn(`[SyncService] Sync appears stuck (${Math.round(elapsed / 1000)}s), resetting state`);
@@ -429,93 +434,15 @@ class SyncService {
       const apiKeyEncrypted = JSON.parse(metadata.apiKey);
       const apiKey = await cryptoService.decryptText(apiKeyEncrypted, masterKey.key);
 
-      // 1. Check server status (optional, but good for error detection)
-      try {
-        await getServerStatus(metadata.syncEndpoint || '', apiKey);
-      } catch (error) {
-        console.warn('[SyncService] Server status check failed:', error);
-        // Continue anyway - server might be slow but still functional
+      // A device in a sealed account runs nothing of version 1's, a full sync included
+      if (!(await syncRepository.isJoined())) {
+        const result = await besideOthers(async () => (
+          await syncRepository.isJoined() ? 'joined' : this.syncToday(metadata, apiKey, startedAt, forceFullSync)
+        ));
+        if (result === 'taken') return { success: false, error: 'Sync already in progress' };
+        if (result !== 'joined') return result;
       }
-
-      // 2. Push local changes (force full sync if requested). A push that fails must
-      // not stop this device hearing about changes made elsewhere.
-      this.skippedDeletedNotes.clear();
-      this.unansweredTimes = [];
-      let pushedCount = 0;
-      let pushError: unknown;
-      await flushBeforeSync();
-      try {
-        pushedCount = await this.push(metadata.syncEndpoint, apiKey, forceFullSync);
-      } catch (error) {
-        console.warn('[SyncService] Push failed, pulling anyway:', error);
-        pushError = error;
-      }
-
-      // 3. Pull remote changes
-      await this.finishAcceptedInboxItems(metadata.syncEndpoint, apiKey);
-      const { pulledCount, serverTime } = await this.pull(metadata.syncEndpoint, apiKey);
-
-      // 4. Update last sync timestamp. The server filters on its own clock, and on
-      // when the pull began: a push landing during a long pull must not be skipped.
-      await syncRepository.updateMetadata({
-        lastSyncAt: serverTime ?? startedAt,
-      });
-      this.warnIfClockLooksWrong(serverTime ?? startedAt);
-
-      // 5. Only reload notes if we PULLED remote changes
-      // When we push, the store is already up-to-date (we saved locally before syncing)
-      // Refreshing on push was causing UI lag during active editing
-      if (pulledCount > 0) {
-        // Get current sort order from settings
-        let settingsSnapshot: { sortOrder?: string } = {};
-        settings.subscribe(s => settingsSnapshot = s)();
-        const sortOrder = (settingsSnapshot.sortOrder ?? 'recent') as 'recent' | 'oldest' | 'alpha' | 'created';
-
-        // Set flag to prevent EditorPane from triggering sync during refresh
-        isSyncRefreshing.set(true);
-
-        // Get all notes from database (already decrypted and sorted)
-        const allNotes = await noteService.getNotesForList(sortOrder);
-
-        // Replace store with properly sorted notes from database
-        notes.set(allNotes);
-
-        // Rebuild search index with all notes
-        searchService.indexNotes(allNotes);
-
-        // After the store, so the editor reloads from the new copy
-        remoteNoteUpdate.set({ ids: this.pulledNoteIds });
-
-        console.log('[SyncService] Notes refreshed after pull:', allNotes.length);
-
-        // Clear refresh flag
-        isSyncRefreshing.set(false);
-      } else if (pushedCount > 0) {
-        // Refresh notes store to pick up updated syncedAt timestamps
-        let settingsSnapshot: { sortOrder?: string } = {};
-        settings.subscribe(s => settingsSnapshot = s)();
-        const sortOrder = (settingsSnapshot.sortOrder ?? 'recent') as 'recent' | 'oldest' | 'alpha' | 'created';
-        const allNotes = await noteService.getNotesForList(sortOrder);
-        notes.set(allNotes);
-        console.log('[SyncService] Pushed', pushedCount, 'notes, refreshed store');
-      } else {
-        console.log('[SyncService] Sync complete (no changes)');
-      }
-
-      // Check for conflicts and notify user
-      const conflictCount = await syncRepository.getConflictCount();
-      if (conflictCount > 0) {
-        const message = conflictCount === 1
-          ? '1 note has a sync conflict'
-          : `${conflictCount} notes have sync conflicts`;
-        toast.info(message);
-      }
-
-      if (pushError !== undefined) {
-        throw pushError;
-      }
-
-      return { success: true };
+      return await this.syncJoined({ endpoint: metadata.syncEndpoint || '', apiKey }, metadata.apiKey);
     } catch (error) {
       console.error('[SyncService] Sync failed:', error);
       // Clear refresh flag immediately on error (no batches loading)
@@ -533,6 +460,156 @@ class SyncService {
       isSyncingStore.set(false);
       // Reset progress after sync completes
       syncProgress.set({ total: 0, completed: 0 });
+    }
+  }
+
+  /** Version 1's sync, which has the turn of one until it returns */
+  private async syncToday(
+    metadata: SyncMetadata, apiKey: string, startedAt: string, forceFullSync: boolean
+  ): Promise<{ success: boolean }> {
+    const connection: Connection = { apiKey: metadata.apiKey };
+
+    // 1. Check server status (optional, but good for error detection)
+    try {
+      await getServerStatus(metadata.syncEndpoint || '', apiKey);
+    } catch (error) {
+      console.warn('[SyncService] Server status check failed:', error);
+      // Continue anyway - server might be slow but still functional
+    }
+
+    // 2. Push local changes (force full sync if requested). A push that fails must
+    // not stop this device hearing about changes made elsewhere.
+    this.skippedDeletedNotes.clear();
+    this.unansweredTimes = [];
+    let pushedCount = 0;
+    let pushError: unknown;
+    await flushBeforeSync();
+    try {
+      pushedCount = await this.push(metadata.syncEndpoint, apiKey, connection, forceFullSync);
+    } catch (error) {
+      console.warn('[SyncService] Push failed, pulling anyway:', error);
+      pushError = error;
+    }
+
+    // 3. Pull remote changes
+    await this.finishAcceptedInboxItems(metadata.syncEndpoint, apiKey);
+    const { pulledCount, serverTime } = await this.pull(metadata.syncEndpoint, apiKey, connection);
+
+    // 4. Update last sync timestamp. The server filters on its own clock, and on
+    // when the pull began: a push landing during a long pull must not be skipped.
+    await syncRepository.updateMetadata({ lastSyncAt: serverTime ?? startedAt }, connection);
+    this.warnIfClockLooksWrong(serverTime ?? startedAt);
+
+    // 5. Show what came of it
+    await this.refreshNoteList(this.pulledNoteIds, pulledCount, pushedCount);
+    await this.tellOfConflicts();
+
+    if (pushError !== undefined) {
+      throw pushError;
+    }
+
+    return { success: true };
+  }
+
+  /**
+   * The sync of a device in a sealed account, with the same signs to the user as today's.
+   * What stopped it is a value for the caller to show, as this app has no words for most yet.
+   */
+  private async syncJoined(server: SealedServer, storedApiKey: string): Promise<{ success: boolean; error?: string }> {
+    this.isSealedSync = true;
+    try {
+      await flushBeforeSync();
+      const connection: Connection = { apiKey: storedApiKey, joining: await syncRepository.getJoining() };
+      const outcome = await syncSealed(server, (applied, remaining) => {
+        syncProgress.update(({ completed }) => ({ total: completed + applied + remaining, completed: completed + applied }));
+      });
+      const { stopped, retryAfterSeconds, hasPulled } = outcome;
+      if (hasPulled && stopped !== 'left') await syncRepository.updateMetadata({ lastSyncAt: new Date().toISOString() }, connection);
+      // However it ended, what was stored is there. Once locked, there is no list to show it in
+      if (!keyManager.isLocked() && stopped !== 'left') {
+        await this.refreshNoteList(outcome.changedNoteIds, outcome.changedNoteIds.length, outcome.pushed);
+        if (outcome.arrivedFiles.length > 0) arrivedAttachments.set(new Set(outcome.arrivedFiles));
+        // All that there are, so one that is no longer missing goes
+        if (outcome.lackingFiles) serverMissingAttachments.set(outcome.lackingFiles);
+        sealedProblems.set({ unverified: outcome.unverified, heldBack: outcome.heldBack });
+        if (outcome.heldDeletions > 0) {
+          toast.error(get(_)('sync.massDeletionHeld', { values: { count: String(outcome.heldDeletions) } }));
+        }
+        if (hasPulled) await this.tellOfConflicts();
+        if (outcome.inboxCount !== undefined) await this.showInbox(server, outcome.inboxCount);
+      }
+      if (!stopped) return { success: true };
+
+      console.warn('[SyncService] Sealed sync stopped:', stopped, outcome.error ?? '');
+      const status = REFUSAL_STATUSES[stopped];
+      if (status) this.handleServerRefusal(new SyncApiError(stopped, status, '', retryAfterSeconds));
+      return { success: false, error: stopped === 'alreadySyncing' ? 'Sync already in progress' : undefined };
+    } finally {
+      this.isSealedSync = false;
+    }
+  }
+
+  /** The inbox stays with version 1 of the protocol. It holds up nothing else */
+  private async showInbox({ endpoint, apiKey }: SealedServer, count: number): Promise<void> {
+    try {
+      await this.finishAcceptedInboxItems(endpoint, apiKey);
+      const items = count > 0 ? await fetchInbox(endpoint, apiKey) : [];
+      const alreadyAccepted = new Set((await syncRepository.getMetadata())?.acceptedInboxIds ?? []);
+      inboxItems.set(this.validInboxItems(items).filter(item => !alreadyAccepted.has(item.id)));
+    } catch (error) {
+      console.warn('[SyncService] Could not fetch the inbox:', error);
+    }
+  }
+
+  /**
+   * Only reload notes for the pulled ones. When we push, the store is already up-to-date
+   * (we saved locally before syncing), but for the time of the sync.
+   */
+  private async refreshNoteList(pulledIds: string[], pulledCount: number, pushedCount: number): Promise<void> {
+    if (pulledCount === 0 && pushedCount === 0) {
+      console.log('[SyncService] Sync complete (no changes)');
+      return;
+    }
+
+    let settingsSnapshot: { sortOrder?: string } = {};
+    settings.subscribe(s => settingsSnapshot = s)();
+    const sortOrder = (settingsSnapshot.sortOrder ?? 'recent') as 'recent' | 'oldest' | 'alpha' | 'created';
+
+    if (pulledCount === 0) {
+      // Refresh notes store to pick up updated syncedAt timestamps
+      notes.set(await noteService.getNotesForList(sortOrder));
+      console.log('[SyncService] Pushed', pushedCount, 'notes, refreshed store');
+      return;
+    }
+
+    // Set flag to prevent EditorPane from triggering sync during refresh
+    isSyncRefreshing.set(true);
+
+    // Get all notes from database (already decrypted and sorted)
+    const allNotes = await noteService.getNotesForList(sortOrder);
+
+    // Replace store with properly sorted notes from database
+    notes.set(allNotes);
+
+    // Rebuild search index with all notes
+    searchService.indexNotes(allNotes);
+
+    // After the store, so the editor reloads from the new copy
+    remoteNoteUpdate.set({ ids: pulledIds });
+
+    console.log('[SyncService] Notes refreshed after pull:', allNotes.length);
+
+    // Clear refresh flag
+    isSyncRefreshing.set(false);
+  }
+
+  private async tellOfConflicts(): Promise<void> {
+    const conflictCount = await syncRepository.getConflictCount();
+    if (conflictCount > 0) {
+      const message = conflictCount === 1
+        ? '1 note has a sync conflict'
+        : `${conflictCount} notes have sync conflicts`;
+      toast.info(message);
     }
   }
 
@@ -786,8 +863,10 @@ class SyncService {
   private async processAcceptedNotes(
     accepted: SyncAccepted[],
     pushedNotes: Map<string, Note>,
+    conflicts: Map<string, ConflictData>,
     sentBlobs: Set<string>,
-    deferred: Set<string>
+    deferred: Set<string>,
+    masterKey: CryptoKey
   ): Promise<void> {
     for (const item of accepted) {
       if (!isUuid(item?.id)) continue;
@@ -811,25 +890,31 @@ class SyncService {
       const uploadedAttachmentIds = attachmentIds
         .filter(id => !pendingAttachmentIds.includes(id) && (sentBlobs.has(id) || alreadyThere.has(id)));
 
-      await syncRepository.updateNoteSyncMetadata(item.id, {
-        noteId: item.id,
-        syncedAt,
-        serverVersion,
-        lastSyncStatus: 'synced',
-        errorMessage: undefined,
-        uploadedAttachmentIds,
-        pendingAttachmentIds,
-      });
+      // The answer can end a conflict, as after a deletion made elsewhere, and then nobody is
+      // asked about the server's side
+      const pushedNote = pushedNotes.get(item.id);
+      const otherSide = pushedNote ? await serverCopyForHistory(pushedNote, conflicts.get(item.id), masterKey, false) : [];
 
-      await noteRepository.amend(item.id, note => {
-        note.syncedAt = syncedAt;
+      await noteRepository.amendWithSyncState(item.id, async (note, syncState, tx) => {
+        const settled = { lastSyncStatus: 'synced' as const, errorMessage: undefined, conflictData: undefined };
         const pushed = pushedNotes.get(item.id);
-        if (this.isUnchangedSincePush(note, pushed)) {
+        const unchanged = this.isUnchangedSincePush(note, pushed);
+        // Another tab can have pushed a later save meanwhile and had it refused, which
+        // clears its mark. This answer says nothing about that save or its conflict.
+        const isAnotherConflict = isInConflict(syncState) && ((!unchanged && !note.needsSync)
+          || JSON.stringify(syncState?.conflictData) !== JSON.stringify(conflicts.get(item.id)));
+
+        note.syncedAt = syncedAt;
+        if (unchanged) {
           note.needsSync = false;
         } else if (pushed?.contentHash) {
           // What the server now holds, which has to stay in the chain until the next push
           note.serverHash = pushed.contentHash;
         }
+        if (isInConflict(syncState) && !isAnotherConflict) {
+          await keepReplacedIn(tx, note, otherSide, { syncedAt, reason: 'sync' });
+        }
+        return { syncedAt, serverVersion, uploadedAttachmentIds, pendingAttachmentIds, ...(isAnotherConflict ? {} : settled) };
       });
     }
   }
@@ -877,9 +962,10 @@ class SyncService {
         ancestorTags: item.ancestorTags,
       });
 
-      // Clear needsSync flag to prevent infinite retry loop
-      await noteRepository.amend(item.id, note => {
-        if (this.isUnchangedSincePush(note, pushedNotes.get(item.id))) {
+      // Clear needsSync flag to prevent infinite retry loop,
+      // unless the conflict has gone, which is what says that the note is unsent
+      await noteRepository.amendWithSyncState(item.id, (note, syncState) => {
+        if (isInConflict(syncState) && this.isUnchangedSincePush(note, pushedNotes.get(item.id))) {
           note.needsSync = false;
         }
       });
@@ -970,11 +1056,7 @@ class SyncService {
         sendable.push(note);
       } catch (error) {
         console.error(`[SyncService] Could not prepare note ${note.id} for sync:`, error);
-        await syncRepository.updateNoteSyncMetadata(note.id, {
-          noteId: note.id,
-          lastSyncStatus: 'error',
-          errorMessage: 'Tags could not be read',
-        });
+        await syncRepository.recordPushFailure(note.id, 'Tags could not be read');
       }
     }
 
@@ -992,6 +1074,13 @@ class SyncService {
       attachmentsAuthoritative: this.canVouchForAttachments(sendable) ? true : undefined,
     };
 
+    // An answer settles the conflicts there are now, and not one raised while it is awaited
+    const conflicts = new Map<string, ConflictData>();
+    for (const { id } of sendable) {
+      const conflict = (await syncRepository.getNoteSyncMetadata(id))?.conflictData;
+      if (conflict) conflicts.set(id, conflict);
+    }
+
     // Send to server and process results
     let response: SyncPushResponse;
     try {
@@ -1006,7 +1095,7 @@ class SyncService {
     }
     const result = validatePushResponse(response);
     const pushedNotes = new Map(sendable.map(note => [note.id, note]));
-    await this.processAcceptedNotes(result.accepted, pushedNotes, new Set(blobs.keys()), deferred);
+    await this.processAcceptedNotes(result.accepted, pushedNotes, conflicts, new Set(blobs.keys()), deferred, masterKey);
     await this.processRejectedNotes(result.rejected, pushedNotes);
     this.recordSkippedNotes(result, pushedNotes);
     const warnings = result.attachmentWarnings ?? [];
@@ -1045,11 +1134,7 @@ class SyncService {
 
       if (batchNotes.length === 1) {
         console.warn(`[SyncService] Server refused note ${batchNotes[0].id}:`, error.message);
-        await syncRepository.updateNoteSyncMetadata(batchNotes[0].id, {
-          noteId: batchNotes[0].id,
-          lastSyncStatus: 'error',
-          errorMessage: error.message,
-        });
+        await syncRepository.recordPushFailure(batchNotes[0].id, error.message);
         return { accepted: 0, rejected: 0, warnings: [], refused: 1 };
       }
 
@@ -1113,7 +1198,7 @@ class SyncService {
    * Push local changes to server (in batches to avoid memory limits)
    * @returns Number of notes accepted by server
    */
-  private async push(endpoint: string, apiKey: string, forceAll = false): Promise<number> {
+  private async push(endpoint: string, apiKey: string, connection: Connection, forceAll = false): Promise<number> {
     endpoint = normalizeEndpoint(endpoint);
 
     const modifiedNotes = forceAll
@@ -1173,7 +1258,7 @@ class SyncService {
     }
 
     console.log(`[SyncService] Push complete: ${totalAccepted} accepted, ${totalRejected} rejected`);
-    await syncRepository.updateMetadata({ lastPushAt: new Date().toISOString() });
+    await syncRepository.updateMetadata({ lastPushAt: new Date().toISOString() }, connection);
 
     // Last, so that every note they belong to is there, and a failure holds back no note
     await this.sendOwedBlobs(endpoint, apiKey, forceAll);
@@ -1411,13 +1496,11 @@ class SyncService {
     // conflict waiting to be resolved counts as an edit: the note here is the only
     // copy of that side of it.
     const syncState = await syncRepository.getNoteSyncMetadata(remoteNote.id);
-    const hasUnsentEdit = !!localNote.needsSync || syncState?.lastSyncStatus === 'conflict';
+    const hasUnsentEdit = !!localNote.needsSync || isInConflict(syncState);
 
     if (syncState?.conflictData?.serverDeletedAt) {
       // The server has the note again, so keeping its version needn't bring it back
-      await syncRepository.updateNoteSyncMetadata(remoteNote.id, {
-        conflictData: { ...syncState.conflictData, serverDeletedAt: undefined },
-      });
+      await syncRepository.forgetServerDeletion(remoteNote.id);
     }
 
     let isConflict = false;
@@ -1515,6 +1598,7 @@ class SyncService {
         syncedAt,
         serverVersion: remoteNote.version,
         lastSyncStatus: 'synced',
+        conflictData: undefined, // Settled, as the server's copy includes this side
         uploadedAttachmentIds: remoteNote.attachments.map(attachment => attachment.id),
       });
       return true;
@@ -1594,10 +1678,7 @@ class SyncService {
       const serverVersion = validated.value;
       if (deletedHere.has(serverVersion.noteId)) continue;
 
-      const existingVersion = await versionRepository.getVersion(
-        serverVersion.noteId,
-        serverVersion.version
-      );
+      const existingVersion = await versionRepository.getByKey(`${serverVersion.noteId}:${serverVersion.version}`);
 
       if (!existingVersion) {
         await versionRepository.storeRemoteVersion({
@@ -1716,7 +1797,8 @@ class SyncService {
     const alreadyHeld = new Set<string>();
     for (const deletion of valid) {
       const note = await noteRepository.getById(deletion.id);
-      if (note?.deletionHeld) {
+      // Restored in a sealed account, it can still have the mark out of the bin
+      if (note?.deletionHeld && note.deleted) {
         alreadyHeld.add(deletion.id);
       } else if (note && !note.deleted && !(await noteRepository.hasUnsentChange(note.id))) {
         live.push(note);
@@ -1789,7 +1871,7 @@ class SyncService {
    *
    * @returns How many notes changed, and the server's time when the pull began
    */
-  private async pull(endpoint: string, apiKey: string): Promise<{ pulledCount: number; serverTime?: string }> {
+  private async pull(endpoint: string, apiKey: string, connection: Connection): Promise<{ pulledCount: number; serverTime?: string }> {
     endpoint = normalizeEndpoint(endpoint);
     const metadata = await syncRepository.getMetadata();
 
@@ -1889,7 +1971,7 @@ class SyncService {
 
         fullPullDone = true;
         storedCursor = result.nextCursor;
-        await syncRepository.updateMetadata({ pullCursor: result.nextCursor, cursorFullPullDone: true });
+        await syncRepository.updateMetadata({ pullCursor: result.nextCursor, cursorFullPullDone: true }, connection);
 
         if (hasMore && result.nextCursor === request.cursor) {
           console.warn('[SyncService] Server reported more to pull without moving on, stopping');
@@ -1900,7 +1982,7 @@ class SyncService {
         // An older server, or one that has lost the cursor
         if (storedCursor !== undefined) {
           storedCursor = undefined;
-          await syncRepository.updateMetadata({ pullCursor: undefined });
+          await syncRepository.updateMetadata({ pullCursor: undefined }, connection);
         }
 
         if (hasMore && result.notes.length === 0) {
@@ -1920,7 +2002,7 @@ class SyncService {
     }
 
     console.log(`[SyncService] Pulled ${totalNotes} notes, ${totalAttachments} attachments, ${totalDeletions} deletions`);
-    await syncRepository.updateMetadata({ lastPullAt: new Date().toISOString() });
+    await syncRepository.updateMetadata({ lastPullAt: new Date().toISOString() }, connection);
 
     return { pulledCount: totalNotes, serverTime };
   }
@@ -2236,8 +2318,9 @@ class SyncService {
     const versions: SyncNoteVersion[] = [];
 
     for (const note of notes) {
-      // Get all versions for this note
-      const noteVersions = await versionRepository.getVersionsForNote(note.id);
+      // Get all versions for this note, but for those with a key of their own, from a sealed
+      // account or a backup. This server knows a version by its number, which can be another's
+      const noteVersions = (await versionRepository.getVersionsForNote(note.id)).filter(isKeyedByNumber);
 
       // Convert to SyncNoteVersion format (versions are already encrypted in storage)
       for (const version of noteVersions) {
@@ -2259,7 +2342,8 @@ class SyncService {
           syncedAt: version.syncedAt,
           content: version.content,
           tags,
-          attachments: version.attachments,
+          // Left over from a sealed account, if this device was in one. Not for version 1
+          attachments: version.attachments?.map(({ extra: _extra, ...attachment }) => attachment),
           syntaxLanguage: version.syntaxLanguage,
           wordWrap: version.wordWrap,
           showPreview: version.showPreview,

@@ -14,8 +14,11 @@ import {
   type BackupDataV3,
 } from './backupService';
 import { initialize, restoreFromBackup } from './initService';
+import { backupSchedulerService } from './backupSchedulerService';
 import { noteService } from './noteService';
 import { noteRepository } from './noteRepository';
+import { syncRepository } from './syncRepository';
+import { storeConflict } from './conflictService';
 import { settingsRepository } from './settingsRepository';
 import { attachmentRepository } from './attachmentRepository';
 import { keyManager } from './keyManager';
@@ -112,6 +115,8 @@ describe('checking a backup before restoring', () => {
     await deleteDB();
     await initDB();
     await initialize(PASSWORD);
+    // It counts saves in the background, and can put back the settings that a test changes (jottery-7ej3)
+    vi.spyOn(backupSchedulerService, 'onNoteUpdated').mockResolvedValue();
     await noteService.createNote('first note', ['tag']);
     await noteService.createNote('second note');
     keyBytes = keyManager.getMasterKey()!.keyBytes;
@@ -191,6 +196,28 @@ describe('checking a backup before restoring', () => {
       expect(restored.persistSession).toBe(false);
       expect(restored.persistSessionTimeout).toBe(DEFAULT_SETTINGS.persistSessionTimeout);
       expect(restored.theme).toBe('dark');
+    }, 60_000);
+
+    it.each([
+      ['v3', () => createBatchedBackup()],
+      ['v2.1', () => createBackup()],
+    ])('says a note in a conflict is unsent, as the conflict isn\'t in a %s backup', async (_version, create) => {
+      const [waiting, settled] = await noteRepository.getAll();
+      for (const { id } of [waiting, settled]) {
+        await noteRepository.amend(id, note => { note.needsSync = false; note.syncedAt = note.modifiedAt; });
+      }
+      await storeConflict(waiting.id, {
+        serverContent: waiting.content, serverTags: [], serverModifiedAt: waiting.modifiedAt, serverVersion: 2,
+        serverAttachments: [], serverPinned: false,
+      });
+      const marks = async () => Promise.all([waiting, settled].map(async ({ id }) => (await noteRepository.getById(id))!.needsSync));
+
+      const backup = await create();
+
+      expect(await marks()).toEqual([false, false]); // the vault itself is as it was
+      expect(await syncRepository.getConflictCount()).toBe(1);
+      await restoreFromBackup(backup, PASSWORD);
+      expect(await marks()).toEqual([true, false]);
     }, 60_000);
 
     it('still restores a good backup', async () => {

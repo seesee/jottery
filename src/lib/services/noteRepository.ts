@@ -3,9 +3,11 @@
  */
 
 import type { NoteRepository } from '../types';
-import type { Note, NoteSyncMetadata, NoteVersion } from '../types';
-import { getDB, STORES, writeTogether } from './db';
-import { applyContentHash, cryptoService } from './crypto';
+import type { DeletionRecord, Note, NoteSyncMetadata, NoteVersion } from '../types';
+import type { IDBPTransaction } from 'idb';
+import { getDB, STORES, writeTogether, type JotteryDB } from './db';
+import { isInConflict, needsPush, sentKey, standingAlone, syncRepository } from './syncRepository';
+import { NOTE_CHANGE_STORES, prepareChange, readAgain, recordChange, recordNoteDeletion } from './recordChange';
 import { NotFoundError } from '../errors';
 import { compareTimestamps } from '../utils/timestamps';
 
@@ -40,7 +42,7 @@ export function dateToOutlast(deletedAt: string | undefined): string {
 }
 
 /** Equal, or read from the same stored value: one from an older import can be a Date, say */
-function isSameValue(a: unknown, b: unknown): boolean {
+export function isSameValue(a: unknown, b: unknown): boolean {
   return a === b || JSON.stringify(a) === JSON.stringify(b);
 }
 
@@ -57,19 +59,13 @@ export function isSameSave(a: Note, b: Note): boolean {
     && isSameValue(ids(a), ids(b));
 }
 
-/** Whether the server may not have this note as it is here, so that it needs a push */
-function needsPush(note: Note): boolean {
-  // syncedAt counts as well, so a note is never lost if needsSync was cleared without a push
-  return note.needsSync === true || note.syncedAt == null;
-}
-
 /**
  * Whether a note holds something the server never took, which a deletion made on another
  * device would lose. A refused push clears needsSync, so a conflict waiting to be
  * resolved counts. Being put in the bin doesn't, if that is all that is unsent.
  */
 function hasUnsentChange(note: Note, syncState: NoteSyncMetadata | undefined): boolean {
-  if (syncState?.lastSyncStatus === 'conflict') return true;
+  if (isInConflict(syncState)) return true;
   if (!needsPush(note)) return false;
 
   const onlyBinned = note.deleted && note.syncedAt != null
@@ -115,7 +111,8 @@ class IndexedDBNoteRepository implements NoteRepository {
   }
 
   /**
-   * Create a new note
+   * Add a note exactly as given. A new one is made with `recordNew`, which gives it a hash
+   * or a token.
    */
   async create(note: Note): Promise<Note> {
     const db = getDB();
@@ -140,7 +137,8 @@ class IndexedDBNoteRepository implements NoteRepository {
   }
 
   /**
-   * Update an existing note
+   * Write a note over the stored one, stamped as an edit but with the hash it comes with.
+   * For setting up tests: the app changes notes with `change`, or through `recordChange`.
    * @param updateModifiedAt - If false, preserves the existing modifiedAt timestamp (for UI-only changes)
    * @param skipSyncFlag - If true, doesn't set needsSync flag (used when clearing flag after sync)
    */
@@ -167,6 +165,56 @@ class IndexedDBNoteRepository implements NoteRepository {
       await tx.objectStore(STORES.NOTES).put(note);
       return note;
     });
+  }
+
+  /**
+   * As `amend`, for a change to a note that goes with one to its sync state. Both are read
+   * and written in one transaction, so what another tab did meanwhile is taken into account.
+   * @param change - Changes the note, and returns what to change in its sync state. It can
+   *   add to the note's history, and must wait for nothing but that
+   */
+  async amendWithSyncState(
+    id: string,
+    change: (
+      note: Note,
+      syncState: NoteSyncMetadata | undefined,
+      tx: IDBPTransaction<JotteryDB, Array<'notes' | 'sync_metadata' | 'note_versions'>, 'readwrite'>
+    ) => Partial<NoteSyncMetadata> | void | Promise<Partial<NoteSyncMetadata>>
+  ): Promise<void> {
+    await writeTogether([STORES.NOTES, STORES.SYNC_METADATA, STORES.NOTE_VERSIONS], async tx => {
+      const note = await tx.objectStore(STORES.NOTES).get(id);
+      if (!note) return;
+
+      const syncState = await tx.objectStore(STORES.SYNC_METADATA).get(`note:${id}`) as NoteSyncMetadata | undefined;
+      const changes = await change(note, syncState, tx);
+      await tx.objectStore(STORES.NOTES).put(note);
+      if (changes) {
+        await tx.objectStore(STORES.SYNC_METADATA).put({
+          syncedAt: new Date().toISOString(),
+          syncHash: '',
+          serverVersion: 1,
+          lastSyncStatus: 'pending',
+          ...syncState,
+          ...changes,
+          noteId: id,
+        }, `note:${id}`);
+      }
+    });
+  }
+
+  /**
+   * Every note, for a backup. It doesn't hold their sync state, so a note in a conflict is
+   * marked unsent in what this returns. The stored note isn't changed.
+   */
+  async getAllForBackup(): Promise<Note[]> {
+    const tx = getDB().transaction([STORES.NOTES, STORES.SYNC_METADATA], 'readonly');
+    const [notes, rows] = await Promise.all([
+      tx.objectStore(STORES.NOTES).getAll() as Promise<Note[]>,
+      tx.objectStore(STORES.SYNC_METADATA).getAll() as Promise<NoteSyncMetadata[]>,
+    ]);
+    await tx.done;
+    const waiting = new Map(rows.filter(isInConflict).map(row => [row.noteId, row]));
+    return notes.map(note => standingAlone(note, waiting.get(note.id)));
   }
 
   /**
@@ -212,11 +260,11 @@ class IndexedDBNoteRepository implements NoteRepository {
     id: string,
     deletedAt: string
   ): Promise<{ deleted: Note | null; attachmentIds: string[]; redated: boolean }> {
-    return writeTogether([STORES.NOTES, STORES.NOTE_VERSIONS, STORES.SYNC_METADATA], async tx => {
+    return writeTogether([STORES.NOTES, STORES.NOTE_VERSIONS, STORES.SYNC_METADATA, STORES.SEALED_SYNC], async tx => {
       const note = await tx.objectStore(STORES.NOTES).get(id);
       const syncState = await tx.objectStore(STORES.SYNC_METADATA).get(`note:${id}`) as NoteSyncMetadata | undefined;
       if (note && hasUnsentChange(note, syncState)) {
-        if (syncState?.lastSyncStatus === 'conflict') {
+        if (syncState && isInConflict(syncState)) {
           const conflict = syncState.conflictData;
           if (conflict && !(Date.parse(conflict.serverDeletedAt ?? '') >= Date.parse(deletedAt))) {
             conflict.serverDeletedAt = deletedAt;
@@ -236,6 +284,7 @@ class IndexedDBNoteRepository implements NoteRepository {
       const versions = await tx.objectStore(STORES.NOTE_VERSIONS).index('noteId').getAll(id) as NoteVersion[];
       for (const { versionKey } of versions) {
         await tx.objectStore(STORES.NOTE_VERSIONS).delete(versionKey);
+        await tx.objectStore(STORES.SEALED_SYNC).delete(sentKey('version', versionKey));
       }
       await tx.objectStore(STORES.SYNC_METADATA).delete(`note:${id}`);
       await tx.objectStore(STORES.NOTES).delete(id);
@@ -315,43 +364,45 @@ class IndexedDBNoteRepository implements NoteRepository {
   }
 
   /**
-   * Make a change to a note and stamp it as one, without undoing a save that lands
+   * Make a change to a note and record it as one, without undoing a save that lands
    * meanwhile: if one does, the change is made again to what it stored.
-   * @param edit - Must give the same result each time it is run on the same note
-   * @param rehash - False for a change that the content hash doesn't cover
+   * @param edit - Must give the same result each time it is run on the same note. Told
+   *   whether this device has joined a sealed account, where only a real change counts
+   * @param rehash - False for a change that the content hash of version 1 doesn't cover
    */
-  async change(id: string, edit: (note: Note) => void, rehash: boolean = true): Promise<Note> {
+  async change(id: string, edit: (note: Note, joined: boolean) => void, rehash: boolean = true): Promise<Note> {
     for (;;) {
+      const joined = await syncRepository.isJoined();
       const read = await this.getById(id);
       if (!read) {
         throw new NotFoundError('Note', id);
       }
 
-      // Hashed beforehand, as a transaction can't wait for it
       const edited = { ...read };
-      edit(edited);
-      const contentHash = rehash ? await cryptoService.computeContentHash(edited) : undefined;
+      edit(edited, joined);
+      const prepared = await prepareChange(read, edited, { joined, rehash });
 
-      const saved = await writeTogether([STORES.NOTES], async tx => {
-        const current = await tx.objectStore(STORES.NOTES).get(id);
-        if (!current || !isSameSave(current, read)) return null;
+      const saved = await writeTogether(NOTE_CHANGE_STORES, async tx => {
+        const current = await readAgain(tx, read, prepared);
+        if (!current) return null;
 
-        edit(current);
-        if (contentHash !== undefined) applyContentHash(current, contentHash);
-        stampChange(current);
-        await tx.objectStore(STORES.NOTES).put(current);
-        return current;
+        const updated = { ...current };
+        edit(updated, joined);
+        return recordChange(tx, current, updated, prepared);
       });
       if (saved) return saved;
     }
   }
+
+  // Setting a flag that is set moves its date. Once joined, that is no change to send
 
   /**
    * Soft delete a note
    */
   async softDelete(id: string): Promise<void> {
     const now = new Date().toISOString();
-    await this.change(id, note => {
+    await this.change(id, (note, joined) => {
+      if (joined && note.deleted) return;
       rememberServerHash(note);
       note.deleted = true;
       note.deletedAt = now;
@@ -362,11 +413,12 @@ class IndexedDBNoteRepository implements NoteRepository {
    * Restore a soft-deleted note
    */
   async restore(id: string): Promise<void> {
-    await this.change(id, note => {
+    await this.change(id, (note, joined) => {
       rememberServerHash(note);
       note.deleted = false;
       note.deletedAt = undefined;
-      note.deletionHeld = undefined;
+      // Joined, its chain is the deletion's until a server takes the note back
+      if (!joined) note.deletionHeld = undefined;
       note.binnedAt = undefined;
     }, false);
   }
@@ -376,7 +428,8 @@ class IndexedDBNoteRepository implements NoteRepository {
    */
   async archive(id: string): Promise<void> {
     const now = new Date().toISOString();
-    await this.change(id, note => {
+    await this.change(id, (note, joined) => {
+      if (joined && note.archived) return;
       note.archived = true;
       note.archivedAt = now;
     });
@@ -397,7 +450,8 @@ class IndexedDBNoteRepository implements NoteRepository {
    */
   async lock(id: string): Promise<void> {
     const now = new Date().toISOString();
-    await this.change(id, note => {
+    await this.change(id, (note, joined) => {
+      if (joined && note.locked) return;
       note.locked = true;
       note.lockedAt = now;
     });
@@ -414,29 +468,20 @@ class IndexedDBNoteRepository implements NoteRepository {
   }
 
   /**
-   * Permanently delete a note (records deletion for sync)
+   * Permanently delete a note, with its history and sync state (records deletion for sync)
    */
   async permanentDelete(id: string): Promise<void> {
-    const db = getDB();
-
-    // Record the deletion for sync before removing the note
-    await db.put(STORES.DELETIONS, {
-      id,
-      deletedAt: new Date().toISOString(),
-      synced: false,
-    });
-
-    // Now delete the note
-    await this.delete(id);
+    await recordNoteDeletion(id);
   }
 
   /**
-   * Get pending deletions that need to be synced to server
+   * Get pending deletions of notes that need to be synced to a server of version 1, which
+   * would take that of a search for a note's
    */
   async getPendingDeletions(): Promise<Array<{ id: string; deletedAt: string }>> {
     const db = getDB();
     const all = await db.getAll(STORES.DELETIONS);
-    const pending = all.filter(d => !d.synced);
+    const pending = all.filter((d: DeletionRecord) => !d.synced && d.kind !== 'search');
 
     // A hard delete removes the note, so a deletion whose note exists again is
     // stale: the note came back from a backup or an import, and sending it would

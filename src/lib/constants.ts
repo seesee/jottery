@@ -143,3 +143,12 @@ export const MS_PER_WEEK = 7 * MS_PER_DAY;
 
 /** Milliseconds in a month (30 days) */
 export const MS_PER_MONTH = 30 * MS_PER_DAY;
+
+/**
+ * A pull that deletes more live notes than this is held for the user to look at: the larger of
+ * a number, and a share of all the notes that aren't in the bin. Nothing authenticates the
+ * deletions of version 1, so without this a compromised server could wipe every device.
+ * Emptying a bin elsewhere doesn't count: those notes are in the bin here too.
+ */
+export const MASS_DELETION_MINIMUM = 10;
+export const MASS_DELETION_SHARE = 0.25;
