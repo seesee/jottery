@@ -356,10 +356,11 @@ final class DrawingPages {
         elsewhere[id] = made.page.map { (made.noteId, $0.id) }
     }
 
-    /// A new note has all these pages, but for those that are only on the screen.
+    /// A new note has all these pages, but for those that are only on the screen. One that was drawn on has
+    /// its strokes in a note of its own, and stays there.
     private func arePages(in noteId: String, newFileIds: [String: String]) {
         for page in pages {
-            guard let id = page.attachmentId, elsewhere[page.id]?.noteId != noteId else { continue }
+            guard let id = page.attachmentId, placeElsewhere(ofPage: page.id) == nil else { continue }
             elsewhere[page.id] = (noteId, newFileIds[id] ?? id)
         }
     }

@@ -295,6 +295,28 @@ struct DrawingNamedAsItLocksTests {
         #expect(state.userErrorMessage == (way == .deleted ? L.editorDeletedSavedAsNew : L.editorReadOnlySavedAsNew))
     }
 
+    /// What was drawn on one page is in a note of its own by the time another one is named.
+    @Test(arguments: Way.allCases) func aNameGoesWhereItsPageWasDrawn(way: Way) async throws {
+        let (state, id) = try await app()
+        let pages = state.drawingPages(ofNote: id)
+        let (one, two) = (pages.pages[0].id, pages.pages[1].id)
+        let target = try #require(pages.target(for: 0))
+        try arrives(way, id, state)
+        guard case .newNote(let drawn) = try target.save(testPNG("drawn")) else { Issue.record("No new note"); return }
+        pages.typeName("Roof", forPage: two)
+        #expect(pages.saveName())
+        pages.typeName("Shed", forPage: one)
+        #expect(pages.saveName())
+        await isHeard(id, state)
+        let there = try stored(drawn, state)
+        #expect(try labels(there) == ["Shed"] && files(there, state) == [testPNG("drawn")])
+        let other = try #require((state.notes + state.archivedNotes).first { $0.id != id && $0.id != drawn })
+        #expect(state.notes.count + state.archivedNotes.count == (way == .deleted ? 2 : 3) && labels(other) == ["One", "Roof"])
+        // And more strokes go there too
+        #expect(try target.save(testPNG("more")) == .same)
+        #expect(try files(stored(drawn, state), state) == [testPNG("more")])
+    }
+
     // MARK: - In the field
 
     private struct Editor: View {
