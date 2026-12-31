@@ -1345,8 +1345,11 @@ pub fn restore_backup(
                 summary.failed += lost;
                 references.extend(version.attachments.iter().map(|a| (a.id.clone(), a.clone())));
 
-                // Another state can have its id, as two histories can go on from one number
-                if version_repo.get_version_by_key(&version.version_key)?.is_some() {
+                // Another state can have its id, as two histories can go on from one number. Before
+                // joining, an id of what a device kept to itself is for this one's own versions, and
+                // the next restore may drop those
+                let is_only_for_here = !is_joined && version.is_device_only();
+                if is_only_for_here || version_repo.get_version_by_key(&version.version_key)?.is_some() {
                     if history.0 != version.note_id {
                         history = (version.note_id.clone(), version_repo.get_versions_for_note(&version.note_id, &keys.vault_key)?);
                     }
@@ -2304,6 +2307,40 @@ mod tests {
             .into_iter().map(|version| (version.content, version.version_key)).collect();
         history.sort();
         history
+    }
+
+    /// The web client names so what it keeps to itself, and its backup has it. Here that name says
+    /// that nobody else has it, which a restore may then take for what it kept itself.
+    #[test]
+    fn a_version_that_the_backups_device_kept_to_itself_gets_an_id_like_the_others() {
+        let (there, key, _) = envelope_vault();
+        let mut note = notes_in(&there, &key).remove(0);
+        let own_id = format!("{}:local:{}", note.id, uuid::Uuid::new_v4());
+        note.content = "Kept to itself".to_string();
+        NoteVersionRepository::new(there.connection()).create_version(&note, Utc::now(), VersionReason::Sync, &key).unwrap().unwrap();
+        let backup = with_items(create_backup(&there, &key, None).unwrap(), "versions", &key, |item| item["versionId"] = json!(own_id));
+
+        // The vault that it comes from, one that has never seen the note, and one where the restore
+        // replaces the same state
+        let (replaced, ..) = envelope_vault();
+        NoteRepository::new(replaced.connection()).create(&note, &key).unwrap();
+        for db in [there, empty_database(), replaced] {
+            db.connection().execute("DELETE FROM note_versions", []).unwrap();
+            assert_eq!(restore_backup(&db, &backup, &RestoreKeys::within(key), None).unwrap().failed, 0);
+            let history = history_in(&db, &note.id, &key);
+            assert_eq!(history.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(), ["Kept to itself"]);
+            assert_is_uuid(&history[0].1);
+            for _ in 0..3 {
+                restore_backup(&db, &backup, &RestoreKeys::within(key), None).unwrap();
+                assert_eq!(history_in(&db, &note.id, &key), history);
+            }
+        }
+
+        // Once joined, a version has the id that every device knows it by
+        let (joined, joined_key, ..) = joined_vault();
+        let keys = RestoreKeys { vault_key: joined_key, ..RestoreKeys::within(key) };
+        restore_backup(&joined, &backup, &keys, None).unwrap();
+        assert_eq!(history_in(&joined, &note.id, &joined_key), [("Kept to itself".to_string(), own_id)]);
     }
 
     /// Or its text would be on this device only, and gone with it.
