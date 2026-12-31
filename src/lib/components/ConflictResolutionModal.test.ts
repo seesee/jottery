@@ -107,6 +107,21 @@ it('closes if the conflict was settled elsewhere', async () => {
   expect(toast.success).not.toHaveBeenCalled();
 });
 
+it.each<[string, () => unknown, () => Promise<unknown>]>([
+  ['that can\'t be read', () => ({ serverContent: 'nonsense', serverTags: ['nonsense'], serverAttachments: [{ id: 'x', filename: 'nonsense' }] }), async () => {}],
+  ['that has no date', () => ({ serverContent: 'nonsense', serverModifiedAt: undefined }), async () => {}],
+  ['whose date is none, before joining', () => ({ serverContent: 'nonsense', serverModifiedAt: 'soon' }), () => syncRepository.leave()],
+])('opens with a server\'s side %s, and keeps mine', async (_what, over, first) => {
+  await first();
+  await change(over() as Partial<ConflictData>);
+  await open();
+  expect(document.querySelector('[data-testid="conflict-server-unreadable"]')).not.toBeNull();
+  for (const name of ['Keep server', 'Keep both']) expect(button(name).disabled).toBe(true);
+  button('Keep mine').click();
+  await vi.waitFor(() => expect(onResolved).toHaveBeenCalledOnce());
+  expect(await conflictOf()).toBeUndefined();
+});
+
 it('offers a deletion on the server though it has no text to read', async () => {
   await change({ serverDeletedAt: BEFORE, serverContent: '', serverContentHash: 'deletion', serverHashChain: ['deletion', 'server'] });
   await open();

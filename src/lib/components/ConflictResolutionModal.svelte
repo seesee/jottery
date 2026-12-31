@@ -8,9 +8,9 @@
   import { toast } from '../utils/toast.svelte';
   import { modal, createBackdropHandler } from '../actions';
 
-  // Helper to get formatted date synchronously
-  function getFormattedDate(date: string, options: Intl.DateTimeFormatOptions) {
-    return get(formatDate(date, options));
+  // Helper to get formatted date synchronously. A server's side that can't be read may have none, and still has to be shown
+  function getFormattedDate(date: string | undefined, options: Intl.DateTimeFormatOptions) {
+    return Number.isNaN(Date.parse(date ?? '')) ? '' : get(formatDate(date!, options));
   }
 
   export let show: boolean = false;

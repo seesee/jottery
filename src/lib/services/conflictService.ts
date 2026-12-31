@@ -27,7 +27,7 @@ import { rewriteAttachmentReferences } from '../utils/attachmentMarkdown';
 import { isInkFilename } from '../../../ink/src';
 import { type DrawingIds, drawingIdsFrom, drawingsDiffer, mergeDrawingText, mergedAttachmentIds } from '../utils/drawingMerge';
 import { DRAWING_LANGUAGE } from '../utils/drawingNote';
-import { requireReadable } from './sealedItems';
+import { isReadableAttachment, requireReadable } from './sealedItems';
 import { ApplicationLockedError, ConflictChangedError, CryptoError, NotFoundError } from '../errors';
 
 export type ConflictResolution = 'keep-mine' | 'keep-server' | 'keep-both' | 'keep-both-drawings' | 'merge';
@@ -35,9 +35,9 @@ export type ConflictResolution = 'keep-mine' | 'keep-server' | 'keep-both' | 'ke
 /**
  * Decrypt server tags from sync format (each tag individually encrypted)
  */
-async function decryptSyncFormatTags(encryptedTags: string[], key: CryptoKey): Promise<string[]> {
+async function decryptSyncFormatTags(encryptedTags: string[] | undefined, key: CryptoKey): Promise<string[]> {
   const tags: string[] = [];
-  for (const encryptedTagJson of encryptedTags) {
+  for (const encryptedTagJson of encryptedTags ?? []) {
     try {
       const encryptedTag = JSON.parse(encryptedTagJson);
       const tagJson = await cryptoService.decryptText(encryptedTag, key);
@@ -149,7 +149,7 @@ async function drawingIdsOf(
     return 'all';
   }
   const attached = { drawings: [] as string[], others: [] as string[] };
-  for (const attachment of [...note.attachments, ...(conflict.serverAttachments as Attachment[])]) {
+  for (const attachment of [...note.attachments, ...((conflict.serverAttachments ?? []) as Attachment[])]) {
     (await isNamedAsDrawing(attachment, key) ? attached.drawings : attached.others).push(attachment.id);
   }
   return drawingIdsFrom(ancestor, attached);
@@ -239,12 +239,18 @@ export async function getConflictInfo(noteId: string): Promise<ConflictInfo | nu
  * The note's attachments plus any the server's copy added. A push now states a note's
  * complete list, so what another device added would be removed by resolving this
  * conflict. Choosing a version of the text isn't a decision to delete a photo.
+ *
+ * Once joined, one whose name can't be read stays out: the note could never be sent with it, and
+ * its conflict couldn't be settled at all.
  */
-function withServerAttachments(note: Note, conflict: ConflictData | undefined, joined: boolean): Attachment[] {
+async function withServerAttachments(note: Note, conflict: ConflictData | undefined, joined: boolean, key: CryptoKey): Promise<Attachment[]> {
   if (isDeletion(conflict, joined)) return note.attachments;
   const held = new Set(note.attachments.map(attachment => attachment.id));
-  const added = (conflict?.serverAttachments ?? []).filter(attachment => !held.has(attachment.id));
-  return [...note.attachments, ...(added as Attachment[])];
+  const added: Attachment[] = [];
+  for (const attachment of (conflict?.serverAttachments ?? []) as Attachment[]) {
+    if (!held.has(attachment.id) && (!joined || await isReadableAttachment(attachment, key))) added.push(attachment);
+  }
+  return [...note.attachments, ...added];
 }
 
 /**
@@ -488,7 +494,7 @@ async function requireReadableServerSide(note: Note, conflict: ConflictData, key
 
 /** What keeping the local version makes of the note */
 async function keepingMine(note: Note, conflict: ConflictData | undefined, joined: boolean, key: CryptoKey): Promise<Resolution> {
-  const attachments = withServerAttachments(note, conflict, joined);
+  const attachments = await withServerAttachments(note, conflict, joined, key);
   return {
     changes: { attachments, ...await buildingOnServer({ ...note, attachments }, conflict, joined) },
     syncState: TO_BE_PUSHED,
@@ -705,7 +711,7 @@ export async function resolveMerge(
   };
 
   await saveResolution(noteId, side, async (note, conflict, joined) => {
-    const merged = { ...contents, attachments: withServerAttachments(note, conflict, joined) };
+    const merged = { ...contents, attachments: await withServerAttachments(note, conflict, joined, masterKey.key) };
     return {
       changes: { ...merged, ...await buildingOnServer({ ...note, ...merged }, conflict, joined) },
       syncState: TO_BE_PUSHED,

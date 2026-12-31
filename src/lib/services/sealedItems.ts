@@ -144,16 +144,21 @@ async function tokenOf(
   return contentHash || reading(item, dateField, () => legacyToken(keys, item.kind, item.id, legacyDate(asTimestampString(date))));
 }
 
+const attachmentBodyOf = async ({ id, filename, mimeType, size, extra }: Attachment, key: CryptoKey): Promise<AttachmentBody> => ({
+  id, filename: await decrypt(filename, key), mimeType, size: writtenCount(size, Number.MAX_SAFE_INTEGER), extra: await decryptExtra(extra, key),
+});
+
+/** Whether all that is known of a file can be read, without which no note that names it can be sealed */
+export async function isReadableAttachment(attachment: Attachment, key: CryptoKey): Promise<boolean> {
+  return attachmentBodyOf(attachment, key).then(() => true, () => false);
+}
+
 /** What a note and a version both have */
 async function contentsOf(item: Named, stored: Note | NoteVersion, key: CryptoKey) {
   return {
     content: await reading(item, 'content', () => decrypt(stored.content, key)),
     tags: await reading(item, 'tags', () => decryptTags(stored.tags, key)),
-    attachments: await reading(item, 'attachments', () => Promise.all((stored.attachments ?? []).map(
-      async ({ id, filename, mimeType, size, extra }): Promise<AttachmentBody> => ({
-        id, filename: await decrypt(filename, key), mimeType, size: writtenCount(size, Number.MAX_SAFE_INTEGER), extra: await decryptExtra(extra, key),
-      })
-    ))),
+    attachments: await reading(item, 'attachments', () => Promise.all((stored.attachments ?? []).map(attachment => attachmentBodyOf(attachment, key)))),
     wordWrap: stored.wordWrap,
     // An empty name is none
     syntaxLanguage: stored.syntaxLanguage || undefined,
