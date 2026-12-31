@@ -177,6 +177,30 @@ fn a_note_changed_while_it_goes_up_is_accepted_as_it_was_sent_and_its_change_fol
     assert!(!device.is_unsent(&note));
 }
 
+/// Worked out again, a chain that was cut can differ, and every device has the one that was sent.
+#[test]
+fn an_accepted_note_keeps_the_chain_that_it_was_sent_with() {
+    let (account, device, note) = shared("One");
+    device.edit(&note, "Two");
+    let id = note.clone();
+    device.once_answered(&account.server, "POST sync/push", move |vault| {
+        for save in 0..60 {
+            vault.change(&id, |note| note.content = format!("Save {save}"));
+        }
+    });
+    device.sync();
+    device.sync();
+    assert!(!device.is_unsent(&note));
+    let there = account.note(&note).unwrap();
+    assert_eq!((there.content.as_str(), there.hash_chain.len()), ("Save 59", 50));
+    let here = device.note(&note);
+    assert_eq!((here.hash_chain, here.parent_hash), (Some(there.hash_chain), there.parent_hash));
+
+    let other = account.device();
+    other.sync();
+    assert_eq!(other.note(&note).hash_chain, device.note(&note).hash_chain);
+}
+
 #[test]
 fn a_search_deleted_while_it_goes_up_is_deleted_there_too() {
     let (account, device) = new();
