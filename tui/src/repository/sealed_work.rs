@@ -142,15 +142,25 @@ impl SealedSyncRepository<'_> {
         Ok(part.map(|lists| lists.into_iter().flatten().collect()))
     }
 
-    /// The same of the versions of those notes
-    pub fn files_of_sent_versions(&self, place: &mut Option<Place>) -> Result<Option<Vec<Attachment>>> {
+    /// The same of the versions of those notes, and of one that waits in a conflict if the server of
+    /// this account has it: its versions go as well
+    pub fn files_of_sent_versions(&self, key_id: &str, generation: u64, place: &mut Option<Place>) -> Result<Option<Vec<Attachment>>> {
         let query = format!(
             "SELECT version_key,
-                CASE WHEN version_key NOT LIKE note_id || ':local:%' AND {} THEN note_versions.attachments ELSE '[]' END
+                CASE WHEN version_key NOT LIKE note_id || ':local:%' AND ({} OR {IN_CONFLICT} AND attachments_complete = 1)
+                    THEN note_versions.attachments ELSE '[]' END,
+                (SELECT conflict_data FROM note_sync_metadata
+                 WHERE note_id = notes.id AND last_sync_status = 'conflict' AND note_versions.attachments != '[]')
              FROM note_versions JOIN notes ON notes.id = note_id WHERE version_key > ?1 ORDER BY version_key",
             belongs_there()
         );
-        let part = self.part(place, &query, |row| Ok(attachments_in(&row.get::<_, String>(1)?)))?;
+        let part = self.part(place, &query, |row| {
+            let conflict = row.get::<_, Option<String>>(2)?;
+            let goes = conflict.is_none_or(|json| {
+                serde_json::from_str::<ConflictData>(&json).is_ok_and(|conflict| conflict.lets_versions_go(key_id, generation))
+            });
+            Ok(if goes { attachments_in(&row.get::<_, String>(1)?) } else { Vec::new() })
+        })?;
         Ok(part.map(|lists| lists.into_iter().flatten().collect()))
     }
 

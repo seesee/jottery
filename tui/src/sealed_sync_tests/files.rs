@@ -9,7 +9,8 @@ use super::device::{file_body, id, note_body, version_body, Account, Device};
 use super::server::{Answer, Seen};
 use crate::change_tests::vault::{token, Choice};
 use crate::repository::sealed::ItemKind;
-use crate::repository::VersionReason;
+use crate::repository::{History, VersionReason};
+use crate::sealed_body::NoteBody;
 use crate::sealed_sync::run::StopReason;
 
 /// A device with notes 1 to `count`, each with a file that is still to go
@@ -21,6 +22,21 @@ fn with_files(count: u32) -> (Account, Device, Vec<String>) {
         device.attach(&id(number), &format!("file {number}"))
     }).collect();
     (account, device, files)
+}
+
+/// A note that waits in a conflict. `theirs` changes the server's side as well
+fn in_conflict(theirs: impl FnOnce(&mut NoteBody)) -> (Account, Device) {
+    let account = Account::new();
+    let device = account.device();
+    device.write(&id(1), "One");
+    device.sync();
+    account.change_there(&id(1), |note| {
+        note.content = "Theirs".to_string();
+        theirs(note);
+    });
+    device.edit(&id(1), "Mine");
+    device.sync();
+    (account, device)
 }
 
 fn is_upload(seen: &Seen) -> bool {
@@ -94,6 +110,33 @@ fn a_file_of_a_note_in_a_conflict_waits_with_it() {
     device.settle(&id(1), Choice::Mine);
     device.sync();
     assert_eq!(account.blobs(), 1);
+}
+
+/// The versions of such a note go, unless the server only has its deletion. If the note were then
+/// deleted for good, nobody would have the file that they name.
+#[test]
+fn the_files_of_a_version_go_up_with_it_while_its_note_waits_in_a_conflict() {
+    for is_deleted_there in [false, true] {
+        let (account, device) = in_conflict(|_| {});
+        if is_deleted_there {
+            account.delete_there(&id(1));
+            device.sync();
+        }
+        let kept = device.attach(&id(1), "in the version");
+        device.edit(&id(1), "Mine still");
+        device.act(|vault| vault.change(&id(1), |note| note.attachments.clear()));
+        // One that only the note names waits with it
+        let waits = device.attach(&id(1), "in the note");
+        device.notes().change(&device.note(&id(1)), &device.key, History::Unchanged, |note| {
+            note.content = "Mine at last".to_string();
+            Ok(())
+        }).unwrap();
+        device.sync();
+        assert!(device.conflict(&id(1)).is_some());
+        let there = |file: &String| account.server.vault(&account.on_server, |vault| vault.blobs.contains_key(file));
+        assert_eq!((there(&kept), there(&waits)), (!is_deleted_there, false), "deleted there: {is_deleted_there}");
+        assert_eq!(account.version_texts().contains("Mine"), !is_deleted_there);
+    }
 }
 
 #[test]

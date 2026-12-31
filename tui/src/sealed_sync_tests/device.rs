@@ -165,6 +165,16 @@ impl Account {
         self.head(kind, id).is_some_and(|item| item.gone)
     }
 
+    /// The texts of the versions that the server has
+    pub fn version_texts(&self) -> BTreeSet<String> {
+        self.server.vault(&self.on_server, |vault| vault.all()).iter()
+            .filter_map(|item| match self.open(item) {
+                Some(Body::Version(version)) => Some(version.content),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn blobs(&self) -> usize {
         self.server.vault(&self.on_server, |vault| vault.blobs.len())
     }

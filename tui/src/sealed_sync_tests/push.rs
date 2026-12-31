@@ -44,15 +44,6 @@ fn searches_there(account: &Account) -> BTreeSet<String> {
         .collect()
 }
 
-fn versions_there(account: &Account) -> BTreeSet<String> {
-    account.server.vault(&account.on_server, |vault| vault.all()).iter()
-        .filter_map(|item| match account.open(item) {
-            Some(Body::Version(version)) => Some(version.content),
-            _ => None,
-        })
-        .collect()
-}
-
 // ---------------------------------------------------------------- What goes up, and in which order
 
 #[test]
@@ -151,7 +142,7 @@ fn a_version_waits_for_a_note_that_the_server_doesn_t_have() {
     account.server.behave();
     device.wait(Duration::days(1));
     device.sync();
-    assert_eq!(versions_there(&account), ["Too large".to_string()].into());
+    assert_eq!(account.version_texts(), ["Too large".to_string()].into());
 }
 
 #[test]
@@ -161,7 +152,7 @@ fn a_version_under_an_id_that_another_device_took_goes_up_under_a_new_one() {
     let key = device.history(&note)[0].version_key.clone();
     account.put_version(version_body(&key, &note, "Theirs", &token("t")));
     device.sync();
-    assert_eq!(versions_there(&account), ["One".to_string(), "Theirs".to_string()].into());
+    assert_eq!(account.version_texts(), ["One".to_string(), "Theirs".to_string()].into());
     assert_eq!(device.history_texts(&note), ["One".to_string(), "Theirs".to_string()].into());
     assert_eq!(device.count("note_versions WHERE pushed = 0"), 0);
 }
@@ -376,7 +367,7 @@ fn the_versions_of_a_note_in_a_conflict_go_up() {
     device.sync();
     device.sync();
     assert!(device.conflict(&note).is_some());
-    assert_eq!(versions_there(&account), ["One".to_string()].into());
+    assert_eq!(account.version_texts(), ["One".to_string()].into());
 }
 
 #[test]
@@ -384,7 +375,7 @@ fn a_note_that_was_deleted_elsewhere_comes_back_with_its_versions() {
     let (account, device, note) = shared("One");
     keep_version(&device, &note);
     device.sync();
-    assert_eq!(versions_there(&account).len(), 1);
+    assert_eq!(account.version_texts().len(), 1);
     account.delete_there(&note);
     account.server.vault(&account.on_server, |vault| {
         for item in vault.all().into_iter().filter(|item| item.kind == "version") {
@@ -394,7 +385,7 @@ fn a_note_that_was_deleted_elsewhere_comes_back_with_its_versions() {
     device.edit(&note, "Mine");
     device.sync();
     assert_eq!(account.note(&note).unwrap().content, "Mine");
-    assert_eq!(versions_there(&account), ["One".to_string()].into());
+    assert_eq!(account.version_texts(), ["One".to_string()].into());
 }
 
 /// Leave the server's copies out of what it answers to pushes of this many items or more.
@@ -741,7 +732,7 @@ fn a_skipped_version_of_a_note_that_the_server_lost_brings_the_note_back() {
     device.sync();
     assert_eq!(account.note(&note).unwrap().content, "One");
     assert_eq!(account.note(&note).unwrap().content_hash, device.token(&note), "as it was");
-    assert_eq!(versions_there(&account).len(), 1);
+    assert_eq!(account.version_texts().len(), 1);
     assert!(!device.is_unsent(&note));
 }
 
@@ -766,7 +757,7 @@ fn a_version_skipped_with_a_note_that_goes_up_again_is_no_contradiction() {
     Device::at_no_points();
     assert!(outcome.unverified.is_empty(), "{:?}", outcome.unverified);
     device.sync();
-    assert_eq!((account.note(&note).unwrap().content.as_str(), versions_there(&account).len()), ("One", 1));
+    assert_eq!((account.note(&note).unwrap().content.as_str(), account.version_texts().len()), ("One", 1));
 }
 
 /// The server has taken nothing of the note, so nothing counts as taken until it has it again.
@@ -949,12 +940,12 @@ fn a_note_whose_list_can_t_be_completed_waits_and_is_named_and_the_others_go() {
     assert_eq!(outcome.incomplete_lists, [note.clone()].into());
     assert_eq!(asked_for_note(&account), 1);
     assert_eq!((account.note(&note).unwrap().content.as_str(), account.note(&id(2)).unwrap().content.as_str()), ("One", "Another"));
-    assert!(versions_there(&account).is_empty(), "a version may name what the list lacks");
+    assert!(account.version_texts().is_empty(), "a version may name what the list lacks");
     account.server.behave();
     let outcome = device.sync();
     assert!(outcome.incomplete_lists.is_empty());
     assert_eq!(account.note(&note).unwrap().content, "Mine");
-    assert_eq!(versions_there(&account), ["Mine".to_string(), "One".to_string()].into());
+    assert_eq!(account.version_texts(), ["Mine".to_string(), "One".to_string()].into());
 }
 
 #[test]

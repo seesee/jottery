@@ -458,6 +458,6 @@ impl Meeting<'_, '_> {
 
 /// Whether a conflict's other side came from the account and generation that this sync is of.
 /// One from before this device joined is replaced, whatever it says.
-pub fn is_from_here(conflict: &ConflictData, run: &Run<'_>) -> bool {
-    conflict.server_key_id.as_ref() == Some(&run.vault.key_id) && conflict.server_generation == Some(run.vault.generation)
+fn is_from_here(conflict: &ConflictData, run: &Run<'_>) -> bool {
+    conflict.is_from(&run.vault.key_id, run.vault.generation)
 }

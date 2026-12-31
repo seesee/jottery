@@ -9,7 +9,7 @@
 use anyhow::Result;
 
 use super::files::{files_to_send, send_files, send_named};
-use super::notes::{apply_note, is_from_here, own_body, Arrival, TheirNote};
+use super::notes::{apply_note, own_body, Arrival, TheirNote};
 use super::pull::version_skipped;
 use super::records::is_held_now;
 use super::run::{stop_for, ItemName, Run, StopReason};
@@ -115,7 +115,7 @@ fn send_versions(run: &mut Run<'_>, batch: &mut Batch, note_id: &str, note_goes:
 fn is_on_server(run: &Run<'_>, held: &HeldNote) -> bool {
     let is_whole = held.row.as_ref().is_some_and(|row| row.attachments_complete);
     if held.is_in_conflict {
-        return is_whole && held.conflict.as_ref().is_some_and(|conflict| is_from_here(conflict, run) && !conflict.is_deletion());
+        return is_whole && held.conflict.as_ref().is_some_and(|conflict| conflict.lets_versions_go(&run.vault.key_id, run.vault.generation));
     }
     is_whole && held.accepted.is_some() && !held.is_deleted_elsewhere
 }

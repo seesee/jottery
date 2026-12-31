@@ -592,8 +592,7 @@ impl NoteRepository<'_> {
         let Some(device) = self.sealed().device()? else {
             return Ok(false);
         };
-        let is_from_here = conflict.server_key_id.as_ref() == Some(&device.key_id)
-            && conflict.server_generation == Some(device.generation);
+        let is_from_here = conflict.is_from(&device.key_id, device.generation);
         let has_tokens = conflict.server_content_hash.as_ref().is_some_and(|hash| !hash.is_empty())
             && conflict.server_hash_chain.is_some();
         // A note's own parts with a deletion's date means that the tokens are the note's still

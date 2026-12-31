@@ -361,6 +361,17 @@ impl ConflictData {
             && self.server_in_bin.is_none()
     }
 
+    /// Whether the server's side came from this account and generation. Today's sync says nothing
+    /// of either.
+    pub fn is_from(&self, key_id: &str, generation: u64) -> bool {
+        self.server_key_id.as_deref() == Some(key_id) && self.server_generation == Some(generation)
+    }
+
+    /// Whether the server takes versions of a note that waits in this conflict: it has the note
+    pub fn lets_versions_go(&self, key_id: &str, generation: u64) -> bool {
+        self.is_from(key_id, generation) && !self.is_deletion()
+    }
+
     /// Whether this and `other` have the same server's side, so that who has seen one has
     /// seen the other. A token says so. Today's hash leaves out the flags, so without a token
     /// everything has to be the same.

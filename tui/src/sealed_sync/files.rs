@@ -64,7 +64,7 @@ pub fn files_to_send(run: &Run<'_>) -> Result<Vec<String>> {
     }
     let mut place = Place::start();
     while !unsent.is_empty() {
-        let Some(named) = run.read(|| sealed.files_of_sent_versions(&mut place))? else { break };
+        let Some(named) = run.read(|| sealed.files_of_sent_versions(&run.vault.key_id, run.vault.generation, &mut place))? else { break };
         take(named, &mut unsent);
     }
     Ok(to_send)
