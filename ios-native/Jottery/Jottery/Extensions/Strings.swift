@@ -182,6 +182,7 @@ enum L {
     static var editorHidePreview: String { String(localized: "editor.hidePreview") }
     static var editorDuplicate: String { String(localized: "editor.duplicate") }
     static var editorDelete: String { String(localized: "editor.delete") }
+    static var editorDeletedSavedAsNew: String { String(localized: "editor.deletedSavedAsNew") }
     static var editorPreviousNote: String { String(localized: "editor.previousNote") }
     static var editorNextNote: String { String(localized: "editor.nextNote") }
     static var editorNoNoteSelected: String { String(localized: "editor.noNoteSelected") }

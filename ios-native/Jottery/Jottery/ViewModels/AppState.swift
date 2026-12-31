@@ -195,6 +195,9 @@ final class AppState {
     /// that failed, oldest first. Not in `pendingEditorNote`, which the editor takes for
     /// whatever is typed next. Saved with it at the next lock or unlock.
     @ObservationIgnored var waitingEdits: [WaitingEdit] = []
+    /// The last edit that went into a new note, as its own had been deleted. Until the editor
+    /// has heard of that, it can hand it over again, with more.
+    @ObservationIgnored var editInNewNote: (edit: NoteEditorFields, id: String, newFileIds: [String: String])?
     /// Swept at launch, lock and wipe, so nothing decrypted outlives the session.
     @ObservationIgnored var temporaryFiles = TemporaryFiles.shared
     @ObservationIgnored var attachmentThumbnails = AttachmentThumbnails.shared
@@ -909,10 +912,14 @@ final class AppState {
             let latest = pending.syntaxLanguage == NoteType.drawing ? try noteRepo.get(id: pending.id, key: key) : nil
             // The list may show a newer note by now than the editor had
             let shown = displayedNote(id: pending.id).flatMap { $0.modifiedAt == pending.modifiedAt ? $0 : nil }
-            try noteRepo.update(
-                latest.map(NoteEditorFields(note: pending).applied) ?? pending, over: shown.map { .note($0) } ?? .another,
-                key: key
-            )
+            do {
+                try noteRepo.update(
+                    latest.map(NoteEditorFields(note: pending).applied) ?? pending, over: shown.map { .note($0) } ?? .another,
+                    key: key
+                )
+            } catch AppStateError.noteNotFound {
+                try saveEditToGoneNote(NoteEditorFields(note: pending))
+            }
             pendingEditorNote = nil
             return true
         } catch {
@@ -977,6 +984,10 @@ final class AppState {
     /// the user or a timer does goes through `requestLock()` or `startLock()`.
     func lock() {
         Log.debug("[Sync] lock: clearing syncService, syncEnabled=false")
+        // What there is to say is for after the unlock
+        let wasLocking = isLocking
+        isLocking = true
+        defer { isLocking = wasLocking }
         // Flush any pending editor save while the key is still available.
         // On failure the pending note is retained in memory and retried on
         // the next successful unlock (see flushPendingEditorNote).
@@ -1028,6 +1039,7 @@ final class AppState {
         closedDrawings = [:]
         drawingPages = [:]
         textBeforeDrawing = [:]
+        editInNewNote = nil
         presentedSheet = nil
         needsNotesPasswordForAccountKey = false
         pendingAccountKeyMerge = nil
@@ -1225,6 +1237,10 @@ final class AppState {
         guard ticket > lastPublishedTicket else { return false }
         publish()
         lastPublishedTicket = ticket
+        // A sync can have deleted the note that is typed in. In the same turn, as the editor goes next
+        if let staged = pendingEditorNote, displayedNote(id: staged.id) == nil {
+            saveEditorEdit(NoteEditorFields(note: staged))
+        }
         return true
     }
 
@@ -1419,18 +1435,22 @@ final class AppState {
     func saveEditorFields(_ fields: NoteEditorFields) throws {
         // While locked, no note is on show, which doesn't mean that it's gone.
         guard keyManager.masterKey != nil else { throw AppStateError.notInitialised }
-        guard let latest = displayedNote(id: fields.noteId) else { return }
+        guard let latest = displayedNote(id: fields.noteId) else { throw AppStateError.noteNotFound }
         try saveNote(fields.applied(to: latest))
     }
 
     /// Save what the editor holds, for the editor's own saves, which have no
-    /// one to throw to. If it can't be saved, the edit stays staged and is
-    /// retried at the next lock or unlock, and the user is told. Returns whether
-    /// it was saved.
+    /// one to throw to. If the note has gone, it goes into a new one. If it can't
+    /// be saved, the edit stays staged and is retried at the next lock or unlock,
+    /// and the user is told. Returns whether it was saved.
     @discardableResult
     func saveEditorEdit(_ fields: NoteEditorFields) -> Bool {
         do {
-            try saveEditorFields(fields)
+            do {
+                try saveEditorFields(fields)
+            } catch AppStateError.noteNotFound {
+                try saveEditToGoneNote(fields)
+            }
             if pendingEditorNote?.id == fields.noteId { pendingEditorNote = nil }
             return true
         } catch {
@@ -1544,23 +1564,7 @@ final class AppState {
         flushPendingEditorNote()
         guard let original = try noteRepo.get(id: id, key: key) else { return }
 
-        var attachments: [AttachmentRef] = []
-        var newIds: [String: String] = [:]
-        for ref in original.attachments {
-            guard let blob = try attachmentRepo.getBlob(id: ref.data) else {
-                var kept = ref
-                kept.filename = try AttachmentFilename.encrypted(ref.filename, key: key)
-                attachments.append(kept)
-                continue
-            }
-            let newId = CryptoService.generateUUID()
-            newIds[ref.id] = newId
-            try attachmentRepo.storeBlob(id: newId, mimeType: ref.mimeType, size: ref.size, data: blob)
-            var copy = ref.copied(to: newId)
-            copy.filename = try AttachmentFilename.encrypted(ref.filename, key: key)
-            attachments.append(copy)
-        }
-
+        let (attachments, newIds) = try Self.copyFiles(of: original, in: attachmentRepo, key: key)
         let duplicate = try noteRepo.create(
             content: NoteCombining.content(original.content, followingCopies: newIds),
             tags: original.tags, copying: original, attachments: attachments, key: key
@@ -1568,6 +1572,29 @@ final class AppState {
         changeLists { notes.insert(duplicate, at: 0) }
         selectedNoteId = duplicate.id
         scheduleAutoSync()
+    }
+
+    /// The note's files, for a copy of it, and the new id of each. One that isn't here is shared.
+    static func copyFiles(
+        of note: DecryptedNote, in repo: AttachmentRepository, key: SymmetricKey
+    ) throws -> (attachments: [AttachmentRef], newIds: [String: String]) {
+        var attachments: [AttachmentRef] = []
+        var newIds: [String: String] = [:]
+        for ref in note.attachments {
+            guard let blob = try repo.getBlob(id: ref.data) else {
+                var kept = ref
+                kept.filename = try AttachmentFilename.encrypted(ref.filename, key: key)
+                attachments.append(kept)
+                continue
+            }
+            let newId = CryptoService.generateUUID()
+            newIds[ref.id] = newId
+            try repo.storeBlob(id: newId, mimeType: ref.mimeType, size: ref.size, data: blob)
+            var copy = ref.copied(to: newId)
+            copy.filename = try AttachmentFilename.encrypted(ref.filename, key: key)
+            attachments.append(copy)
+        }
+        return (attachments, newIds)
     }
 
     func deleteNote(id: String) throws {
@@ -2182,19 +2209,24 @@ final class AppState {
         // initial sync
         Task { [weak self, service] in
             await self?.showWaitingConflicts(of: service)
-            await service.setPostSyncHandler { [weak self, weak service] changes in
-                guard let service else { return }
-                await self?.handlePostSyncCompletion(changes, from: service)
-            }
-            await service.setUnsavedTextHandler { [weak self] in
-                _ = await self?.flushPendingEditorNote()
-            }
+            await self?.follow(service)
             await service.startSSE()
             await self?.triggerSync()
         }
 
         // Restart SSE immediately when the network recovers
         startNetworkMonitor()
+    }
+
+    /// Hear of what a sync stores, and save what is typed before it does.
+    func follow(_ service: SyncService) async {
+        await service.setPostSyncHandler { [weak self, weak service] changes in
+            guard let service else { return }
+            await self?.handlePostSyncCompletion(changes, from: service)
+        }
+        await service.setUnsavedTextHandler { [weak self] in
+            _ = await self?.flushPendingEditorNote()
+        }
     }
 
     /// Show the conflicts left from before the app was last closed, without waiting

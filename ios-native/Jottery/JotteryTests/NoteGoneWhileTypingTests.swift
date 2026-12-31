@@ -1,0 +1,220 @@
+import CryptoKit
+import Foundation
+import GRDB
+import Testing
+
+@testable import Jottery
+
+/// Another device deletes a note while someone types in it here. A sync stores the deletion before
+/// the list hears of it, and until then the editor goes on. What is typed goes into a new note.
+@MainActor
+struct NoteGoneWhileTypingTests {
+    private let key = SealedDevice.key
+
+    /// An unlocked app with a note, which the server has. It may have joined a sealed account.
+    private func app(joined: Bool, _ text: String = "start") async throws -> (state: AppState, id: String) {
+        let state = try TestVaults.makeState()
+        state.keyManager.unlockWithKeyData(key.withUnsafeBytes { Data($0) })
+        state.isLocked = false
+        if joined {
+            try SyncRepository(db: #require(state.db)).join(
+                syncKey: ChangeVault.syncKey, generation: 1, keyId: ChangeVault.syncKeys.keyId, key: key
+            )
+        }
+        var note = try #require(try state.createNote(content: text, tags: ["one"]))
+        note.showPreview = false
+        try state.saveNote(note)
+        try TestVaults.execute(state, "UPDATE notes SET needs_sync = 0, sync_hash = content_hash", [])
+        try await state.loadNotes()
+        return (state, note.id)
+    }
+
+    /// What a sync stores for a deletion, before the list has been told.
+    private func isDeletedElsewhere(_ id: String, _ state: AppState) throws {
+        try TestVaults.execute(state, """
+            UPDATE notes SET deleted = 1, deleted_at = '2026-06-01T12:00:00.000Z', deleted_elsewhere = 1, content_hash = 'gone',
+                sync_hash = 'gone', hash_chain = '["gone"]', needs_sync = 0 WHERE id = ?
+            """, [id])
+    }
+
+    private func stored(_ id: String, _ state: AppState) throws -> DecryptedNote {
+        try #require(try state.noteRepo?.get(id: id, key: key))
+    }
+
+    private func edit(_ id: String, _ text: String, _ state: AppState) throws -> NoteEditorFields {
+        var fields = NoteEditorFields(note: try #require(state.displayedNote(id: id)))
+        fields.content = text
+        return fields
+    }
+
+    /// The new note is on show with what was typed, the old one is as it came, and the user knows.
+    private func expectNewNote(
+        _ text: String, not id: String, was old: String = "start", in state: AppState,
+        at location: SourceLocation = #_sourceLocation
+    ) throws {
+        #expect(state.notes.map(\.content) == [text] && state.notes.map(\.tags) == [["one"]], sourceLocation: location)
+        #expect(state.notes.first.map { $0.id != id } == true, sourceLocation: location)
+        #expect(state.userErrorMessage == L.editorDeletedSavedAsNew, sourceLocation: location)
+        let gone = try stored(id, state)
+        #expect(gone.deleted && gone.content == old, sourceLocation: location)
+        #expect(state.pendingEditorNote == nil, sourceLocation: location)
+    }
+
+    @Test(arguments: [true, false], [true, false])
+    func whatIsTypedGoesIntoANewNote(joined: Bool, reloadsAll: Bool) async throws {
+        let (state, id) = try await app(joined: joined)
+        state.selectedNoteId = id
+        let editor = await openEditor(nil, in: state)
+        try isDeletedElsewhere(id, state)
+        try await editor.typeText("typed ")
+        await state.applySyncChanges(SyncChanges(updatedIds: [id], fullReloadRequired: reloadsAll))
+
+        let text = try #require(state.notes.first?.content)
+        #expect(text.contains("typed ") && text.contains("start"))
+        try expectNewNote(text, not: id, in: state)
+        // The editor goes on in it, also with what is typed before it has heard, and saves nothing twice
+        #expect(state.selectedNoteId == state.notes.first?.id)
+        try await editor.typeText("more ")
+        await waitUntil { state.notes.first?.content.contains("more ") == true }
+        #expect(state.notes.count == 1)
+        try await editor.typeText("yet ")
+        await editor.leave()
+        #expect(state.notes.count == 1 && state.notes.first?.content.contains("yet ") == true)
+        #expect(try #require(state.noteRepo).listActive(key: key).count == 1)
+    }
+
+    /// The editor's own save comes first.
+    @Test(arguments: [true, false])
+    func aSaveBeforeTheListHasHeardMakesANewNote(joined: Bool) async throws {
+        let (state, id) = try await app(joined: joined)
+        let typed = try edit(id, "typed", state)
+        try isDeletedElsewhere(id, state)
+        #expect(state.saveEditorEdit(typed))
+        await state.applySyncChanges(SyncChanges(updatedIds: [id]))
+        try expectNewNote("typed", not: id, in: state)
+    }
+
+    /// Or it comes after, as the editor goes.
+    @Test(arguments: [true, false])
+    func aSaveAfterTheListHasHeardMakesANewNote(joined: Bool) async throws {
+        let (state, id) = try await app(joined: joined)
+        let typed = try edit(id, "typed", state)
+        try isDeletedElsewhere(id, state)
+        await state.applySyncChanges(SyncChanges(updatedIds: [id]))
+        #expect(state.notes.isEmpty)
+        #expect(state.saveEditorEdit(typed) && state.saveEditorEdit(typed))
+        try expectNewNote("typed", not: id, in: state)
+    }
+
+    @Test(arguments: [true, false])
+    func aLockBeforeTheListHasHeardMakesANewNote(joined: Bool) async throws {
+        let (state, id) = try await app(joined: joined)
+        var typed = try #require(state.displayedNote(id: id))
+        typed.content = "typed"
+        state.pendingEditorNote = typed
+        try isDeletedElsewhere(id, state)
+        state.lock()
+        #expect(state.waitingEdits.isEmpty && state.userErrorMessage == nil)
+
+        state.keyManager.unlockWithKeyData(key.withUnsafeBytes { Data($0) })
+        state.isLocked = false
+        try await state.loadNotes()
+        #expect(state.notes.map(\.content) == ["typed"])
+        #expect(try stored(id, state).content == "start")
+    }
+
+    @Test func filesComeAlong() async throws {
+        let (state, id) = try await app(joined: true)
+        await state.addAttachments([IncomingAttachment(filename: "a.txt", mimeType: "text/plain", contents: .data(Data("file".utf8)))], to: id)
+        let old = try #require(state.displayedNote(id: id)?.attachments.first)
+        let typed = try edit(id, "see [a](attachment:\(old.id))", state)
+        try isDeletedElsewhere(id, state)
+        #expect(state.saveEditorEdit(typed))
+        let new = try #require(state.notes.first { $0.id != id })
+        let copy = try #require(new.attachments.first)
+        #expect(copy.id != old.id && copy.filename == "a.txt" && new.content == "see [a](attachment:\(copy.id))")
+        #expect(try state.attachmentRepo?.hasBlob(id: copy.data) == true)
+    }
+
+    /// There's no text to lose then.
+    @Test(arguments: ["", " \n"])
+    func aBlankTextNeedsNoNote(text: String) async throws {
+        let (state, id) = try await app(joined: true)
+        var typed = try edit(id, text, state)
+        typed.tags = []
+        try isDeletedElsewhere(id, state)
+        #expect(state.saveEditorEdit(typed))
+        await state.applySyncChanges(SyncChanges(updatedIds: [id]))
+        #expect(state.notes.isEmpty && state.userErrorMessage == nil)
+    }
+
+    /// Someone who deletes the note that they type in wants no other.
+    @Test(arguments: [true, false])
+    func deletingItHereMakesNoNote(joined: Bool) async throws {
+        let (state, id) = try await app(joined: joined)
+        state.selectedNoteId = id
+        let editor = await openEditor(nil, in: state)
+        try await editor.typeText("typed ")
+        try state.deleteNote(id: id)
+        await waitUntil { editor.presence.didDisappear }
+        await editor.leave()
+        #expect(state.notes.isEmpty && state.userErrorMessage == nil)
+        #expect(try stored(id, state).content.contains("typed ") && #require(state.noteRepo).listActive(key: key).isEmpty)
+    }
+
+    /// If it can't be made, the text waits, and the user is told of that instead.
+    @Test func aNewNoteThatCannotBeMadeIsTriedAgain() async throws {
+        let (state, id) = try await app(joined: true)
+        var typed = try #require(state.displayedNote(id: id))
+        typed.content = "typed"
+        state.pendingEditorNote = typed
+        try isDeletedElsewhere(id, state)
+        try TestVaults.execute(state, "CREATE TRIGGER no_notes BEFORE INSERT ON notes BEGIN SELECT RAISE(ABORT, 'disk full'); END", [])
+        await state.applySyncChanges(SyncChanges(updatedIds: [id]))
+        #expect(state.notes.isEmpty && state.userErrorMessage == L.errorCouldntSaveNote)
+        #expect(state.pendingEditorNote?.content == "typed")
+
+        try TestVaults.execute(state, "DROP TRIGGER no_notes", [])
+        #expect(state.flushPendingEditorNote())
+        try expectNewNote("typed", not: id, in: state)
+    }
+
+    /// All of it together: a sync stores the deletion while someone types.
+    @Test func aSyncThatDeletesTheNoteLosesNothing() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("start", tags: ["one"])
+        try device.write { try $0.execute(sql: "UPDATE notes SET show_preview = 0") }
+        try await device.synced()
+        let other = try device.another()
+        try await other.synced()
+        try other.notes.permanentlyDelete(id: id)
+        try await other.synced()
+
+        let state = AppState()
+        try state.initialise(database: device.db)
+        state.keyManager.unlockWithKeyData(key.withUnsafeBytes { Data($0) })
+        state.isLocked = false
+        state.syncService = device.service
+        try await state.loadNotes()
+        state.selectedNoteId = id
+        let editor = await openEditor(nil, in: state)
+        await state.follow(device.service)
+        // Typed once the sync has had the editor save, and before it stores the page
+        await device.service.setUnsavedTextHandler {
+            await state.flushPendingEditorNote()
+            guard await state.pendingEditorNote == nil, await state.notes.first?.id == id else { return }
+            try? await editor.typeText("typed ")
+        }
+        try await device.synced()
+
+        let text = try #require(state.notes.first?.content)
+        #expect(text.contains("typed ") && text.contains("start"))
+        try expectNewNote(text, not: id, in: state)
+        await editor.leave()
+        #expect(state.notes.count == 1)
+        // And it goes up like any other
+        try await device.synced()
+        try await other.synced()
+        #expect(try other.text(#require(state.notes.first?.id)) == text)
+    }
+}

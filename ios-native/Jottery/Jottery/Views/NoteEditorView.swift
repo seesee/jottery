@@ -438,6 +438,7 @@ struct NoteEditorView: View {
         }
         .onDisappear {
             saveImmediately()
+            appState.editInNewNote = nil
             // A failed save stays staged, to be retried.
             if !hasChanges { clearStalePendingNote(id: baseline.noteId) }
             // Trigger a background sync if any save happened during this editing session
@@ -548,6 +549,7 @@ struct NoteEditorView: View {
 
     private func load(_ incoming: NoteEditorFields) {
         appState.textBeforeDrawing[incoming.noteId] = nil
+        appState.editInNewNote = nil
         content = incoming.content
         tags = incoming.tags
         syntaxLanguage = incoming.syntaxLanguage
@@ -605,7 +607,7 @@ struct NoteEditorView: View {
         saveTask?.cancel()
         saveTask = nil
         guard let outgoing = appState.displayedNote(id: id) else {
-            clearStalePendingNote(id: id)
+            saveEditToGoneNote()
             return
         }
         guard !outgoing.locked && !outgoing.archived else {
@@ -636,13 +638,24 @@ struct NoteEditorView: View {
         }
     }
 
+    /// The note was deleted while it was open. What was typed since goes into a new one.
+    private func saveEditToGoneNote() {
+        guard hasChanges, !appState.isLocked else {
+            clearStalePendingNote(id: baseline.noteId)
+            return
+        }
+        let saving = fields
+        if appState.saveEditorEdit(saving) { baseline = saving }
+    }
+
     private func saveImmediately() {
         saveTask?.cancel()
         // Defence in depth: never persist edits to a note that is currently
         // locked/archived, and drop any stale pending snapshot for it so a
         // later lock() can't replay it either. This looks the note up afresh:
         // a debounced save holds a copy of this view from when it was scheduled.
-        guard let latest = appState.displayedNote(id: baseline.noteId), !latest.locked, !latest.archived else {
+        guard let latest = appState.displayedNote(id: baseline.noteId) else { return saveEditToGoneNote() }
+        guard !latest.locked, !latest.archived else {
             clearStalePendingNote(id: baseline.noteId)
             return
         }

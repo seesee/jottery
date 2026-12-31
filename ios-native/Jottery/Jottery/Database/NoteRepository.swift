@@ -160,6 +160,9 @@ struct NoteRepository: Sendable {
     ///
     /// `seen` is what the change was made to, if the caller knows. A device that has joined a
     /// sealed account then writes only what was changed, by `merge`.
+    ///
+    /// Throws `noteNotFound` if the note has gone since it was read, or into the bin: a sync does
+    /// that before any list has heard of it.
     func update(_ note: DecryptedNote, over seen: Seen? = nil, key: SymmetricKey) throws {
         let encContent = try CryptoService.encryptText(note.content, key: key)
         let encTags = try CryptoService.encryptStringArray(note.tags, key: key)
@@ -168,6 +171,8 @@ struct NoteRepository: Sendable {
         let tagsJSON = try CryptoService.serializeEncryptedJSON(encTags)
 
         try db.dbPool.write { db in
+            let isDeleted = try Bool.fetchOne(db, sql: "SELECT deleted FROM notes WHERE id = ?", arguments: [note.id])
+            guard let isDeleted, note.deleted || !isDeleted else { throw AppStateError.noteNotFound }
             if let seen, try SyncRepository.isJoined(in: db) {
                 return try merge(NoteEditorFields(note: note), over: seen, key: key, in: db)
             }

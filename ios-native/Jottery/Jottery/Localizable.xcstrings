@@ -20114,6 +20114,101 @@
         }
       }
     },
+    "editor.deletedSavedAsNew": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diese Notiz wurde auf einem anderen Gerät gelöscht. Was Sie gerade geschrieben haben, wurde deshalb als neue Notiz gespeichert."
+          }
+        },
+        "el": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Η σημείωση διαγράφηκε σε άλλη συσκευή, γι' αυτό όσα πληκτρολογούσατε αποθηκεύτηκαν ως νέα σημείωση."
+          }
+        },
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This note was deleted on another device, so what you were typing was saved as a new note."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This note was deleted on another device, so what you were typing was saved as a new note."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta nota se eliminó en otro dispositivo, así que lo que estabas escribiendo se guardó como una nota nueva."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cette note a été supprimée sur un autre appareil. Ce que vous étiez en train d'écrire a donc été enregistré dans une nouvelle note."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questa nota è stata eliminata su un altro dispositivo, quindi ciò che stavi scrivendo è stato salvato come nuova nota."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このノートは別のデバイスで削除されたため、入力中の内容を新しいノートとして保存しました。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 노트가 다른 기기에서 삭제되어 입력 중이던 내용을 새 노트로 저장했습니다."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deze notitie is op een ander apparaat verwijderd. Wat u aan het typen was, is daarom als nieuwe notitie opgeslagen."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tę notatkę usunięto na innym urządzeniu, więc to, co wpisywano, zapisano jako nową notatkę."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta nota foi excluída em outro dispositivo, por isso o que você estava digitando foi salvo como uma nova nota."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эту заметку удалили на другом устройстве, поэтому то, что вы вводили, сохранено как новая заметка."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu not başka bir cihazda silindi, bu yüzden yazmakta olduklarınız yeni bir not olarak kaydedildi."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此笔记已在另一台设备上删除，因此您正在输入的内容已另存为新笔记。"
+          }
+        }
+      }
+    },
     "editor.disableWordWrap": {
       "extractionState": "manual",
       "localizations": {
