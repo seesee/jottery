@@ -11,8 +11,11 @@ import { isLocked } from '../stores/appStore';
 import type { ConflictData, DeletionRecord, Note, NoteVersion } from '../types';
 import { registerPendingSave } from '../utils/pendingSave';
 import { getConflictInfo, resolveKeepBoth, resolveKeepMine, resolveKeepServer } from './conflictService';
+import { cryptoService } from './crypto';
 import { getDB, STORES } from './db';
+import { requireMasterKey } from './keyManager';
 import { noteService } from './noteService';
+import type { NoteBody } from './sealedBody';
 import { syncSealed } from './sealedSync';
 import * as savedSearches from './savedSearchRepository';
 import { isInConflict, syncRepository } from './syncRepository';
@@ -200,6 +203,71 @@ describe('a pulled note', () => {
   });
 });
 
+describe('what the server took and then lost', () => {
+  const textsOf = async (id: string) => Promise.all((await versionsOf(id)).map(async ({ content }) => cryptoService.decryptText(JSON.parse(content), requireMasterKey())));
+  /** Accepted, and then the server was put back to before it, with its versions */
+  async function lost(content: string): Promise<{ note: Note; old: string[]; body: NoteBody }> {
+    const [note] = await shared('first');
+    await noteService.updateNote(note.id, { content });
+    await synced(vault);
+    const body = (await serverBody<'note'>(vault, 'note', note.id))!;
+    const { items } = vault.server.vaultOf(vault.account);
+    for (const [name, { item }] of items) if (item.kind === 'version') items.delete(name);
+    items.delete(`note ${note.id}`);
+    vault.server.requests = [];
+    return { note: (await noteOf(note.id))!, old: [note.contentHash!], body };
+  }
+
+  it('is kept in the history when another device\'s side takes its place, and goes up', async () => {
+    const { note, old } = await lost('an hour of work');
+    await plant(sealed(vault.keys, noteBody({ id: note.id, hashChain: [token('theirs'), ...old] })));
+    const outcome = await synced(vault);
+    expect(await textOf(note.id)).toBe('theirs');
+    expect(await textsOf(note.id)).toContain('an hour of work');
+    expect(outcome.lostByServer).toEqual([note.id]);
+    const there = await Promise.all((await versionsOf(note.id)).map(({ versionKey }) => serverBody<'version'>(vault, 'version', versionKey)));
+    // With the history that it had before, which may be lost as well
+    expect(there.map(body => body?.content).sort()).toEqual(['an hour of work', 'first']);
+  });
+
+  it('needs no copy if the other side holds the same', async () => {
+    const { note, old, body } = await lost('the same');
+    const count = (await versionsOf(note.id)).length;
+    await plant(sealed(vault.keys, noteBody({ ...body, pinned: true, hashChain: [token('theirs'), ...old] })));
+    expect((await synced(vault)).lostByServer).toEqual([]);
+    expect(await noteOf(note.id)).toMatchObject({ pinned: true, contentHash: token('theirs') });
+    expect(await versionsOf(note.id)).toHaveLength(count);
+  });
+
+  it.each([false, true])('is held in the bin when a deletion comes that doesn\'t know it (already binned here: %s)', async isBinned => {
+    const { note, old } = await lost('an hour of work');
+    if (isBinned) await noteService.deleteNote(note.id);
+    await plant(sealedDeletion(vault.keys, note.id, [token('gone'), ...old]));
+    const outcome = await synced(vault);
+    expect(await noteOf(note.id)).toMatchObject({ deleted: true, deletionHeld: true });
+    expect(await textOf(note.id)).toBe('an hour of work');
+    expect(await versionsOf(note.id)).not.toEqual([]);
+    expect(outcome).toMatchObject({ lostByServer: [note.id], heldDeletions: 0 });
+  });
+});
+
+it('a note that was binned elsewhere before there were tokens is binned here, though its token is the same', async () => {
+  const [note] = await shared('one');
+  const body = (await serverBody<'note'>(vault, 'note', note.id))!;
+  await plant(sealed(vault.keys, noteBody({ ...body, deleted: true, deletedAt: EARLIER })));
+  await synced(vault);
+  expect(await noteOf(note.id)).toMatchObject({ deleted: true, needsSync: false, contentHash: note.contentHash });
+});
+
+it('another text under the same token takes the place of the one here, which stays in the history', async () => {
+  const [note] = await shared('one');
+  const body = (await serverBody<'note'>(vault, 'note', note.id))!;
+  await plant(sealed(vault.keys, noteBody({ ...body, content: 'other' })));
+  expect((await synced(vault)).lostByServer).toEqual([]);
+  expect(await textOf(note.id)).toBe('other');
+  expect((await versionsOf(note.id)).map(({ contentHash }) => contentHash)).toEqual([note.contentHash]);
+});
+
 describe('a conflict that waits', () => {
   async function inConflict(): Promise<Note> {
     const [note] = await shared('base');
@@ -245,6 +313,13 @@ describe('a conflict that waits', () => {
     expect(pushes(vault).flat().filter(name => name.includes('note'))).toEqual([]);
   });
 
+  it('is with the deletion, even if that has the token of the side it deleted', async () => {
+    const note = await inConflict();
+    await plant(sealedDeletion(vault.keys, note.id, [token('first')]));
+    await synced(vault);
+    expect(await getConflictInfo(note.id)).toMatchObject({ isServerDeletion: true, serverContent: 'first' });
+  });
+
   it('is over if the server took this side after all', async () => {
     const note = await inConflict();
     const body = { ...await serverBody(vault, 'note', note.id), content: 'mine', hashChain: [note.contentHash!, token('first')] };
@@ -286,6 +361,21 @@ describe('a conflict that waits', () => {
     expect(await dataOf(note.id)).toMatchObject({ serverContentHash: token('first'), serverCreatedAt: EARLIER });
     expect(await dataOf(note.id)).not.toHaveProperty('serverAcceptedHash');
     expect(old).toBeDefined();
+  });
+
+  it('with a deletion, of another joining, is made whole too, so that keeping the deletion is no change', async () => {
+    const note = await inConflict();
+    await plant(sealedDeletion(vault.keys, note.id, [token('gone'), token('first')]));
+    await synced(vault);
+    vault.server.vaultOf(vault.account).generation = 2;
+    await syncRepository.join((await syncRepository.getSyncKey())!, 2, vault.account.keyId);
+    vault.account.generation = 2;
+    await synced(vault);
+    expect(await dataOf(note.id)).toMatchObject({ serverContentHash: token('gone'), serverDeletedAt: NOW });
+    expect(await dataOf(note.id)).not.toHaveProperty('serverAcceptedHash');
+    await resolveKeepServer(note.id);
+    await synced(vault);
+    expect(vault.server.held(vault.account, 'note', note.id)?.gone).toBe(true);
   });
 });
 

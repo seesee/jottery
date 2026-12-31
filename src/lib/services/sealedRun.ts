@@ -115,6 +115,8 @@ export interface SealedOutcome {
   conflictNoteIds: string[];
   /** Notes put into the bin instead of deleted, as many went at once */
   heldDeletions: number;
+  /** Notes that the server had taken as they were here, and then had no trace of. This device's side is in their history, or the note in the bin */
+  lostByServer: string[];
   /** Everything that is known not to be in step, from earlier syncs too */
   unverified: UnverifiedItem[];
   heldBack: HeldBackItem[];
@@ -174,7 +176,7 @@ export async function startRun(server: SealedServer): Promise<SealedRun> {
 }
 
 export const emptyOutcome = (): SealedOutcome => ({
-  pushed: 0, pulled: 0, changedNoteIds: [], arrivedFiles: [], conflictNoteIds: [], heldDeletions: 0,
+  pushed: 0, pulled: 0, changedNoteIds: [], arrivedFiles: [], conflictNoteIds: [], heldDeletions: 0, lostByServer: [],
   unverified: [], heldBack: [], nameless: 0, lackingFiles: [],
 });
 
