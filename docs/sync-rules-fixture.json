@@ -10,7 +10,7 @@
     "7: local deleted, remote live: take.",
     "8: local live, remote absent, deletedElsewhere and no unsent edit: ignore.",
     "9: local live, remote absent: push.",
-    "10: local live, remote live, tokens equal, not unsent: take. When joining, a bin, pin or flag from before the upgrade may differ under an equal hash; later it changes nothing.",
+    "10: local live, remote live, tokens equal, not unsent: take. When joining, a bin, pin or flag from before the upgrade may differ under an equal hash.",
     "11: local live, remote live or gone, tokens equal: ignore.",
     "12: local live, remote live, L in R: take.",
     "13: local live, remote gone, L in R, an unsent edit: rebase.",
