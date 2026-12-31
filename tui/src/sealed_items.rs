@@ -22,7 +22,6 @@ use crate::sealed_body::{
     is_token, nearest_order, nearest_size, read_body, stored_date, token_date, write_body, AttachmentBody, Body, BodyItem,
     BodyKind, BodyRefusal, DeletionBody, NoteBody, SearchBody, VersionBody,
 };
-use crate::ui::operations::sync::filename_from_sync;
 
 /// The longest id that a server takes, in bytes
 const MAX_ID_BYTES: usize = 200;
@@ -282,6 +281,12 @@ impl<'a> SealedItems<'a> {
         self.crypto.decrypt_text(&encrypted, self.key)
     }
 
+    /// Older builds left some names encrypted. Today's sync also takes the quotes off a name that
+    /// is a JSON string (`filename_from_sync`), but no other client does.
+    fn filename(&self, stored: String) -> Result<String> {
+        if serde_json::from_str::<EncryptedData>(&stored).is_ok() { self.text(&stored) } else { Ok(stored) }
+    }
+
     /// An entry that is no text is left out, as no client could show it.
     fn tags(&self, stored: &str) -> Result<Vec<String>> {
         let entries: Vec<Value> = serde_json::from_str(&self.text(stored)?)?;
@@ -300,8 +305,7 @@ impl<'a> SealedItems<'a> {
         let extra = reading.field("extra", read_extra(&self.crypto, stored.extra, self.key))?;
         let attachments = files.into_iter()
             .map(|file| Ok(AttachmentBody {
-                // Older builds left some names encrypted
-                filename: filename_from_sync(&self.crypto, &file.filename, self.key)?,
+                filename: self.filename(file.filename)?,
                 mime_type: file.mime_type,
                 size: nearest_size(file.size),
                 extra: extra.attachments.get(&file.id).cloned().unwrap_or_default(),
@@ -1166,6 +1170,14 @@ mod tests {
         let files = serde_json::to_string(&[file(FILE, &fixture.encrypted("a.txt"))]).unwrap();
         let body = fixture.items().body_of_version(&StoredVersion { attachments: files, ..fixture.version() }).unwrap();
         assert_eq!(body.attachments[0].filename, "a.txt");
+        // A name is a name, also if it's JSON itself
+        for name in ["\"a.txt\"", "\"\"", "\"a\\\"b\""] {
+            for stored in [name.to_string(), fixture.encrypted(name)] {
+                let files = serde_json::to_string(&[file(FILE, &stored)]).unwrap();
+                let body = fixture.items().body_of_version(&StoredVersion { attachments: files, ..fixture.version() }).unwrap();
+                assert_eq!(body.attachments[0].filename, name);
+            }
+        }
     }
 
     /// Without what the server accepted last in it, every push would be a conflict.
