@@ -1196,19 +1196,14 @@ pub fn handle_note_list_key(app: &mut App, key: KeyEvent) -> Result<()> {
 mod tests {
     use super::*;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use tempfile::tempdir;
     use crate::models::Note;
     use crate::repository::NoteRepository;
     use crate::ui::state::FocusedPanel;
 
     /// Create a test app with minimal setup
     fn create_test_app() -> App {
-        let temp_dir = tempdir().expect("Failed to create temp dir");
-        let db_path = temp_dir.path().join("test.db");
-        let mut app = App::new(db_path, None).expect("Failed to create app");
+        let mut app = App::in_test_folder();
         app.state = AppState::NoteList;
-        // Leak the temp_dir so it stays alive for the test
-        std::mem::forget(temp_dir);
         app
     }
 

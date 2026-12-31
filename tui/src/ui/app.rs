@@ -310,6 +310,9 @@ pub struct App {
     pub show_saved_search_delete_confirm: bool,
     /// What the query in the search bar is to be saved as
     pub saved_search_name_input: String,
+    /// Deleted with the app, after the vault in it has been closed
+    #[cfg(test)]
+    test_folder: Option<tempfile::TempDir>,
 }
 
 
@@ -324,6 +327,15 @@ impl Drop for App {
 }
 
 impl App {
+    /// An app for a test, in a folder of its own
+    #[cfg(test)]
+    pub fn in_test_folder() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let mut app = Self::new(folder.path().join("test.db"), None).unwrap();
+        app.test_folder = Some(folder);
+        app
+    }
+
     /// Create a new app
     pub fn new(db_path: PathBuf, debug_log: Option<Arc<Mutex<File>>>) -> Result<Self> {
         // Initialise password storage with migration from file to keychain if available
@@ -478,6 +490,8 @@ impl App {
             selected_saved_search: 0,
             show_saved_search_delete_confirm: false,
             saved_search_name_input: String::new(),
+            #[cfg(test)]
+            test_folder: None,
         }
     }
 
@@ -1513,9 +1527,7 @@ mod lock_tests {
 
     /// An app unlocked with a vault on disk, holding one note.
     fn unlocked_app() -> (App, String) {
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = App::new(dir.path().join("test.db"), None).unwrap();
-        std::mem::forget(dir);
+        let mut app = App::in_test_folder();
 
         let password = uuid::Uuid::new_v4().to_string();
         app.password_input = password.clone();

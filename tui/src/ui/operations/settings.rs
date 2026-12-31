@@ -601,10 +601,7 @@ mod tests {
     use super::*;
 
     fn app() -> App {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test.db");
-        std::mem::forget(dir);
-        App::new(path, None).unwrap()
+        App::in_test_folder()
     }
 
     #[test]

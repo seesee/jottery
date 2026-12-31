@@ -295,9 +295,7 @@ mod tests {
     use super::*;
 
     fn app_in_settings() -> App {
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = App::new(dir.path().join("test.db"), None).unwrap();
-        std::mem::forget(dir);
+        let mut app = App::in_test_folder();
         app.settings.sync_enabled = true;
         app.settings.sync_endpoint = Some("https://notes.example.com".to_string());
         app

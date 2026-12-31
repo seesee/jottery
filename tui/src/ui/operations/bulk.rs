@@ -299,9 +299,7 @@ mod tests {
 
     /// A selection of these notes, the first of them locked.
     fn app_selecting(contents: &[&str]) -> (App, [u8; 32], Vec<String>) {
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = App::new(dir.path().join("test.db"), None).unwrap();
-        std::mem::forget(dir);
+        let mut app = App::in_test_folder();
         let key = crate::crypto::CryptoService::new().generate_master_key();
         let db = crate::db::Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
 

@@ -3045,9 +3045,7 @@ mod tests {
 
     /// An unlocked app whose sync settings point at `endpoint`.
     fn app_connected_to(endpoint: &str) -> App {
-        let dir = std::env::temp_dir().join(format!("jottery-sync-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut app = App::new(dir.join("test.db"), None).unwrap();
+        let mut app = App::in_test_folder();
         let db = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
 
         let api_key = app.crypto.encrypt_text("device-api-key", key()).unwrap();
@@ -3067,13 +3065,10 @@ mod tests {
     /// An unlocked app syncing in the background, as the terminal app does. A second
     /// connection needs a database on disk.
     fn app_syncing_in_background(endpoint: &str) -> App {
-        let dir = std::env::temp_dir().join(format!("jottery-sync-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("test.db");
         let password = uuid::Uuid::new_v4().to_string();
 
-        let mut app = App::new(path.clone(), None).unwrap();
-        let db = Database::open(&path, &password).unwrap();
+        let mut app = App::in_test_folder();
+        let db = Database::open(&app.db_path, &password).unwrap();
         let api_key = app.crypto.encrypt_text("device-api-key", key()).unwrap();
         SyncRepository::new(db.connection()).update_metadata(&SyncMetadata {
             api_key: Some(serde_json::to_string(&api_key).unwrap()),
@@ -4541,8 +4536,6 @@ mod tests {
             let texts: Vec<String> = NoteRepository::new(db.connection()).list(false, key()).unwrap().into_iter().map(|note| note.content).collect();
             assert_eq!(texts, ["Typed for an hour"], "locks: {locks}");
             assert_eq!(app.error.as_deref(), Some(t!("note.deleted_saved_as_new").as_ref()));
-            drop((app, db));
-            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
         }
     }
 

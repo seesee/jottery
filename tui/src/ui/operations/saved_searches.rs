@@ -100,9 +100,7 @@ mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     fn app_with_notes() -> App {
-        let dir = std::env::temp_dir().join(format!("jottery-saved-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut app = App::new(dir.join("test.db"), None).unwrap();
+        let mut app = App::in_test_folder();
         let db = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
         let key = app.crypto.generate_master_key();
 

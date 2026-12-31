@@ -1197,9 +1197,7 @@ mod tests {
     use ratatui::{backend::TestBackend, Terminal};
 
     pub(crate) fn test_app() -> App {
-        let dir = tempfile::tempdir().unwrap();
-        let app = App::new(dir.path().join("test.db"), None).unwrap();
-        std::mem::forget(dir);
+        let app = App::in_test_folder();
         app
     }
 

@@ -448,7 +448,6 @@ mod tests {
     use serde_json::{json, Value};
     use std::io::Write;
     use std::net::TcpListener;
-    use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
     const USER_ID: &str = "b3c1f5a2-8f0e-4c55-9d52-2f6a1c0e7a11";
@@ -691,10 +690,7 @@ mod tests {
 
     /// An unlocked, connected app. `synced` says whether a sync has ever finished.
     fn connected_app(endpoint: &str, key: [u8; 32], synced: bool) -> App {
-        let dir = tempfile::tempdir().unwrap();
-        let path: PathBuf = dir.path().join("test.db");
-        std::mem::forget(dir);
-        let mut app = App::new(path, None).unwrap();
+        let mut app = App::in_test_folder();
         let db = Database::in_memory(&random_password()).unwrap();
 
         let api_key = app.crypto.encrypt_text("device-api-key", &key).unwrap();

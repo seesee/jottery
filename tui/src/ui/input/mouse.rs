@@ -134,9 +134,7 @@ mod tests {
     use ratatui::layout::Rect;
 
     fn app_with_a_note(locked: bool) -> App {
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = App::new(dir.path().join("test.db"), None).unwrap();
-        std::mem::forget(dir);
+        let mut app = App::in_test_folder();
         let db = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
         let key = app.crypto.generate_master_key();
 

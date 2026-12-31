@@ -77,9 +77,7 @@ mod tests {
     use crate::ui::state::AppState;
 
     fn app_creating_a_vault(password: &str) -> App {
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = App::new(dir.path().join("test.db"), None).unwrap();
-        std::mem::forget(dir);
+        let mut app = App::in_test_folder();
         app.is_new_database = true;
         app.password_input = password.to_string();
         app.password_confirm = password.to_string();

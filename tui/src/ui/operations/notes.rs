@@ -692,9 +692,7 @@ mod tests {
 
     /// An unlocked app holding one note, whose saves can be made to fail.
     fn unlocked_app() -> App {
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = App::new(dir.path().join("test.db"), None).unwrap();
-        std::mem::forget(dir);
+        let mut app = App::in_test_folder();
 
         let key = crate::crypto::CryptoService::new().generate_master_key();
         let db = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
