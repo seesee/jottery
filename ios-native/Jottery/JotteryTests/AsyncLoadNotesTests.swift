@@ -15,7 +15,7 @@ struct AsyncLoadNotesTests {
             .appendingPathComponent("jottery-async-load-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let state = AppState()
-        try state.initialise(database: DatabaseManager(path: dir.appendingPathComponent("test.db").path))
+        try state.initialise(database: TestFolder.database(in: dir))
         state.keyManager.unlockWithKeyData(Data(repeating: 7, count: 32))
         state.isLocked = false
         return state

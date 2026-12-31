@@ -7,8 +7,8 @@ struct NoteVersionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
 
     // MARK: - Columns
 
-    /// The primary key: `<noteId>:<version>`, or `<noteId>:local:<uuid>` for a
-    /// state the server never had (see `isDeviceLocal`).
+    /// The primary key: `<noteId>:<version>`, `<noteId>:local:<uuid>` for a state the
+    /// server never had (see `isDeviceLocal`), or under sealed sync a UUID.
     var versionKey: String
     var noteId: String
     var version: Int
@@ -24,6 +24,11 @@ struct NoteVersionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
     var reason: String             // The values are listed in docs/backup-format.md
     var contentHash: String?
     var parentHash: String?
+    /// A server holds it, under sealed sync. False on a version that's only waiting
+    /// to go up and on one that never may: `isDeviceLocal` tells those apart.
+    var sent: Bool = false
+    /// As `NoteRecord.extra`.
+    var extra: String?
 
     var id: String { versionKey }
 
@@ -45,6 +50,8 @@ struct NoteVersionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
         case reason
         case contentHash = "content_hash"
         case parentHash = "parent_hash"
+        case sent
+        case extra
     }
 
     // MARK: - Coding Keys
@@ -65,6 +72,8 @@ struct NoteVersionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
         case reason
         case contentHash = "content_hash"
         case parentHash = "parent_hash"
+        case sent
+        case extra
     }
 
     // MARK: - Versions Only This Device Has
@@ -80,6 +89,18 @@ struct NoteVersionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
     /// `isDeviceLocal`, for a query on `note_versions`.
     static let isDeviceLocalSQL = "substr(version_key, length(note_id) + 1, 7) = ':local:'"
 
+    /// Whether the key is the one that today's sync goes by, `<noteId>:<version>`.
+    static let isNumberedSQL = "version_key = note_id || ':' || version"
+
+    /// Whether `key` can be that of a version of the note: a UUID, or from before
+    /// those, the note's id and a colon followed by anything. That's what a sealed
+    /// body may say, and 200 bytes without control characters is all the protocol takes.
+    static func isKey(_ key: String, ofVersionOf noteId: String) -> Bool {
+        if SyncValidation.isId(key) { return true }
+        return key.utf8.count <= 200 && key.utf8.starts(with: "\(noteId):".utf8)
+            && !key.unicodeScalars.contains { $0.properties.generalCategory == .control }
+    }
+
     static func deviceLocalKey(noteId: String) -> String { "\(noteId):local:\(UUID().uuidString)" }
 
     /// Whether this holds the same content and attachments as `note`. The hash
@@ -87,17 +108,17 @@ struct NoteVersionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
     func isSameState(as note: NoteRecord) -> Bool {
         guard hasSameAttachments(as: note) else { return false }
         guard contentHash != nil || note.contentHash != nil else {
-            return content == note.content && tags == note.tags
+            return content.hasSameBytes(as: note.content) && tags.hasSameBytes(as: note.tags)
         }
         return contentHash == note.contentHash
     }
 
     func hasSameAttachments(as note: NoteRecord) -> Bool {
-        if attachments == note.attachments { return true }
+        if attachments.hasSameBytes(as: note.attachments) { return true }
         guard let mine = Self.attachmentIds(attachments), let theirs = Self.attachmentIds(note.attachments) else {
             return false
         }
-        return mine == theirs
+        return mine.elementsEqual(theirs) { $0.hasSameBytes(as: $1) }
     }
 
     private static func attachmentIds(_ json: String) -> [String]? {

@@ -65,7 +65,7 @@ struct SyncOrchestrationTests {
             .appendingPathComponent("jottery-sync-orchestration-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let state = AppState()
-        try state.initialise(database: DatabaseManager(path: dir.appendingPathComponent("test.db").path))
+        try state.initialise(database: TestFolder.database(in: dir))
         state.keyManager.unlockWithKeyData(Data(repeating: 7, count: 32))
         state.isLocked = false
         return state
@@ -290,7 +290,7 @@ struct SyncOrchestrationTests {
             .appendingPathComponent("jottery-unlock-reentrancy-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let state = AppState()
-        try state.initialise(database: DatabaseManager(path: dir.appendingPathComponent("test.db").path))
+        try state.initialise(database: TestFolder.database(in: dir))
 
         try await state.createVault(password: DemoSeedService.demoPassword)
         state.lock()
@@ -320,7 +320,7 @@ struct SyncOrchestrationTests {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("jottery-force-full-sync-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try DatabaseManager(path: dir.appendingPathComponent("test.db").path)
+        let db = try TestFolder.database(in: dir)
         let versionRepo = VersionRepository(db: db)
         let noteRepo = NoteRepository(db: db, versionRepo: versionRepo)
         let syncRepo = SyncRepository(db: db)

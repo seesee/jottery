@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 /// The version a conflict's two sides grew from, when the server can find it.
-struct ConflictAncestor: Equatable, Sendable {
+struct ConflictAncestor: Equatable, Sendable, Codable {
     let content: String
     let tags: [String]
 

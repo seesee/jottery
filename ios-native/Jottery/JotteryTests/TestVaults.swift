@@ -11,11 +11,12 @@ enum TestVaults {
 
     /// A fresh, uninitialised-vault AppState on a temporary database.
     static func makeState() throws -> AppState {
+        LettingGo.moreOpenFiles
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("jottery-test-vault-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let state = AppState()
-        try state.initialise(database: DatabaseManager(path: dir.appendingPathComponent("test.db").path))
+        try state.initialise(database: TestFolder.database(in: dir))
         return state
     }
 
@@ -60,7 +61,10 @@ enum TestVaults {
     static func snapshot(_ state: AppState) throws -> [String: [Row]] {
         try #require(state.db).dbPool.read { db in
             var tables: [String: [Row]] = [:]
-            for table in ["notes", "note_versions", "attachments", "saved_searches", "encryption_metadata"] {
+            for table in [
+                "notes", "note_versions", "attachments", "saved_searches", "encryption_metadata",
+                "note_sync_metadata", "sealed_sync",
+            ] {
                 tables[table] = try Row.fetchAll(db, sql: "SELECT * FROM \(table) ORDER BY rowid")
             }
             return tables

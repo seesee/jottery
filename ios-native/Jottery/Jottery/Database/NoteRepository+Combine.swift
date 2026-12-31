@@ -12,11 +12,25 @@ extension NoteRepository {
     /// own copy of every attachment, because a note in the bin can be purged and
     /// removing an attachment deletes its file (jottery-kxxx).
     func combine(_ notes: [DecryptedNote], mergeTags: Bool, key: SymmetricKey) throws -> String {
+        try db.dbPool.write { db in
+            guard try SyncRepository.isJoined(in: db) else { return try combine(notes, mergeTags: mergeTags, key: key, in: db) }
+            // As they are now. A sync may have stored something newer since the list was read, and
+            // it would go into the bin with nobody having seen it
+            let stored = try notes.compactMap { note in
+                try NoteRecord.fetchOne(db, key: note.id).flatMap { $0.deleted ? nil : try decrypt($0, key: key) }
+            }
+            let combinable = Set(NoteCombining.combinable(stored).map(\.id))
+            guard combinable.count >= min(notes.count, 2) else { throw NoteCombining.Failure.tooFewNotes }
+            return try combine(stored.filter { combinable.contains($0.id) }, mergeTags: mergeTags, key: key, in: db)
+        }
+    }
+
+    private func combine(_ notes: [DecryptedNote], mergeTags: Bool, key: SymmetricKey, in db: Database) throws -> String {
         // As stored, not as decrypted, so that filenames stay encrypted.
         var originals: [AttachmentRef] = []
         var seen = Set<String>()
         for note in notes {
-            let stored = try getRaw(id: note.id)?.attachments ?? "[]"
+            let stored = try NoteRecord.fetchOne(db, key: note.id)?.attachments ?? "[]"
             let refs = (try? JSONDecoder().decode([AttachmentRef].self, from: Data(stored.utf8))) ?? []
             originals += refs.filter { seen.insert($0.id).inserted }
         }
@@ -25,10 +39,9 @@ extension NoteRepository {
         let copies = originals.map { ref -> AttachmentRef in
             let newId = CryptoService.generateUUID()
             newIds[ref.id] = newId
-            return AttachmentRef(
-                id: newId, filename: ref.filename, mimeType: ref.mimeType, size: ref.size,
-                data: newId, thumbnailData: ref.thumbnailData
-            )
+            var copy = ref.copied(to: newId)
+            copy.thumbnailData = ref.thumbnailData
+            return copy
         }
 
         let content = NoteCombining.content(NoteCombining.content(of: notes), followingCopies: newIds)
@@ -39,36 +52,17 @@ extension NoteRepository {
         var record = NoteRecord.new(encryptedContent: contentJSON, encryptedTags: tagsJSON)
         record.attachments = String(decoding: try JSONEncoder().encode(copies), as: UTF8.self)
 
-        let contentHash = HashChainService.computeContentHash(
-            encryptedContent: contentJSON,
-            encryptedTags: try tags.map { try CryptoService.encryptTagForSync($0, key: key) },
-            attachmentIds: copies.map(\.id).sorted(),
-            pinned: record.pinned,
-            archived: record.archived,
-            locked: record.locked,
-            syntaxLanguage: record.syntaxLanguage,
-            wordWrap: record.wordWrap,
-            showPreview: record.showPreview,
-            color: record.color
-        )
-        record.contentHash = contentHash
-        let hashChain = HashChainService.updateHashChain(currentHash: contentHash, parentChain: [])
-        record.hashChain = String(decoding: try JSONEncoder().encode(hashChain), as: UTF8.self)
-
-        let finished = record
-        try db.dbPool.write { db in
-            for (original, copy) in zip(originals, copies) {
-                // Copied inside the database, so a large file never passes through
-                // memory. The ciphertext doesn't depend on the attachment's id.
-                try db.execute(sql: """
-                    INSERT INTO attachments (id, filename, mime_type, size, data, uploaded)
-                    SELECT ?, '', mime_type, size, data, 0 FROM attachments WHERE id = ?
-                """, arguments: [copy.id, original.data])
-                guard db.changesCount > 0 else { throw NoteCombining.Failure.attachmentNotOnDevice }
-            }
-            try finished.insert(db)
-            try Self.softDelete(ids: notes.map(\.id), at: Date().iso8601, in: db)
+        for (original, copy) in zip(originals, copies) {
+            // Copied inside the database, so a large file never passes through
+            // memory. The ciphertext doesn't depend on the attachment's id.
+            try db.execute(sql: """
+                INSERT INTO attachments (id, filename, mime_type, size, data, uploaded)
+                SELECT ?, '', mime_type, size, data, 0 FROM attachments WHERE id = ?
+            """, arguments: [copy.id, original.data])
+            guard db.changesCount > 0 else { throw NoteCombining.Failure.attachmentNotOnDevice }
         }
-        return finished.id
+        try recordNew(record, key: key, in: db)
+        try softDelete(ids: notes.map(\.id), at: Date().iso8601, key: key, in: db)
+        return record.id
     }
 }

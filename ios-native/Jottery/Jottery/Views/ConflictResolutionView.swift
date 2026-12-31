@@ -237,7 +237,7 @@ struct ConflictDetailView: View {
     private func resolveConflict(strategy: ConflictResolutionStrategy) {
         Task {
             do {
-                try await appState.resolveConflict(noteId: conflict.id, strategy: strategy)
+                try await appState.resolveConflict(noteId: conflict.id, strategy: strategy, shown: conflict)
                 dismiss()
             } catch {
                 // It stays waiting, so the user can try again.

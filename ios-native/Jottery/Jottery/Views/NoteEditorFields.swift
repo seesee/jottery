@@ -36,6 +36,16 @@ struct NoteEditorFields: Equatable {
         return updated
     }
 
+    /// `note` with only the settings that were changed since `base`.
+    func settings(over base: Self, on note: DecryptedNote) -> DecryptedNote {
+        var updated = note
+        if syntaxLanguage != base.syntaxLanguage { updated.syntaxLanguage = syntaxLanguage }
+        if wordWrap != base.wordWrap { updated.wordWrap = wordWrap }
+        if color != base.color { updated.color = color }
+        if showPreview != base.showPreview { updated.showPreview = showPreview }
+        return updated
+    }
+
     /// With references to replaced attachments, given by old id, moved to the new
     /// ones. It goes for the editor and its baseline alike, so that a replace
     /// isn't taken for an edit, nor for a change from elsewhere.

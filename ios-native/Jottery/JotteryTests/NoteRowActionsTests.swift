@@ -65,18 +65,19 @@ struct NoteRowActionsTests {
         #expect(try stored(open.id, in: state).content == "open")
     }
 
-    /// `NoteEditorView.saveImmediately` won't save over a locked note, so neither
-    /// may this. The edit was staged before the lock.
-    @Test func aStagedEditDoesNotReachANoteLockedSince() throws {
+    /// Another device locked it after the edit was staged. It isn't written over that note, but
+    /// goes into a new one.
+    @Test func aStagedEditDoesNotReachANoteLockedSince() async throws {
         let state = try makeUnlockedState()
         let note = try #require(try state.createNote(content: "before"))
         stageEdit("typed just now", of: note, in: state)
-        try state.toggleLock(id: note.id)
+        try #require(state.noteRepo).toggleLock(id: note.id)
 
         try state.archiveNote(id: note.id)
 
-        #expect(try stored(note.id, in: state).content == "before")
+        #expect(try stored(note.id, in: state).content == "before" && stored(note.id, in: state).archived)
         #expect(state.pendingEditorNote == nil)
+        #expect(state.notes.map(\.content) == ["typed just now"])
     }
 
     @Test func colourIsSavedWithAnEditStillWaitingToSave() throws {

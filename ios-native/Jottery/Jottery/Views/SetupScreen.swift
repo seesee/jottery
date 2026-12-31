@@ -276,7 +276,7 @@ private struct ConnectToServerView: View {
                 try appState.settingsRepo?.updateSync(enabled: true, endpoint: normalised)
 
                 // Store userId for envelope encryption
-                try appState.syncRepo?.beginAccount(userId: response.userId)
+                try appState.beginSyncAccount(userId: response.userId)
 
                 appState.settings.syncEnabled = true
                 appState.settings.syncEndpoint = normalised
@@ -313,14 +313,14 @@ private struct ConnectToServerView: View {
                 // Only the encryption password is ever tried: the server knows
                 // the server password, so it could wrap a key of its own with it.
                 var serverKeyData: Data?
-                var onboardingContext: (client: SyncClient, userId: String)?
+                var accountClient: SyncClient?
                 if let syncRepo = appState.syncRepo,
                    let syncMeta = try? syncRepo.getMetadata(),
                    let userId = syncMeta.userId, !userId.isEmpty,
                    let endpoint = appState.settings.syncEndpoint,
                    let apiKey = registeredApiKey {
                     let client = SyncClient(endpoint: endpoint, apiKey: apiKey)
-                    onboardingContext = (client, userId)
+                    accountClient = client
                     serverKeyData = try await EnvelopeService.accountKeyForNewVault(
                         syncClient: client,
                         userId: userId,
@@ -350,13 +350,14 @@ private struct ConnectToServerView: View {
                 // happen before setupSync, which triggers a background sync that
                 // would race with it. Adopting is purely local, so it cannot
                 // fail for a server reason now.
-                if let context = onboardingContext, let encryptionRepo = appState.encryptionRepo {
+                if let accountClient, let encryptionRepo = appState.encryptionRepo {
                     if let serverKeyData {
                         do {
                             _ = try EnvelopeService.adoptServerKey(
                                 serverKeyData,
                                 encryptionRepo: encryptionRepo,
-                                localPassword: encryptionPassword
+                                localPassword: encryptionPassword,
+                                replacing: try encryptionRepo.get()
                             )
                             appState.keyManager.unlockWithKeyData(serverKeyData)
                             try appState.syncRepo?.markServerKeyOpened()
@@ -377,19 +378,15 @@ private struct ConnectToServerView: View {
                         // First device — no server key yet. Publish this vault's
                         // key, wrapped with the encryption password, so other
                         // devices can connect. Failure is retried on next unlock.
+                        // The notes are on the screen by now, so the password can be changed meanwhile.
                         Log.debug("[Envelope] No server key — this device is the first, publishing ours")
-                        do {
-                            try await EnvelopeService.uploadWrappedKey(
-                                syncClient: context.client,
-                                userId: context.userId,
-                                password: encryptionPassword,
-                                masterKeyData: masterKey.withUnsafeBytes { Data($0) },
-                                as: .firstUpload
-                            )
-                            try appState.syncRepo?.markServerKeyOpened()
-                        } catch {
-                            Log.debug("[Envelope] Publishing key failed (will retry on unlock): \(error)")
-                        }
+                        await EnvelopeService.tryEnvelopeSetup(
+                            appState: appState,
+                            password: encryptionPassword,
+                            masterKey: masterKey,
+                            syncClient: accountClient,
+                            vault: try? encryptionRepo.get()
+                        )
                     }
                 }
 
@@ -405,14 +402,15 @@ private struct ConnectToServerView: View {
                     return
                 }
 
-                appState.syncStatusMessage = L.setupProgressPushing
-                try await syncService.push()
-
-                appState.syncStatusMessage = L.setupProgressPulling
-                try await syncService.pull()
-
-                appState.syncStatusMessage = L.setupProgressFinishing
-                try await syncService.finalise()
+                try await syncService.syncAfterSetUp { step in
+                    await MainActor.run {
+                        appState.syncStatusMessage = switch step {
+                        case .push: L.setupProgressPushing
+                        case .pull: L.setupProgressPulling
+                        case .finish: L.setupProgressFinishing
+                        }
+                    }
+                }
                 try await appState.loadNotes()
                 appState.lastSyncAt = Date()
                 appState.isSyncing = false
@@ -427,6 +425,12 @@ private struct ConnectToServerView: View {
                 // Clear the status message after a few seconds
                 try? await Task.sleep(for: .seconds(4))
                 appState.syncStatusMessage = nil
+            } catch is CancellationError {
+                // The app was locked, or sync turned off: nothing went wrong, and nothing is done
+                appState.syncStatusMessage = nil
+                appState.isSyncing = false
+                syncProgress = nil
+                isWorking = false
             } catch {
                 self.error = SyncEndpoint.describeSyncFailure(error)
                 appState.syncError = SyncEndpoint.describeSyncFailure(error)

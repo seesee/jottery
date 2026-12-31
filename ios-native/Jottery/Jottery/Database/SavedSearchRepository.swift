@@ -23,6 +23,12 @@ struct SavedSearchRepository: Sendable {
         var deletedAt: String?
         var version: Int
         var needsSync: Bool
+        // As on a note. `syncHash` is the last token a server accepted.
+        var contentHash: String?
+        var parentHash: String?
+        var hashChain: String?
+        var syncHash: String?
+        var extra: String?
 
         enum CodingKeys: String, CodingKey {
             case id
@@ -36,6 +42,11 @@ struct SavedSearchRepository: Sendable {
             case deletedAt = "deleted_at"
             case version
             case needsSync = "needs_sync"
+            case contentHash = "content_hash"
+            case parentHash = "parent_hash"
+            case hashChain = "hash_chain"
+            case syncHash = "sync_hash"
+            case extra
         }
     }
 
@@ -110,7 +121,7 @@ struct SavedSearchRepository: Sendable {
             needsSync: true
         )
         try db.dbPool.write { db in
-            try record.insert(db)
+            try recordNew(record, in: db)
         }
 
         return SavedSearch(
@@ -134,27 +145,24 @@ struct SavedSearchRepository: Sendable {
         let encQuery = try CryptoService.encryptText(query, key: key)
         let nameJSON = try CryptoService.serializeEncryptedJSON(encName)
         let queryJSON = try CryptoService.serializeEncryptedJSON(encQuery)
-        let now = Date().iso8601
 
         try db.dbPool.write { db in
-            try db.execute(sql: """
-                UPDATE saved_searches
-                SET name = ?, query = ?, modified_at = ?, needs_sync = 1, version = version + 1
-                WHERE id = ?
-            """, arguments: [nameJSON, queryJSON, now, id])
+            try recordChange(id: id, key: key, in: db) { search in
+                search.name = nameJSON
+                search.query = queryJSON
+            }
         }
     }
 
     // MARK: - Delete (soft)
 
-    func delete(id: String) throws {
+    func delete(id: String, key: SymmetricKey? = nil) throws {
         let now = Date().iso8601
         try db.dbPool.write { db in
-            try db.execute(sql: """
-                UPDATE saved_searches
-                SET deleted = 1, deleted_at = ?, modified_at = ?, needs_sync = 1, version = version + 1
-                WHERE id = ?
-            """, arguments: [now, now, id])
+            try recordChange(id: id, key: key, at: now, in: db) { search in
+                search.deleted = true
+                search.deletedAt = now
+            }
         }
     }
 
@@ -181,6 +189,16 @@ struct SavedSearchRepository: Sendable {
                 try record.insert(db)
             }
         }
+    }
+
+    /// Store a search from a backup, unless the one here is at least as new.
+    func restore(_ record: SavedSearchRecord, key: SymmetricKey) throws {
+        let isRestored = try db.dbPool.write { db in
+            guard try SyncRepository.isJoined(in: db) else { return false }
+            try JoinedRestore(key: key, db: db).restore(record)
+            return true
+        }
+        if !isRestored { try insertOrReplace(record: record) }
     }
 
     // MARK: - Private

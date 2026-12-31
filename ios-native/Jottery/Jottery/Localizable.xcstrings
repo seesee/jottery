@@ -13468,6 +13468,101 @@
         }
       }
     },
+    "changePassword.notChanged": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ihr Passwort wurde nicht geändert. Versuchen Sie es erneut."
+          }
+        },
+        "el": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ο κωδικός σας δεν άλλαξε. Δοκιμάστε ξανά."
+          }
+        },
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your password wasn't changed. Try again."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your password wasn't changed. Try again."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Su contraseña no se ha cambiado. Vuelva a intentarlo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Votre mot de passe n'a pas été modifié. Réessayez."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La password non è stata cambiata. Riprova."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "パスワードは変更されませんでした。もう一度お試しください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "비밀번호가 변경되지 않았습니다. 다시 시도하세요."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Je wachtwoord is niet gewijzigd. Probeer het opnieuw."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Twoje hasło nie zostało zmienione. Spróbuj ponownie."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A sua palavra-passe não foi alterada. Tente novamente."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ваш пароль не был изменён. Повторите попытку."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Şifreniz değiştirilmedi. Yeniden deneyin."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的密码未更改。请重试。"
+          }
+        }
+      }
+    },
     "changePassword.oldBackups": {
       "extractionState": "manual",
       "localizations": {
@@ -20114,6 +20209,101 @@
         }
       }
     },
+    "editor.deletedSavedAsNew": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diese Notiz wurde auf einem anderen Gerät gelöscht. Was Sie gerade geschrieben haben, wurde deshalb als neue Notiz gespeichert."
+          }
+        },
+        "el": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Η σημείωση διαγράφηκε σε άλλη συσκευή, γι' αυτό όσα πληκτρολογούσατε αποθηκεύτηκαν ως νέα σημείωση."
+          }
+        },
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This note was deleted on another device, so what you were typing was saved as a new note."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This note was deleted on another device, so what you were typing was saved as a new note."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta nota se eliminó en otro dispositivo, así que lo que estabas escribiendo se guardó como una nota nueva."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cette note a été supprimée sur un autre appareil. Ce que vous étiez en train d'écrire a donc été enregistré dans une nouvelle note."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questa nota è stata eliminata su un altro dispositivo, quindi ciò che stavi scrivendo è stato salvato come nuova nota."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このノートは別のデバイスで削除されたため、入力中の内容を新しいノートとして保存しました。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 노트가 다른 기기에서 삭제되어 입력 중이던 내용을 새 노트로 저장했습니다."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deze notitie is op een ander apparaat verwijderd. Wat u aan het typen was, is daarom als nieuwe notitie opgeslagen."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tę notatkę usunięto na innym urządzeniu, więc to, co wpisywano, zapisano jako nową notatkę."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta nota foi excluída em outro dispositivo, por isso o que você estava digitando foi salvo como uma nova nota."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эту заметку удалили на другом устройстве, поэтому то, что вы вводили, сохранено как новая заметка."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu not başka bir cihazda silindi, bu yüzden yazmakta olduklarınız yeni bir not olarak kaydedildi."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此笔记已在另一台设备上删除，因此您正在输入的内容已另存为新笔记。"
+          }
+        }
+      }
+    },
     "editor.disableWordWrap": {
       "extractionState": "manual",
       "localizations": {
@@ -22295,6 +22485,101 @@
           "stringUnit": {
             "state": "translated",
             "value": "打印…"
+          }
+        }
+      }
+    },
+    "editor.readOnlySavedAsNew": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diese Notiz wurde anderswo gesperrt oder archiviert. Was Sie gerade geschrieben haben, wurde deshalb als neue Notiz gespeichert."
+          }
+        },
+        "el": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Η σημείωση κλειδώθηκε ή αρχειοθετήθηκε αλλού, γι' αυτό όσα πληκτρολογούσατε αποθηκεύτηκαν ως νέα σημείωση."
+          }
+        },
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This note was locked or archived elsewhere, so what you were typing was saved as a new note."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This note was locked or archived elsewhere, so what you were typing was saved as a new note."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta nota se bloqueó o se archivó en otro lugar, así que lo que estabas escribiendo se guardó como una nota nueva."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cette note a été verrouillée ou archivée ailleurs. Ce que vous étiez en train d'écrire a donc été enregistré dans une nouvelle note."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questa nota è stata bloccata o archiviata altrove, quindi ciò che stavi scrivendo è stato salvato come nuova nota."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このノートは別の場所でロックまたはアーカイブされたため、入力中の内容を新しいノートとして保存しました。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 노트가 다른 곳에서 잠기거나 보관되어 입력 중이던 내용을 새 노트로 저장했습니다."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deze notitie is elders vergrendeld of gearchiveerd. Wat u aan het typen was, is daarom als nieuwe notitie opgeslagen."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tę notatkę zablokowano lub zarchiwizowano gdzie indziej, więc to, co wpisywano, zapisano jako nową notatkę."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta nota foi bloqueada ou arquivada em outro lugar, por isso o que você estava digitando foi salvo como uma nova nota."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эту заметку заблокировали или отправили в архив в другом месте, поэтому то, что вы вводили, сохранено как новая заметка."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu not başka bir yerde kilitlendi veya arşivlendi, bu yüzden yazmakta olduklarınız yeni bir not olarak kaydedildi."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此笔记已在其他地方被锁定或归档，因此您正在输入的内容已另存为新笔记。"
           }
         }
       }
@@ -70007,6 +70292,101 @@
           "stringUnit": {
             "state": "translated",
             "value": "名称"
+          }
+        }
+      }
+    },
+    "drawingNote.nameNotSaved": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Seite, die Sie benannt haben, ist nicht mehr in dieser Zeichnung. Ihr Name wurde daher nicht gespeichert."
+          }
+        },
+        "el": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Η σελίδα που ονομάζατε δεν υπάρχει πια σε αυτό το σχέδιο, οπότε το όνομά της δεν αποθηκεύτηκε."
+          }
+        },
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The page you were naming is no longer in this drawing, so its name wasn't saved."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The page you were naming is no longer in this drawing, so its name wasn't saved."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La página a la que daba nombre ya no está en este dibujo, así que su nombre no se guardó."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La page que vous étiez en train de nommer n'est plus dans ce dessin, son nom n'a donc pas été enregistré."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La pagina a cui stavi dando un nome non è più in questo disegno, quindi il nome non è stato salvato."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名前を入力していたページはこの図にもうないため、名前は保存されませんでした。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이름을 입력하던 페이지가 더 이상 이 그림에 없어 이름이 저장되지 않았습니다."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "De pagina die je een naam gaf, staat niet meer in deze tekening. De naam is dus niet opgeslagen."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Strony, której nadawano nazwę, nie ma już w tym rysunku, więc nazwa nie została zapisana."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A página a que estava a dar nome já não está neste desenho, por isso o nome não foi guardado."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Страницы, которой вы давали название, больше нет в этом рисунке, поэтому название не сохранено."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ad verdiğiniz sayfa artık bu çizimde yok, bu yüzden adı kaydedilmedi."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你正在命名的页面已不在此绘图中，因此名称未保存。"
           }
         }
       }

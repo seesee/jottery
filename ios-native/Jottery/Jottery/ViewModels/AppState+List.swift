@@ -7,22 +7,24 @@ extension AppState {
 
     /// Save an edit the editor is still holding for any of these notes, for an
     /// action that's about to read the note or take it away. Its debounced save
-    /// would come too late: `NoteEditorView` won't save over a note that has since
-    /// been archived or deleted. Returns false if the edit couldn't be saved, which
-    /// the user has been told, and the action shouldn't go ahead.
+    /// would come too late: a note that has since been archived takes no more. Returns
+    /// false if the edit couldn't be saved, which the user has been told, and the action
+    /// shouldn't go ahead.
     @discardableResult
     func saveEditorEdits(toNotes ids: Set<String>) -> Bool {
         guard let pending = pendingEditorNote, ids.contains(pending.id) else { return true }
-        // Staged before the note became read-only, so it's no longer wanted.
-        guard let latest = displayedNote(id: pending.id), !latest.locked, !latest.archived else {
-            pendingEditorNote = nil
-            return true
-        }
         return saveEditorEdit(NoteEditorFields(note: pending))
     }
 
+    /// The same for the name of a drawing's page too, before the person's own act takes these notes away,
+    /// or locks them. Afterwards, what was typed would seem to be for a note that was changed elsewhere,
+    /// and go into a new one.
+    func saveOpenEdits(toNotes ids: Set<String>) -> Bool {
+        ids.allSatisfy { drawingPages[$0]?.saveName() ?? true } && saveEditorEdits(toNotes: ids)
+    }
+
     /// An edit staged for a note that has since been locked, archived or deleted,
-    /// which `saveEditorEdits` would drop.
+    /// which `saveEditorEdits` would make a new note of.
     func editNoteCannotTake(id: String) -> NoteEditorFields? {
         guard let pending = pendingEditorNote, pending.id == id else { return nil }
         if let latest = displayedNote(id: id), !latest.locked, !latest.archived { return nil }
@@ -83,7 +85,7 @@ extension AppState {
     func combineNotes(ids: Set<String>, mergeTags: Bool) async throws -> String? {
         guard !isReKeying else { throw AppStateError.vaultBusy }
         guard let noteRepo, let key = keyManager.masterKey else { return nil }
-        guard saveEditorEdits(toNotes: ids) else { return nil }
+        guard saveOpenEdits(toNotes: ids) else { return nil }
 
         let selected = NoteCombining.combinable((notes + archivedNotes).filter { ids.contains($0.id) })
         guard selected.count >= 2 else { throw NoteCombining.Failure.tooFewNotes }
@@ -128,7 +130,7 @@ extension AppState {
         guard let savedSearchRepo else { return }
         var moved = savedSearches
         moved.move(fromOffsets: source, toOffset: destination)
-        savedSearches = try savedSearchRepo.reorder(moved)
+        savedSearches = try savedSearchRepo.reorder(moved, key: keyManager.masterKey)
         scheduleAutoSync()
     }
 

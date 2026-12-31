@@ -144,11 +144,10 @@ struct SyncKeys: Sendable {
     /// Version ‖ nonce ‖ ciphertext ‖ tag.
     private func seal(_ plaintext: Data, authenticating data: Data, nonce: AES.GCM.Nonce) throws -> Data {
         // Only a text too long for AES-GCM fails here
-        guard let box = try? AES.GCM.seal(plaintext, using: sealKey, nonce: nonce, authenticating: data),
-              let combined = box.combined
+        guard var envelope = try? AES.GCM.seal(plaintext, using: sealKey, nonce: nonce, authenticating: data).combined
         else { throw SealedDataError.unreadable }
-        var envelope = Data([envelopeVersion])
-        envelope.append(combined)
+        // In place, as a file can be large
+        envelope.insert(envelopeVersion, at: envelope.startIndex)
         return envelope
     }
 

@@ -160,6 +160,21 @@ enum SyncEndpoint {
         allowed.remove("/")
         return raw.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
     }
+
+    /// Percent-encode a value for a path or a query, all but the characters that mean
+    /// nothing in either. `URLComponents` leaves some alone in a query, a `+` for one.
+    static func encodeComponent(_ raw: String) -> String {
+        raw.utf8.reduce(into: "") { text, byte in
+            switch byte {
+            case UInt8(ascii: "0")...UInt8(ascii: "9"), UInt8(ascii: "A")...UInt8(ascii: "Z"),
+                 UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "-"), UInt8(ascii: "."), UInt8(ascii: "_"),
+                 UInt8(ascii: "~"):
+                text.unicodeScalars.append(UnicodeScalar(byte))
+            default:
+                text += String(format: "%%%02X", byte)
+            }
+        }
+    }
 }
 
 enum SyncEndpointError: LocalizedError, Equatable {

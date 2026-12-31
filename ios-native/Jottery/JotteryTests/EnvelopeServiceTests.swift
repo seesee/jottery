@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 import Testing
 
 @testable import Jottery
@@ -12,6 +13,8 @@ final class FakeKeyServerProtocol: URLProtocol, @unchecked Sendable {
     }
     nonisolated(unsafe) static var revision = 0
     nonisolated(unsafe) static var putCount = 0
+    /// What each PUT brought, taken or not.
+    nonisolated(unsafe) static var putBlobs: [String] = []
     /// False for an older server: no `updatedAt`, and any PUT overwrites.
     nonisolated(unsafe) static var supportsConditionalWrites = true
     /// What the last PUT asked for.
@@ -19,6 +22,8 @@ final class FakeKeyServerProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var lastIfMatch: String?
     /// Runs as the next PUT arrives: another device getting in first.
     nonisolated(unsafe) static var beforeNextPut: (() -> Void)?
+    /// Runs as the next GET arrives.
+    nonisolated(unsafe) static var beforeNextGet: (() -> Void)?
     nonisolated(unsafe) static var failPuts = false
     nonisolated(unsafe) static var failGets = false
     /// First uploads to refuse although nothing's stored: a key that appeared
@@ -32,10 +37,12 @@ final class FakeKeyServerProtocol: URLProtocol, @unchecked Sendable {
     static func reset(blob: String? = nil) {
         storedBlob = blob
         putCount = 0
+        putBlobs = []
         supportsConditionalWrites = true
         lastReplace = nil
         lastIfMatch = nil
         beforeNextPut = nil
+        beforeNextGet = nil
         failPuts = false
         failGets = false
         firstUploadsToLose = 0
@@ -52,6 +59,8 @@ final class FakeKeyServerProtocol: URLProtocol, @unchecked Sendable {
 
         switch request.httpMethod {
         case "GET":
+            Self.beforeNextGet?()
+            Self.beforeNextGet = nil
             if Self.failGets {
                 status = 503
                 body = Data("unavailable".utf8)
@@ -76,6 +85,7 @@ final class FakeKeyServerProtocol: URLProtocol, @unchecked Sendable {
                 body = Data("boom".utf8)
             } else if let put = try? JSONDecoder().decode(PutWrappedKeyRequest.self, from: Self.readBody(request)) {
                 Self.lastReplace = put.replace
+                Self.putBlobs.append(put.blob)
                 let refused = Self.supportsConditionalWrites && (ifMatch.map {
                     $0 != "revision-\(Self.revision)" || Self.storedBlob == nil
                 } ?? (put.replace == false && Self.storedBlob != nil))
@@ -107,7 +117,7 @@ final class FakeKeyServerProtocol: URLProtocol, @unchecked Sendable {
 
     override func stopLoading() {}
 
-    private static func readBody(_ request: URLRequest) -> Data {
+    static func readBody(_ request: URLRequest) -> Data {
         if let body = request.httpBody { return body }
         guard let stream = request.httpBodyStream else { return Data() }
         stream.open()
@@ -121,6 +131,44 @@ final class FakeKeyServerProtocol: URLProtocol, @unchecked Sendable {
         }
         return data
     }
+}
+
+/// Keeps the wrapped keys that it's sent, but the first only once the test says so: a request can be
+/// overtaken on its way.
+private final class SlowKeyServerProtocol: URLProtocol, @unchecked Sendable {
+    private struct State {
+        var kept: [String] = []
+        var land: (@Sendable () -> Void)?
+        var hasHeld = false
+    }
+    private static let state = OSAllocatedUnfairLock(initialState: State())
+
+    static var kept: [String] { state.withLock { $0.kept } }
+    static var isHolding: Bool { state.withLock { $0.land != nil } }
+    static func reset() { state.withLock { $0 = State() } }
+    static func letFirstLand() { state.withLock { $0.land.take() }?() }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let blob = (try? JSONDecoder().decode(PutWrappedKeyRequest.self, from: FakeKeyServerProtocol.readBody(request)))?.blob
+        let land: @Sendable () -> Void = { [self] in
+            Self.state.withLock { $0.kept.append(blob ?? "") }
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(
+                url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil
+            )!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        let isFirst = Self.state.withLock { state in
+            defer { state.hasHeld = true }
+            if !state.hasHeld { state.land = land }
+            return !state.hasHeld
+        }
+        if !isFirst { land() }
+    }
+
+    override func stopLoading() {}
 }
 
 /// The server holds a copy of the master key wrapped with a key derived from a
@@ -142,7 +190,7 @@ struct EnvelopeServiceTests {
             .appendingPathComponent("jottery-envelope-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let state = AppState()
-        try state.initialise(database: DatabaseManager(path: dir.appendingPathComponent("test.db").path))
+        try state.initialise(database: TestFolder.database(in: dir))
         return state
     }
 
@@ -1342,6 +1390,413 @@ struct EnvelopeServiceTests {
         state.lock()
 
         #expect(state.pendingAccountKeyMerge == nil)
+    }
+
+    // MARK: - Leaving the account while its server is asked
+
+    enum Leaving: CaseIterable, Sendable {
+        case forGood, forAnother
+
+        func act(_ sync: SyncRepository) {
+            try? sync.clearAccount()
+            if self == .forAnother { try? sync.beginAccount(userId: "another") }
+        }
+    }
+
+    enum FoundKey: CaseIterable, Sendable { case another, thisVaults, none, unreadable, changedElsewhere }
+
+    /// What the old account's server says is no concern of the next one: its key isn't offered, nothing is
+    /// sent there any more, and the new account's key doesn't count as opened.
+    @Test(arguments: FoundKey.allCases, Leaving.allCases)
+    func aKeyFoundForAnAccountThatWasLeftCountsForNothing(found: FoundKey, leaving: Leaving) async throws {
+        for isLegacy in [true, false] {
+            let state = try await isLegacy ? makeSyncedLegacyVault() : makeSyncedState()
+            let sync = try #require(state.syncRepo)
+            try sync.updateLastSync(at: "2026-12-31T10:00:00Z")
+            if found == .changedElsewhere { try sync.markServerKeyOpened() }
+            let blob: String? = switch found {
+            case .another: try wrap(CryptoService.generateMasterKey(), with: notesPassword)
+            case .thisVaults: try wrap(try #require(TestVaults.keyData(state)), with: notesPassword)
+            case .none: nil
+            case .unreadable, .changedElsewhere: try wrap(CryptoService.generateMasterKey(), with: serverPassword)
+            }
+            FakeKeyServerProtocol.reset(blob: blob)
+            FakeKeyServerProtocol.beforeNextGet = { leaving.act(sync) }
+            let salt = try state.encryptionRepo?.get()?.salt
+
+            #expect(try await !runEnvelopeSetup(on: state, password: notesPassword))
+            #expect(state.pendingAccountKeyMerge == nil && state.accountKeyNotice == nil)
+            #expect(try sync.getMetadata()?.serverKeyOpened == false)
+            #expect(try state.encryptionRepo?.get()?.salt == salt)
+            // A vault of today's format had its key wrapped for the old account already
+            if isLegacy { #expect(FakeKeyServerProtocol.putCount == 0) }
+        }
+    }
+
+    @Test(arguments: [true, false], Leaving.allCases)
+    func aKeySentToAnAccountThatWasLeftCountsForNothing(isRefused: Bool, leaving: Leaving) async throws {
+        let state = try await makeSyncedLegacyVault()
+        let sync = try #require(state.syncRepo)
+        try sync.updateLastSync(at: "2026-12-31T10:00:00Z")
+        let theirs = try wrap(CryptoService.generateMasterKey(), with: "changed-on-another-device")
+        FakeKeyServerProtocol.reset(blob: try wrap(CryptoService.generateMasterKey(), with: serverPassword))
+        FakeKeyServerProtocol.beforeNextPut = {
+            if isRefused { FakeKeyServerProtocol.storedBlob = theirs }
+            leaving.act(sync)
+        }
+
+        #expect(try await !runEnvelopeSetup(on: state, password: notesPassword))
+        #expect(FakeKeyServerProtocol.putCount == 1 && state.accountKeyNotice == nil)
+        #expect(try sync.getMetadata()?.serverKeyOpened == false)
+    }
+
+    /// The vault has another key or password by the time the answer comes. The old one can't open it any more.
+    @Test(arguments: [true, false]) func aVaultMovedToAnotherKeyMeanwhileKeepsIt(isUpload: Bool) async throws {
+        let state = try await makeSyncedLegacyVault()
+        let db = try #require(state.db)
+        FakeKeyServerProtocol.reset(blob: isUpload ? nil : try wrap(try #require(TestVaults.keyData(state)), with: notesPassword))
+        let move: @Sendable () -> Void = {
+            try? db.dbPool.write { try $0.execute(sql: "UPDATE encryption_metadata SET salt = 'another'") }
+        }
+        if isUpload { FakeKeyServerProtocol.beforeNextPut = move } else { FakeKeyServerProtocol.beforeNextGet = move }
+
+        #expect(try await !runEnvelopeSetup(on: state, password: notesPassword))
+        let kept = try #require(try state.encryptionRepo?.get())
+        #expect(kept.salt == "another" && kept.envelopeVersion == nil && kept.localWrappedMaster == nil)
+        // The server's is another key than this vault has now, and can still be repaired
+        #expect(try state.syncRepo?.getMetadata()?.serverKeyOpened == false)
+    }
+
+    // MARK: - The password is changed while the server is asked
+
+    private let nextPassword = "a-brand-new-notes-password"
+
+    enum Moment: CaseIterable, Sendable { case asked, uploading }
+
+    /// To run as a request arrives: the user changes the password, which is done before there's an answer.
+    private func passwordChange(_ state: AppState) -> @Sendable () -> Void {
+        let (old, new) = (notesPassword, nextPassword)
+        return {
+            let isDone = DispatchSemaphore(value: 0)
+            Task { @MainActor in
+                do { try await state.changePassword(currentPassword: old, newPassword: new) } catch { Issue.record(error) }
+                isDone.signal()
+            }
+            isDone.wait()
+        }
+    }
+
+    private func isSettled(_ state: AppState) async throws -> Bool {
+        let turns = try #require(state.db).syncTurns
+        return await waitUntil { !turns.isVersion1Running }
+    }
+
+    /// What was made with the old password or the old key locks the vault if it's stored now, and the
+    /// account if it's uploaded.
+    @Test(arguments: Moment.allCases, [true, false])
+    func aPasswordChangedWhileTheServerIsAskedOpensTheNotes(moment: Moment, isRepair: Bool) async throws {
+        let state = try await makeSyncedLegacyVault()
+        let sync = try #require(state.syncRepo)
+        try sync.updateLastSync(at: "2026-12-31T10:00:00Z")
+        FakeKeyServerProtocol.reset(blob: isRepair ? try wrap(CryptoService.generateMasterKey(), with: serverPassword) : nil)
+        let change = passwordChange(state)
+        if moment == .asked { FakeKeyServerProtocol.beforeNextGet = change } else { FakeKeyServerProtocol.beforeNextPut = change }
+
+        _ = try await runEnvelopeSetup(on: state, password: notesPassword)
+        #expect(try await isSettled(state))
+        // What was on its way as the password changed can still have reached the server
+        let sentOld = FakeKeyServerProtocol.putBlobs.count { unwrap($0, with: notesPassword) != nil }
+        #expect(sentOld == (moment == .asked ? 0 : 1))
+
+        state.lock()
+        await #expect(throws: AppStateError.wrongPassword) { try await state.unlock(password: notesPassword) }
+        try await state.unlock(password: nextPassword)
+        #expect(state.notes.map(\.content) == ["legacy note"])
+        // And the next time, the server gets the key that the vault has now
+        state.syncClient = makeClient()
+        _ = try await runEnvelopeSetup(on: state, password: nextPassword)
+        #expect(try await isSettled(state))
+        #expect(unwrap(try #require(FakeKeyServerProtocol.storedBlob), with: nextPassword) == TestVaults.keyData(state))
+        #expect(state.accountKeyNotice == nil)
+    }
+
+    /// It says nothing about the vault as it is now: once it counted as opened, this device would never
+    /// repair it, and the question would come with the old password.
+    @Test(arguments: [true, false])
+    func aKeyThatTheOldPasswordOpensCountsForNothingAfterTheChange(isThisVaults: Bool) async throws {
+        let state = try await makeSyncedLegacyVault()
+        let key = isThisVaults ? try #require(TestVaults.keyData(state)) : CryptoService.generateMasterKey()
+        FakeKeyServerProtocol.reset(blob: try wrap(key, with: notesPassword))
+        FakeKeyServerProtocol.beforeNextGet = passwordChange(state)
+
+        #expect(try await !runEnvelopeSetup(on: state, password: notesPassword))
+        #expect(try await isSettled(state))
+        #expect(state.pendingAccountKeyMerge == nil && state.accountKeyNotice == nil)
+        #expect(try state.syncRepo?.getMetadata()?.serverKeyOpened == false)
+        #expect(await state.verifyVaultPassword(nextPassword))
+    }
+
+    @Test func nothingGoesUpWhileTheNotesAreEncryptedAnew() async throws {
+        let state = try await makeSyncedLegacyVault()
+        FakeKeyServerProtocol.reset()
+        let (gate, isDone) = (AsyncGate(), AsyncGate())
+        let begun = DispatchSemaphore(value: 0)
+        state.willReKey = { begun.signal(); await gate.wait() }
+        let (old, new) = (notesPassword, nextPassword)
+        FakeKeyServerProtocol.beforeNextGet = { @Sendable in
+            Task { @MainActor in
+                do { try await state.changePassword(currentPassword: old, newPassword: new) } catch { Issue.record(error) }
+                await isDone.open()
+            }
+            begun.wait()
+        }
+
+        #expect(try await !runEnvelopeSetup(on: state, password: notesPassword))
+        #expect(FakeKeyServerProtocol.putCount == 0)
+        #expect(try state.syncRepo?.getMetadata()?.serverKeyOpened == false)
+        // Nor is the password changed twice at once
+        await #expect(throws: AppStateError.passwordNotChanged) {
+            try await state.changePassword(currentPassword: notesPassword, newPassword: "yet-another-password")
+        }
+        await gate.open()
+        await isDone.wait()
+        #expect(try await isSettled(state))
+        state.lock()
+        try await state.unlock(password: nextPassword)
+        #expect(state.notes.map(\.content) == ["legacy note"])
+    }
+
+    /// Such a vault keeps its key, so it isn't locked out. But the old password would open the account.
+    @Test(arguments: [true, false]) func theOldPasswordOpensNoKeySentAfterItWasChanged(isRepair: Bool) async throws {
+        let state = try await makeSyncedState()
+        let sync = try #require(state.syncRepo)
+        try sync.updateLastSync(at: "2026-12-31T10:00:00Z")
+        FakeKeyServerProtocol.reset(blob: isRepair ? try wrap(CryptoService.generateMasterKey(), with: serverPassword) : nil)
+        FakeKeyServerProtocol.beforeNextGet = passwordChange(state)
+
+        _ = try await runEnvelopeSetup(on: state, password: notesPassword)
+        #expect(await waitUntil { (try? sync.getMetadata())?.serverKeyOpened == true })
+        #expect(try await isSettled(state))
+        #expect(FakeKeyServerProtocol.putBlobs.allSatisfy { unwrap($0, with: notesPassword) == nil })
+        #expect(unwrap(try #require(FakeKeyServerProtocol.storedBlob), with: nextPassword) == TestVaults.keyData(state))
+        // It was this device that changed it
+        #expect(state.accountKeyNotice == nil)
+    }
+
+    /// The new key is on the server by the time it's read, and the old password doesn't open that.
+    @Test func aPasswordChangedHereIsNotSaidToBeChangedElsewhere() async throws {
+        let state = try await makeSyncedState()
+        let (sync, db) = (try #require(state.syncRepo), try #require(state.db))
+        let key = try #require(TestVaults.keyData(state))
+        try sync.markServerKeyOpened()
+        FakeKeyServerProtocol.reset(blob: try wrap(key, with: notesPassword))
+        let changed = try wrap(key, with: nextPassword)
+        FakeKeyServerProtocol.beforeNextGet = { @Sendable in
+            try? db.dbPool.write { try $0.execute(sql: "UPDATE encryption_metadata SET device_salt = 'another'") }
+            FakeKeyServerProtocol.storedBlob = changed
+        }
+        #expect(try await !runEnvelopeSetup(on: state, password: notesPassword))
+        #expect(state.accountKeyNotice == nil)
+        #expect(FakeKeyServerProtocol.storedBlob == changed)
+    }
+
+    /// The question can wait behind a sheet, the one where the password is changed too.
+    @Test func aVaultMovedOntoTheAccountsKeyLaterOpensWithThePasswordOfThen() async throws {
+        FakeKeyServerProtocol.reset(blob: try wrap(CryptoService.generateMasterKey(), with: notesPassword))
+        let state = try await makeSyncedLegacyVault()
+        #expect(try await runEnvelopeSetup(on: state, password: notesPassword))
+        #expect(state.pendingAccountKeyMerge != nil)
+        try await state.changePassword(currentPassword: notesPassword, newPassword: nextPassword)
+        #expect(try await isSettled(state))
+
+        let pending = try #require(state.pendingAccountKeyMerge)
+        await state.mergeOntoAccountKey(pending)
+        #expect(TestVaults.keyData(state) == pending.accountKey)
+        await state.keySending?.value
+        state.lock()
+        try await state.unlock(password: nextPassword)
+        #expect(state.notes.map(\.content) == ["legacy note"])
+    }
+
+    /// The server has that key wrapped with the old password. A new device would need that, and every unlock
+    /// here would say that the password had been changed on another device.
+    @Test(arguments: [true, false]) func theAccountsKeyGetsThePasswordChangedBeforeTheMerge(isReached: Bool) async throws {
+        FakeKeyServerProtocol.reset(blob: try wrap(CryptoService.generateMasterKey(), with: notesPassword))
+        let state = try await makeSyncedLegacyVault()
+        let sync = try #require(state.syncRepo)
+        #expect(try await runEnvelopeSetup(on: state, password: notesPassword))
+        try await state.changePassword(currentPassword: notesPassword, newPassword: nextPassword)
+        // Whatever the change has begun gets its turn on the main actor first
+        await Task {}.value
+        #expect(try await isSettled(state))
+        #expect(state.accountKeyNotice == nil)
+
+        FakeKeyServerProtocol.failPuts = !isReached
+        let pending = try #require(state.pendingAccountKeyMerge)
+        await state.mergeOntoAccountKey(pending)
+        await state.keySending?.value
+        #expect(FakeKeyServerProtocol.putCount == 1)
+        #expect(state.userErrorMessage == (isReached ? nil : L.changePasswordServerKeyPending))
+        let kept = try sync.getMetadata()?.pendingWrappedKey
+        #expect(try unwrap(#require(isReached ? FakeKeyServerProtocol.storedBlob : kept), with: nextPassword) == pending.accountKey)
+
+        FakeKeyServerProtocol.failPuts = false
+        #expect(try await runEnvelopeSetup(on: state, password: nextPassword))
+        #expect(try state.accountKeyNotice == nil && sync.getMetadata()?.pendingWrappedKey == nil)
+        #expect(unwrap(try #require(FakeKeyServerProtocol.storedBlob), with: nextPassword) == pending.accountKey)
+    }
+
+    /// The password that opened the account's key is still the vault's.
+    @Test func aMergeAloneSendsNoKey() async throws {
+        FakeKeyServerProtocol.reset(blob: try wrap(CryptoService.generateMasterKey(), with: notesPassword))
+        let state = try await makeSyncedLegacyVault()
+        #expect(try await runEnvelopeSetup(on: state, password: notesPassword))
+        await state.mergeOntoAccountKey(try #require(state.pendingAccountKeyMerge))
+        #expect(try await runEnvelopeSetup(on: state, password: notesPassword))
+        #expect(FakeKeyServerProtocol.putCount == 0 && state.accountKeyNotice == nil)
+    }
+
+    /// The notes are encrypted anew from what was read before a wait.
+    @Test(arguments: [true, false]) func aVaultThatGotAnotherKeyMeanwhileIsNotReKeyed(isMerge: Bool) async throws {
+        FakeKeyServerProtocol.reset()
+        let state = try await makeSyncedLegacyVault()
+        let db = try #require(state.db)
+        state.willReKey = { try? await db.dbPool.write { try $0.execute(sql: "UPDATE encryption_metadata SET salt = 'another'") } }
+        await #expect(throws: isMerge ? AppStateError.vaultBusy : .passwordNotChanged) {
+            if isMerge {
+                try await state.switchVaultToMasterKey(CryptoService.generateMasterKey(), notesPassword: notesPassword)
+            } else {
+                try await state.changePassword(currentPassword: notesPassword, newPassword: nextPassword)
+            }
+        }
+        #expect(try state.encryptionRepo?.get()?.salt == "another")
+        #expect(!state.isReKeying)
+    }
+
+    /// The password is changed again while the key of the last change goes up.
+    @Test func aKeyThatWaitsIsNotForgottenAsAnOlderOneGoesUp() async throws {
+        let state = try await makeSyncedState()
+        let sync = try #require(state.syncRepo)
+        FakeKeyServerProtocol.reset()
+        try sync.savePendingWrappedKey("older")
+        FakeKeyServerProtocol.beforeNextPut = { @Sendable in try? sync.savePendingWrappedKey("newer") }
+        try await EnvelopeService.flushPendingWrappedKey(syncClient: makeClient(), syncRepo: sync)
+        #expect(FakeKeyServerProtocol.storedBlob == "older")
+        #expect(try sync.getMetadata()?.pendingWrappedKey == "newer")
+    }
+
+    /// The server keeps the one that comes last, and this device takes that for the newest: a new device
+    /// would need the password before the last.
+    @Test func anOlderKeyDoesNotReachTheServerAfterANewerOne() async throws {
+        let state = try await makeSyncedState()
+        let sync = try #require(state.syncRepo)
+        SlowKeyServerProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [SlowKeyServerProtocol.self]
+        let client = SyncClient(endpoint: "https://sync.example.test", apiKey: "device-key", configuration: configuration)
+
+        try sync.savePendingWrappedKey("older")
+        let older = Task { try await EnvelopeService.flushPendingWrappedKey(syncClient: client, syncRepo: sync) }
+        try #require(await waitUntil { SlowKeyServerProtocol.isHolding })
+        try sync.savePendingWrappedKey("newer")
+        let newer = Task { try await EnvelopeService.flushPendingWrappedKey(syncClient: client, syncRepo: sync) }
+        // It has overtaken the older one, or waits for it
+        try #require(await waitUntil { SlowKeyServerProtocol.kept == ["newer"] || sync.db.syncTurns.keysInLine == 2 })
+        SlowKeyServerProtocol.letFirstLand()
+        try await older.value
+        try await newer.value
+        #expect(SlowKeyServerProtocol.kept == ["older", "newer"])
+        #expect(try sync.getMetadata()?.pendingWrappedKey == nil)
+    }
+
+    /// Or while the key of the last change was still being wrapped.
+    @Test func aPasswordChangedTwiceSendsTheLastOne() async throws {
+        let state = try await makeSyncedState()
+        FakeKeyServerProtocol.reset()
+        let isUploaded = await EnvelopeService.changePasswordServer(
+            syncRepo: try #require(state.syncRepo), syncClient: makeClient(), newPassword: nextPassword,
+            masterKeyData: try #require(TestVaults.keyData(state)), isCurrent: { false }
+        )
+        // Nothing to tell the user: the other change sees to it
+        #expect(isUploaded && FakeKeyServerProtocol.putCount == 0)
+        #expect(try state.syncRepo?.getMetadata()?.pendingWrappedKey == nil)
+    }
+
+    enum AccountLeft: CaseIterable, Sendable { case onceChanged, whileWrapped, duringMerge }
+
+    /// A key that waits would be sent to the account of then, over the one that its devices have.
+    @Test(arguments: AccountLeft.allCases) func aKeyWrappedForOneAccountIsNotKeptForTheNext(left: AccountLeft) async throws {
+        let isMerge = left == .duringMerge
+        FakeKeyServerProtocol.reset(blob: isMerge ? try wrap(CryptoService.generateMasterKey(), with: notesPassword) : nil)
+        let state = try await isMerge ? makeSyncedLegacyVault() : makeSyncedState()
+        let sync = try #require(state.syncRepo)
+        let next = "5d0f8f0e-3c1b-4c55-9d52-2f6a1c0e7a99"
+        switch left {
+        case .onceChanged:
+            try await state.changePassword(currentPassword: notesPassword, newPassword: nextPassword)
+            try sync.beginAccount(userId: next)
+        case .whileWrapped:
+            #expect(await EnvelopeService.changePasswordServer(
+                syncRepo: sync, syncClient: makeClient(), newPassword: nextPassword,
+                masterKeyData: try #require(TestVaults.keyData(state)),
+                isCurrent: { (try? sync.beginAccount(userId: next)) != nil }
+            ))
+        case .duringMerge:
+            #expect(try await runEnvelopeSetup(on: state, password: notesPassword))
+            try await state.changePassword(currentPassword: notesPassword, newPassword: nextPassword)
+            state.willReKey = { try? sync.beginAccount(userId: next) }
+            await state.mergeOntoAccountKey(try #require(state.pendingAccountKeyMerge))
+        }
+        await state.keySending?.value
+        #expect(FakeKeyServerProtocol.putCount == 0)
+        let meta = try #require(try sync.getMetadata())
+        #expect(meta.pendingWrappedKey == nil && !meta.serverKeyOpened && state.userErrorMessage == nil)
+    }
+
+    /// Unlocked with the old password, and it's only now that the server is asked.
+    @Test(arguments: [true, false]) func aPasswordChangedBeforeTheServerIsAskedOpensTheNotes(isLegacy: Bool) async throws {
+        FakeKeyServerProtocol.reset()
+        let state = try await isLegacy ? makeSyncedLegacyVault() : makeSyncedState()
+        let (vault, key) = (try #require(try state.encryptionRepo?.get()), try #require(state.keyManager.masterKey))
+        state.settings.syncEnabled = false
+        try await state.changePassword(currentPassword: notesPassword, newPassword: nextPassword)
+        state.settings.syncEnabled = true
+
+        #expect(await !EnvelopeService.tryEnvelopeSetup(appState: state, password: notesPassword, masterKey: key, vault: vault))
+        #expect(FakeKeyServerProtocol.putCount == 0)
+        #expect(await state.verifyVaultPassword(nextPassword))
+    }
+
+    /// The device was being connected while the password was changed.
+    @Test(arguments: [true, false]) func theAccountsKeyIsNotSetUpWithAPasswordThatIsNoLongerTheVaults(isLegacy: Bool) async throws {
+        FakeKeyServerProtocol.reset()
+        let state = try await isLegacy ? makeSyncedLegacyVault() : makeSyncedState()
+        state.settings.syncEnabled = false
+        try await state.changePassword(currentPassword: notesPassword, newPassword: nextPassword)
+        state.settings.syncEnabled = true
+        #expect(await state.publishMissingAccountKey(password: notesPassword) == .wrongPassword)
+        #expect(FakeKeyServerProtocol.putCount == 0)
+    }
+
+    @Test(arguments: Leaving.allCases) func faceIDUnlockDoesNotAskForAnAccountThatWasLeft(_ leaving: Leaving) async throws {
+        let state = try await makeSyncedState()
+        let sync = try #require(state.syncRepo)
+        FakeKeyServerProtocol.reset()
+        FakeKeyServerProtocol.beforeNextGet = { leaving.act(sync) }
+        await state.checkAccountKeyAfterBiometricUnlock()
+        #expect(!state.needsNotesPasswordForAccountKey)
+    }
+
+    /// An alert waits while a drawing is open, or another sheet.
+    @Test(arguments: [true, false]) func aQuestionAboutTheKeyGoesWithTheAccount(disconnects: Bool) async throws {
+        FakeKeyServerProtocol.reset(blob: try wrap(CryptoService.generateMasterKey(), with: notesPassword))
+        let state = try await makeSyncedLegacyVault()
+        #expect(try await runEnvelopeSetup(on: state, password: notesPassword))
+        #expect(state.pendingAccountKeyMerge != nil)
+        (state.needsNotesPasswordForAccountKey, state.accountKeyNotice) = (true, .passwordChangedElsewhere)
+
+        if disconnects { state.disconnectSyncLocally() } else { try state.beginSyncAccount(userId: "another") }
+        #expect(state.pendingAccountKeyMerge == nil && state.accountKeyNotice == nil && !state.needsNotesPasswordForAccountKey)
     }
 
     @Test func aLegacyVaultThatCannotBeReEncryptedIsLeftAsItWas() async throws {

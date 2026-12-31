@@ -166,6 +166,16 @@ struct WebEditorHardeningTests {
         #expect(note.content == "- replaced")
     }
 
+    /// What was typed as the note was locked elsewhere is on its way when the editor turns read-only.
+    @Test func aMessageThatWasOnItsWayStillCounts() async throws {
+        let note = Note("- first")
+        let editor = try await host("outliner", note, isReadOnly: true)
+        defer { editor.window.isHidden = true }
+        let coordinator = try #require(editor.webView.navigationDelegate as? WebEditorView.Coordinator)
+        coordinator.receive(["type": "contentChanged", "content": "- first, typed"], fromMainFrame: true)
+        #expect(note.content == "- first, typed")
+    }
+
     // MARK: - Still editors
 
     @Test func theOutlinerStillDrawsAndTakesTyping() async throws {

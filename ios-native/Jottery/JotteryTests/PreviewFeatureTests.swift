@@ -347,9 +347,9 @@ struct PreviewFeatureTests {
         #expect(try await page.text("document.querySelector('.outliner-content').contentEditable") == "true")
     }
 
-    /// Text typed into a locked note was dropped without a word. Anything that
-    /// still reaches the native side mustn't change the note.
-    @Test func aChangeFromALockedEditorIsIgnored() async throws {
+    /// Typed as another device locks the note, it was dropped without a word. A locked page sends
+    /// nothing by itself, so this was on its way, and it goes into a new note: `NoteLockedWhileTypingTests`.
+    @Test func whatWasOnItsWayAsTheEditorLockedIsHandedOn() async throws {
         var changes: [String] = []
         let page = try await editor(
             "calc", content: constant("1 + 1", onChange: { changes.append($0) }), readOnly: true,
@@ -361,6 +361,6 @@ struct PreviewFeatureTests {
         // A round trip through the page, which comes after the message.
         _ = try await page.text("1")
 
-        #expect(changes.isEmpty)
+        #expect(changes == ["typed"])
     }
 }

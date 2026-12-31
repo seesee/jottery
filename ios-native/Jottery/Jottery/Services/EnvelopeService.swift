@@ -17,18 +17,19 @@ enum EnvelopeService {
     /// account password in plaintext at registration and login, so a blob
     /// wrapped with it could be opened by the server operator; the notes
     /// password never leaves the device.
+    ///
+    /// Wrapping takes a while. If `isCurrent` says no after it, nothing is sent and this throws.
     static func uploadWrappedKey(
         syncClient: SyncClient,
         userId: String,
         password: String,
         masterKeyData: Data,
-        as write: WrappedKeyWrite
+        as write: WrappedKeyWrite,
+        isCurrent: @MainActor () -> Bool = { true }
     ) async throws {
-        try await upload(
-            blob: wrappedKeyBlob(password: password, userId: userId, masterKeyData: masterKeyData),
-            syncClient: syncClient,
-            as: write
-        )
+        let blob = try wrappedKeyBlob(password: password, userId: userId, masterKeyData: masterKeyData)
+        guard await isCurrent() else { throw AppStateError.vaultBusy }
+        try await upload(blob: blob, syncClient: syncClient, as: write)
     }
 
     /// `masterKeyData`, wrapped as it is on the server.
@@ -95,6 +96,8 @@ enum EnvelopeService {
     /// A refusal means the key just changed, so it's read again and judged
     /// afresh, except that a blob that has appeared or changed under this device
     /// is no old blob, whoever wrote it, so it's never repaired.
+    ///
+    /// `isCurrent` says whether the vault still has this password and this key: see `uploadWrappedKey`.
     @discardableResult
     static func reconcileWrappedKey(
         syncClient: SyncClient,
@@ -102,7 +105,8 @@ enum EnvelopeService {
         password: String,
         masterKeyData: Data,
         hasSyncedWithAccount: Bool,
-        hasOpenedServerKey: Bool
+        hasOpenedServerKey: Bool,
+        isCurrent: @MainActor () -> Bool = { true }
     ) async throws -> WrappedKeyOutcome {
         var keyChangedUnderUs = false
         for _ in 0..<2 {
@@ -134,7 +138,8 @@ enum EnvelopeService {
                     userId: userId,
                     password: password,
                     masterKeyData: masterKeyData,
-                    as: write
+                    as: write,
+                    isCurrent: isCurrent
                 )
                 return outcome
             } catch SyncClientError.wrappedKeyConflict {
@@ -148,105 +153,42 @@ enum EnvelopeService {
 
     // MARK: - Migrate Legacy → Envelope
 
-    /// Attempt to migrate from legacy (direct PBKDF2) to envelope encryption.
-    /// Non-fatal: failures are logged and the legacy path continues to work.
-    /// Returns `true` on success or when there was nothing to do, `false`
-    /// only when the attempt itself failed — callers that need to surface
-    /// the failure to a user (e.g. `SyncSetupView`) can check the result;
-    /// background/migration callers may discard it and keep the existing
-    /// silent-retry-on-next-unlock behaviour.
+    /// Migrate a legacy vault (direct PBKDF2) to envelope encryption: upload its key, then store it
+    /// here, wrapped too. Returns `false` if another device's key got in first.
     ///
-    /// `syncClient` overrides `appState.syncClient`, as for `tryEnvelopeSetup`.
-    /// `write` says what the upload is for, going by what the caller read.
-    @discardableResult
+    /// `write` says what the upload is for, going by what the caller read. `vault` is the vault as it was
+    /// before the caller first waited for the server, and `isCurrent` whether it still is, on the same
+    /// account. Once it isn't, `password` and `masterKey` are the old ones: stored, they'd lock the vault
+    /// for good.
     @MainActor
-    static func tryMigrateToEnvelope(
-        appState: AppState,
-        password: String,
-        masterKey: SymmetricKey,
-        syncClient explicitClient: SyncClient? = nil,
-        as write: WrappedKeyWrite = .firstUpload
-    ) async -> Bool {
-        // Whether sync is on lives in `appState.settings`. The `syncEnabled`
-        // column of the sync metadata record is never written (it stays false),
-        // so it must not be used as a gate: doing so made every envelope upload
-        // skip silently and left the server without a wrapped key.
-        guard appState.settings.syncEnabled,
-              let syncRepo = appState.syncRepo,
-              let encryptionRepo = appState.encryptionRepo,
-              let syncClient = explicitClient ?? appState.syncClient else {
-            Log.debug("[Envelope] Migration skipped — sync not configured")
-            return true
-        }
-
+    private static func migrateToEnvelope(
+        appState: AppState, password: String, masterKey: SymmetricKey, userId: String, syncClient: SyncClient,
+        syncRepo: SyncRepository, encryptionRepo: EncryptionRepository, as write: WrappedKeyWrite,
+        of vault: EncryptionMetadata?, isCurrent: @MainActor () -> Bool
+    ) async throws -> Bool {
+        let connection = syncRepo.db.syncTurns.connection
+        let masterKeyData = masterKey.withUnsafeBytes { Data($0) }
         do {
-            guard let syncMeta = try syncRepo.getMetadata(),
-                  let userId = syncMeta.userId,
-                  !userId.isEmpty else {
-                Log.debug("[Envelope] Migration skipped — no userId in sync metadata")
-                return true
-            }
-
-            // Check if already migrated
-            if let metadata = try encryptionRepo.get(), metadata.envelopeVersion != nil {
-                Log.debug("[Envelope] Already migrated — skipping")
-                return true
-            }
-
-            let masterKeyData = masterKey.withUnsafeBytes { Data($0) }
-
-            // Wrap master key for the server with the notes password and upload it
             try await uploadWrappedKey(
-                syncClient: syncClient,
-                userId: userId,
-                password: password,
-                masterKeyData: masterKeyData,
-                as: write
+                syncClient: syncClient, userId: userId, password: password, masterKeyData: masterKeyData,
+                as: write, isCurrent: isCurrent
             )
-            try syncRepo.markServerKeyOpened()
-
-            // Generate device salt and derive device key for local wrapping
-            let deviceSalt = CryptoService.generateSalt()
-            let deviceKey = try CryptoService.deriveKey(
-                password: password,
-                salt: deviceSalt,
-                iterations: CryptoService.defaultIterations
-            )
-
-            // Wrap master key locally with device key
-            let localWrapped = try CryptoService.wrapMasterKey(masterKeyData, with: deviceKey)
-            let localBlob = try CryptoService.serializeEncryptedJSON(localWrapped)
-
-            // Create verification token with the master key
-            let verificationEncrypted = try CryptoService.encryptText(
-                EncryptionMetadata.verificationPlaintext, key: masterKey
-            )
-            let verificationJSON = try CryptoService.serializeEncryptedJSON(verificationEncrypted)
-
-            // Save envelope metadata (clears legacy salt/iterations)
-            try encryptionRepo.saveEnvelope(
-                envelopeVersion: 1,
-                deviceSalt: deviceSalt.base64EncodedString(),
-                localWrappedMaster: localBlob,
-                wrappingKdfVersion: CryptoService.wrappingKdfVersion,
-                verification: verificationJSON
-            )
-
-            Log.debug("[Envelope] Migration complete")
-            return true
         } catch SyncClientError.wrappedKeyConflict {
             // Nothing has changed here, so the next unlock reads the key again.
             // A repair that lost means another device just wrote it, and this
             // device must never try to repair it again.
-            if case .repair = write {
-                try? syncRepo.markServerKeyOpened()
+            if case .repair = write, isCurrent() {
+                try syncRepo.markServerKeyOpened(ifStill: connection)
                 appState.accountKeyNotice = .passwordChangedElsewhere
             }
             return false
-        } catch {
-            Log.debug("[Envelope] Migration failed (non-fatal): \(error)")
-            return false
         }
+        // If it isn't, the server has the old key now. It doesn't count as opened, so it can be repaired.
+        guard isCurrent() else { return false }
+        try syncRepo.markServerKeyOpened(ifStill: connection)
+        _ = try adoptServerKey(masterKeyData, encryptionRepo: encryptionRepo, localPassword: password, replacing: vault)
+        Log.debug("[Envelope] Migration complete")
+        return true
     }
 
     // MARK: - Onboard From Server
@@ -414,7 +356,8 @@ enum EnvelopeService {
     static func adoptServerKey(
         _ masterKeyData: Data,
         encryptionRepo: EncryptionRepository,
-        localPassword: String
+        localPassword: String,
+        replacing vault: EncryptionMetadata? = nil
     ) throws -> SymmetricKey {
         let local = try localEnvelope(for: masterKeyData, localPassword: localPassword)
 
@@ -424,7 +367,8 @@ enum EnvelopeService {
             deviceSalt: local.deviceSalt,
             localWrappedMaster: local.localWrappedMaster,
             wrappingKdfVersion: CryptoService.wrappingKdfVersion,
-            verification: local.verification
+            verification: local.verification,
+            replacing: vault
         )
 
         return SymmetricKey(data: masterKeyData)
@@ -512,11 +456,11 @@ enum EnvelopeService {
     /// have already uploaded one). If found, a legacy vault onboards from it,
     /// asking the user first if that means re-encrypting local data
     /// (`AppState.pendingAccountKeyMerge`). If no server key exists, falls
-    /// through to `tryMigrateToEnvelope` to upload ours. An envelope vault
+    /// through to `migrateToEnvelope` to upload ours. An envelope vault
     /// publishes a missing key and repairs one the notes password can't open
     /// (`reconcileWrappedKey`).
     ///
-    /// Non-fatal, same as `tryMigrateToEnvelope`: returns `true` on success
+    /// Non-fatal: returns `true` on success
     /// or when nothing was needed, `false` only when the attempt failed.
     /// A `false` result is safe to ignore — the envelope key stays
     /// unmigrated locally, so the next successful `unlock(password:)`
@@ -526,13 +470,18 @@ enum EnvelopeService {
     /// `syncClient` overrides `appState.syncClient`. Sync setup passes one built
     /// from the new device's API key, because it runs before the app's sync
     /// client is started: `appState.syncClient` is still nil at that point.
+    ///
+    /// `vault` is the vault as it was when `password` and `masterKey` were found to open it, or as it is
+    /// now. If the password or the key is changed while the server is asked, nothing made from these is
+    /// stored or uploaded any more. The change does its own setup.
     @discardableResult
     @MainActor
     static func tryEnvelopeSetup(
         appState: AppState,
         password: String,
         masterKey: SymmetricKey,
-        syncClient explicitClient: SyncClient? = nil
+        syncClient explicitClient: SyncClient? = nil,
+        vault: EncryptionMetadata? = nil
     ) async -> Bool {
         // Whether sync is on lives in `appState.settings`. The `syncEnabled`
         // column of the sync metadata record is never written (it stays false),
@@ -547,104 +496,129 @@ enum EnvelopeService {
         }
 
         do {
-            guard let syncMeta = try syncRepo.getMetadata(),
-                  let userId = syncMeta.userId,
-                  !userId.isEmpty else {
-                Log.debug("[Envelope] Setup skipped — no userId in sync metadata")
-                return true
-            }
-
-            // A password change that hasn't reached the server yet comes first,
-            // or this device would take its own old blob for someone else's.
-            try await flushPendingWrappedKey(syncClient: syncClient, syncRepo: syncRepo)
-
-            let hasSyncedWithAccount = syncMeta.lastSyncAt != nil
-
-            // Already in envelope format (every vault created by this build is):
-            // nothing to migrate locally, but the server may hold no key, which
-            // leaves every other device unable to connect, or one that older
-            // builds wrapped with the account password.
-            if let metadata = try encryptionRepo.get(), metadata.envelopeVersion != nil {
-                let outcome = try await reconcileWrappedKey(
-                    syncClient: syncClient,
-                    userId: userId,
-                    password: password,
-                    masterKeyData: masterKey.withUnsafeBytes { Data($0) },
-                    hasSyncedWithAccount: hasSyncedWithAccount,
-                    hasOpenedServerKey: syncMeta.serverKeyOpened
+            // The sync key of a sealed account is another one, which the server has wrapped in version 2
+            return try await syncRepo.unlessJoined {
+                try await setUpEnvelope(
+                    appState: appState, password: password, masterKey: masterKey, syncClient: syncClient,
+                    syncRepo: syncRepo, encryptionRepo: encryptionRepo, vault: vault ?? encryptionRepo.get()
                 )
-                Log.debug("[Envelope] Server key check: \(outcome)")
-                switch outcome {
-                case .published, .leftAlone, .repaired, .changedUnderThisDevice:
-                    try syncRepo.markServerKeyOpened()
-                case .passwordChangedElsewhere:
-                    // Set here too for a key that changed under a repair: that
-                    // blob is no old one, so this device must leave it for good.
-                    try syncRepo.markServerKeyOpened()
-                    appState.accountKeyNotice = .passwordChangedElsewhere
-                case .unreadable:
-                    break
-                }
-                return outcome != .unreadable
-            }
-
-            // Legacy vault: check for a key another device has already put on
-            // the account. A server failure throws (caught below) rather than
-            // being taken for "no key", which would migrate this vault onto
-            // its own key and leave it diverged from the account's.
-            let serverKeyData: Data?
-            var upload = WrappedKeyWrite.firstUpload
-            switch try await readServerKey(syncClient: syncClient, userId: userId, password: password) {
-            case .opened(let key):
-                serverKeyData = key
-            case .absent:
-                serverKeyData = nil
-            case .unreadable where syncMeta.serverKeyOpened:
-                // As in `reconcileWrappedKey`: this device has opened this blob
-                // before, so it isn't an old one to repair.
-                appState.accountKeyNotice = .passwordChangedElsewhere
-                return true
-            case .unreadable(let updatedAt) where hasSyncedWithAccount:
-                // As in `reconcileWrappedKey`: this device has synced, so it
-                // holds the account's key. Migrating publishes it.
-                Log.debug("[Envelope] Notes password can't open the server key — repairing it")
-                serverKeyData = nil
-                upload = .repair(updatedAt: updatedAt)
-            case .unreadable:
-                throw EnvelopeError.cannotUnwrapServerKey
-            }
-
-            if let serverKeyData {
-                Log.debug("[Envelope] Server has wrapped key — onboarding from server")
-                try syncRepo.markServerKeyOpened()
-                let localKeyData = masterKey.withUnsafeBytes { Data($0) }
-                if serverKeyData == localKeyData {
-                    _ = try adoptServerKey(
-                        serverKeyData, encryptionRepo: encryptionRepo, localPassword: password
-                    )
-                } else {
-                    // Moving the vault uploads everything under the account's
-                    // key, so the user decides. Nothing changes until they do.
-                    Log.debug("[Envelope] Server key differs from local — asking before re-encrypting")
-                    appState.pendingAccountKeyMerge = PendingAccountKeyMerge(
-                        accountKey: serverKeyData, notesPassword: password
-                    )
-                }
-                return true
-            } else {
-                // No server key — we're the first device, upload ours
-                Log.debug("[Envelope] No server key — migrating local key to envelope")
-                return await tryMigrateToEnvelope(
-                    appState: appState,
-                    password: password,
-                    masterKey: masterKey,
-                    syncClient: syncClient,
-                    as: upload
-                )
-            }
+            } ?? true
         } catch {
             Log.debug("[Envelope] Setup failed (non-fatal): \(error)")
             return false
+        }
+    }
+
+    @MainActor
+    private static func setUpEnvelope(
+        appState: AppState, password: String, masterKey: SymmetricKey, syncClient: SyncClient,
+        syncRepo: SyncRepository, encryptionRepo: EncryptionRepository, vault: EncryptionMetadata?
+    ) async throws -> Bool {
+        let connection = syncRepo.db.syncTurns.connection
+        // Asked after every answer, and before anything is sent. The account can have been left meanwhile,
+        // and what its server says is nothing to the next one. Or the password was changed.
+        let isCurrent: @MainActor () -> Bool = {
+            guard syncRepo.isStill(connection), !appState.isReKeying else { return false }
+            guard let vault else { return true }
+            return (try? encryptionRepo.get())?.hasSameLock(as: vault) == true
+        }
+        guard let syncMeta = try syncRepo.getMetadata(),
+              let userId = syncMeta.userId,
+              !userId.isEmpty else {
+            Log.debug("[Envelope] Setup skipped — no userId in sync metadata")
+            return true
+        }
+
+        // A password change that hasn't reached the server yet comes first,
+        // or this device would take its own old blob for someone else's.
+        try await flushPendingWrappedKey(syncClient: syncClient, syncRepo: syncRepo)
+        guard isCurrent() else { return false }
+
+        let hasSyncedWithAccount = syncMeta.lastSyncAt != nil
+
+        // Already in envelope format (every vault created by this build is):
+        // nothing to migrate locally, but the server may hold no key, which
+        // leaves every other device unable to connect, or one that older
+        // builds wrapped with the account password.
+        if vault?.envelopeVersion != nil {
+            let outcome = try await reconcileWrappedKey(
+                syncClient: syncClient,
+                userId: userId,
+                password: password,
+                masterKeyData: masterKey.withUnsafeBytes { Data($0) },
+                hasSyncedWithAccount: hasSyncedWithAccount,
+                hasOpenedServerKey: syncMeta.serverKeyOpened,
+                isCurrent: isCurrent
+            )
+            Log.debug("[Envelope] Server key check: \(outcome)")
+            guard isCurrent() else { return false }
+            switch outcome {
+            case .published, .leftAlone, .repaired, .changedUnderThisDevice:
+                try syncRepo.markServerKeyOpened(ifStill: connection)
+            case .passwordChangedElsewhere:
+                // Set here too for a key that changed under a repair: that
+                // blob is no old one, so this device must leave it for good.
+                try syncRepo.markServerKeyOpened(ifStill: connection)
+                appState.accountKeyNotice = .passwordChangedElsewhere
+            case .unreadable:
+                break
+            }
+            return outcome != .unreadable
+        }
+
+        // Legacy vault: check for a key another device has already put on
+        // the account. A server failure throws (caught below) rather than
+        // being taken for "no key", which would migrate this vault onto
+        // its own key and leave it diverged from the account's.
+        let serverKeyData: Data?
+        var upload = WrappedKeyWrite.firstUpload
+        let found = try await readServerKey(syncClient: syncClient, userId: userId, password: password)
+        guard isCurrent() else { return false }
+        switch found {
+        case .opened(let key):
+            serverKeyData = key
+        case .absent:
+            serverKeyData = nil
+        case .unreadable where syncMeta.serverKeyOpened:
+            // As in `reconcileWrappedKey`: this device has opened this blob
+            // before, so it isn't an old one to repair.
+            appState.accountKeyNotice = .passwordChangedElsewhere
+            return true
+        case .unreadable(let updatedAt) where hasSyncedWithAccount:
+            // As in `reconcileWrappedKey`: this device has synced, so it
+            // holds the account's key. Migrating publishes it.
+            Log.debug("[Envelope] Notes password can't open the server key — repairing it")
+            serverKeyData = nil
+            upload = .repair(updatedAt: updatedAt)
+        case .unreadable:
+            throw EnvelopeError.cannotUnwrapServerKey
+        }
+
+        if let serverKeyData {
+            Log.debug("[Envelope] Server has wrapped key — onboarding from server")
+            try syncRepo.markServerKeyOpened(ifStill: connection)
+            let localKeyData = masterKey.withUnsafeBytes { Data($0) }
+            if serverKeyData == localKeyData {
+                _ = try adoptServerKey(
+                    serverKeyData, encryptionRepo: encryptionRepo, localPassword: password, replacing: vault
+                )
+            } else {
+                // Moving the vault uploads everything under the account's
+                // key, so the user decides. Nothing changes until they do.
+                Log.debug("[Envelope] Server key differs from local — asking before re-encrypting")
+                appState.pendingAccountKeyMerge = PendingAccountKeyMerge(
+                    accountKey: serverKeyData, notesPassword: password
+                )
+            }
+            return true
+        } else {
+            // No server key — we're the first device, upload ours
+            Log.debug("[Envelope] No server key — migrating local key to envelope")
+            return try await migrateToEnvelope(
+                appState: appState, password: password, masterKey: masterKey, userId: userId,
+                syncClient: syncClient, syncRepo: syncRepo, encryptionRepo: encryptionRepo, as: upload,
+                of: vault, isCurrent: isCurrent
+            )
         }
     }
 
@@ -655,7 +629,8 @@ enum EnvelopeService {
     static func changePasswordLocal(
         encryptionRepo: EncryptionRepository,
         newPassword: String,
-        masterKeyData: Data
+        masterKeyData: Data,
+        replacing vault: EncryptionMetadata? = nil
     ) throws {
         // Generate new device salt and derive new device key
         let newDeviceSalt = CryptoService.generateSalt()
@@ -682,7 +657,8 @@ enum EnvelopeService {
             deviceSalt: newDeviceSalt.base64EncodedString(),
             localWrappedMaster: localBlob,
             wrappingKdfVersion: CryptoService.wrappingKdfVersion,
-            verification: verificationJSON
+            verification: verificationJSON,
+            replacing: vault
         )
 
         Log.debug("[Envelope] Local password re-wrap complete")
@@ -693,29 +669,36 @@ enum EnvelopeService {
     /// or sync (`flushPendingWrappedKey`). The password has already changed on
     /// this device by now, so a failure here doesn't undo it, but until the key
     /// is up a new device still needs the old password. `syncClient` is nil when
-    /// sync is configured but hasn't started.
+    /// sync is configured but hasn't started. If `isCurrent` says no once the key is wrapped, the
+    /// password has been changed again, and that change uploads its own. Nothing is kept or sent either once
+    /// `connection`, or the one of now, is over: this key would replace the one of the next account.
     @discardableResult
     static func changePasswordServer(
         syncRepo: SyncRepository,
         syncClient: SyncClient?,
         newPassword: String,
-        masterKeyData: Data
+        masterKeyData: Data,
+        over connection: Int? = nil,
+        isCurrent: @MainActor () -> Bool = { true }
     ) async -> Bool {
+        let connection = connection ?? syncRepo.db.syncTurns.connection
         do {
             guard let syncMeta = try syncRepo.getMetadata(),
                   let userId = syncMeta.userId, !userId.isEmpty else {
                 Log.debug("[Envelope] Server re-wrap skipped — no userId")
                 return true
             }
+            // A sealed account has another key, which nothing wraps anew yet
+            guard try !syncRepo.isJoined() else { return false }
 
             // Saved before the upload, so that neither a failure nor the app
             // being killed leaves the server on the old password with nothing
             // on this device knowing.
-            try syncRepo.savePendingWrappedKey(wrappedKeyBlob(
-                password: newPassword, userId: userId, masterKeyData: masterKeyData
-            ))
+            let blob = try wrappedKeyBlob(password: newPassword, userId: userId, masterKeyData: masterKeyData)
+            guard await isCurrent(), syncRepo.isStill(connection) else { return true }
+            try syncRepo.savePendingWrappedKey(blob, ifStill: connection)
             guard let syncClient else { return false }
-            try await flushPendingWrappedKey(syncClient: syncClient, syncRepo: syncRepo)
+            try await flushPendingWrappedKey(syncClient: syncClient, syncRepo: syncRepo, over: connection)
             Log.debug("[Envelope] Server re-wrap complete")
             return true
         } catch {
@@ -726,12 +709,20 @@ enum EnvelopeService {
 
     /// Upload a wrapped key left waiting by a password change, if there is one.
     /// Needs no password, so a Face ID unlock can finish the job. Throws if it
-    /// couldn't be uploaded, and the key stays queued.
-    static func flushPendingWrappedKey(syncClient: SyncClient, syncRepo: SyncRepository) async throws {
-        guard let blob = try syncRepo.getMetadata()?.pendingWrappedKey else { return }
-        try await upload(blob: blob, syncClient: syncClient, as: .passwordChange)
-        try syncRepo.markServerKeyOpened()
-        try syncRepo.savePendingWrappedKey(nil)
+    /// couldn't be uploaded, and the key stays queued. `connection` is the one that `syncClient` is for, or
+    /// the one of now.
+    static func flushPendingWrappedKey(
+        syncClient: SyncClient, syncRepo: SyncRepository, over connection: Int? = nil
+    ) async throws {
+        let connection = connection ?? syncRepo.db.syncTurns.connection
+        try await syncRepo.db.syncTurns.sendInLine {
+            _ = try await syncRepo.unlessJoined {
+                guard syncRepo.isStill(connection), let blob = try syncRepo.getMetadata()?.pendingWrappedKey else { return }
+                try await upload(blob: blob, syncClient: syncClient, as: .passwordChange)
+                try syncRepo.markServerKeyOpened(ifStill: connection)
+                try syncRepo.forgetPendingWrappedKey(blob, ifStill: connection)
+            }
+        }
     }
 }
 

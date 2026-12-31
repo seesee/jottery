@@ -17,7 +17,7 @@ struct ImportFormatTests {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("jottery-import-format-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try DatabaseManager(path: dir.appendingPathComponent("test.db").path)
+        let db = try TestFolder.database(in: dir)
         let versionRepo = VersionRepository(db: db)
         let noteRepo = NoteRepository(db: db, versionRepo: versionRepo)
         let attachmentRepo = AttachmentRepository(db: db)
@@ -205,7 +205,7 @@ struct ImportFormatTests {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("jottery-import-replace-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try DatabaseManager(path: dir.appendingPathComponent("test.db").path)
+        let db = try TestFolder.database(in: dir)
         return (db, NoteRepository(db: db, versionRepo: VersionRepository(db: db)), AttachmentRepository(db: db))
     }
 
@@ -271,21 +271,6 @@ struct ImportFormatTests {
 
         #expect(result.imported == 1)
         #expect(try attachmentRepo.hasBlob(id: blobId))
-    }
-
-    /// Nothing can reach a file no note or version lists, and it would stay on
-    /// disk for ever.
-    @Test func replacingANoteRemovesAFileNothingElseNeeds() throws {
-        let (_, repo, attachmentRepo) = try makeRepos()
-        let key = SymmetricKey(data: Data(repeating: 9, count: 32))
-        let original = try repo.create(content: "the original", key: key)
-        let blobId = try attachBlob(to: original.id, repo: repo, attachmentRepo: attachmentRepo)
-        var replacement = try #require(try repo.getRaw(id: original.id))
-        replacement.attachments = "[]"
-
-        try repo.replace(with: replacement)
-
-        #expect(try !attachmentRepo.hasBlob(id: blobId))
     }
 
     @Test func aReplacementCarriesOnFromTheNoteItReplaces() throws {

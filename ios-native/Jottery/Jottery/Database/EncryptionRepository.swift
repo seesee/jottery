@@ -30,9 +30,15 @@ struct EncryptionRepository: Sendable {
     /// The wrapped key and its verification token go together. A wrapped key
     /// saved without its token, by being killed between two writes, leaves a
     /// vault that says wrong password for ever.
+    /// With `known`, only if the vault still has the key and the password that it had as that was read:
+    /// with others, this would lock it for good.
     func saveEnvelope(envelopeVersion: Int, deviceSalt: String,
-                      localWrappedMaster: String, wrappingKdfVersion: Int, verification: String) throws {
+                      localWrappedMaster: String, wrappingKdfVersion: Int, verification: String,
+                      replacing known: EncryptionMetadata? = nil) throws {
         try db.dbPool.write { db in
+            if let known, try EncryptionMetadata.fetchOne(db, key: 1)?.hasSameLock(as: known) != true {
+                throw AppStateError.vaultBusy
+            }
             try db.execute(sql: """
                 UPDATE encryption_metadata
                 SET envelope_version = ?, device_salt = ?,

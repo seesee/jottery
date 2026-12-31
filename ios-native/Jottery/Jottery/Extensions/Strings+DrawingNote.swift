@@ -11,6 +11,7 @@ extension L {
     /// For a note whose type can't be changed.
     static var drawingOtherTextReadOnly: String { String(localized: "drawingNote.otherTextReadOnly") }
     static var drawingName: String { String(localized: "drawingNote.name") }
+    static var drawingNameNotSaved: String { String(localized: "drawingNote.nameNotSaved") }
 
     static var drawingNoPages: String { String(localized: "drawingNote.noPages") }
     static func drawingPageCount(_ count: Int) -> String { String(localized: "drawingNote.pageCount \(count)") }

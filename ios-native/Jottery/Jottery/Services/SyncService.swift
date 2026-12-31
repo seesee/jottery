@@ -11,13 +11,18 @@ actor SyncService {
     private let versionRepo: VersionRepository
     private let attachmentRepo: AttachmentRepository
     private let savedSearchRepo: SavedSearchRepository
+    private let conflictRepo: ConflictRepository
     private let key: SymmetricKey
+    /// What `syncClient` is for.
+    private let connection: Int
     private let sseClient: SSEClient
 
     private(set) var isSyncing = false
     private(set) var lastSyncAt: String?
     private(set) var lastError: String?
-    private(set) var pendingConflicts: [ConflictInfo] = []
+    /// The conflicts waiting for the user, also from before the app was last closed.
+    /// Changed only through `hold` and `endConflict`, which store the change.
+    private(set) lazy var pendingConflicts: [ConflictInfo] = storedConflicts()
 
     /// Notes with nothing unsent that a first sync sends anyway, and that the server
     /// hasn't accounted for yet.
@@ -39,22 +44,43 @@ actor SyncService {
     /// error: that push, and the sync it was part of, can still have finished.
     private(set) var tooLarge: TooLargeToSync?
 
-    /// - Parameter sseClient: replaces the live-updates listener. Only used by
-    ///   tests, which need to reach it once the service has gone.
-    init(syncClient: SyncClient, noteRepo: NoteRepository, syncRepo: SyncRepository, versionRepo: VersionRepository, attachmentRepo: AttachmentRepository, savedSearchRepo: SavedSearchRepository, key: SymmetricKey, sseClient: SSEClient? = nil) {
+    // For a device that has joined a sealed account, which runs `SealedSync` instead
+    // of everything under "Push" and "Pull"
+
+    private var surroundings: SealedSurroundings
+    private let absentFiles = AbsentFiles()
+    /// The one that is running.
+    private var sealedSync: SealedSync?
+    /// What came of the last one.
+    private(set) var sealedOutcome: SealedSyncOutcome?
+
+    /// - Parameters:
+    ///   - sseClient: replaces the live-updates listener. Only used by tests, which
+    ///     need to reach it once the service has gone.
+    ///   - surroundings: only for tests.
+    init(syncClient: SyncClient, noteRepo: NoteRepository, syncRepo: SyncRepository, versionRepo: VersionRepository, attachmentRepo: AttachmentRepository, savedSearchRepo: SavedSearchRepository, key: SymmetricKey, sseClient: SSEClient? = nil, surroundings: SealedSurroundings = SealedSurroundings()) {
         self.syncClient = syncClient
         self.noteRepo = noteRepo
         self.syncRepo = syncRepo
         self.versionRepo = versionRepo
         self.attachmentRepo = attachmentRepo
         self.savedSearchRepo = savedSearchRepo
+        self.conflictRepo = ConflictRepository(db: noteRepo.db)
         self.key = key
+        connection = syncRepo.db.syncTurns.connection
         self.sseClient = sseClient ?? SSEClient(syncClient: syncClient)
+        self.surroundings = surroundings
     }
 
     /// Set a handler called after SSE-triggered syncs complete.
     func setPostSyncHandler(_ handler: @escaping @Sendable (SyncChanges) async -> Void) {
         postSyncHandler = handler
+    }
+
+    /// Set what saves text that is typed and not yet saved. Only a sealed sync calls it, before
+    /// it decides about what a server has.
+    func setUnsavedTextHandler(_ handler: @escaping @Sendable () async -> Void) {
+        surroundings.saveUnsavedText = handler
     }
 
     // MARK: - Full Sync
@@ -77,23 +103,117 @@ actor SyncService {
         defer { isSyncing = false }
 
         do {
-            await uploadPendingWrappedKey()
-            var (changes, pushError) = await pushCapturingFailure()
-            do {
-                changes.merge(try await pull())
-            } catch {
-                await reportStoredBeforeFailure()
-                throw pushError ?? error
-            }
-            changes.clockLooksWrong = clockLooksWrong
-            try await finalise()
-            await postSyncHandler?(changes)
-            if let pushError { throw pushError }
-            return changes
+            return if let changes = try await syncRepo.unlessJoined(syncToday) { changes } else { try await syncSealed() }
         } catch {
             noteFailure(error)
             throw error
         }
+    }
+
+    /// Version 1's, for a device that hasn't joined a sealed account.
+    private func syncToday() async throws -> SyncChanges {
+        await uploadPendingWrappedKey()
+        var (changes, pushError) = await pushCapturingFailure()
+        do {
+            changes.merge(try await pull())
+        } catch {
+            await reportStoredBeforeFailure()
+            throw pushError ?? error
+        }
+        changes.clockLooksWrong = clockLooksWrong
+        try await finalise()
+        await postSyncHandler?(changes)
+        if let pushError { throw pushError }
+        return changes
+    }
+
+    /// The first sync after setting up, with a word before each part of it. It
+    /// waits for one that is running, as that may have begun before all was set up. Throws
+    /// `CancellationError` if the service has been stopped by then.
+    func syncAfterSetUp(_ isStarting: @Sendable (SetUpStep) async -> Void) async throws {
+        await isStarting(.push)
+        while isSyncing { try await Task.sleep(for: .milliseconds(50)) }
+        guard !isShutDown else { throw CancellationError() }
+        isSyncing = true
+        defer { isSyncing = false }
+
+        let today: Void? = try await syncRepo.unlessJoined {
+            _ = try await push()
+            await isStarting(.pull)
+            _ = try await pull()
+            await isStarting(.finish)
+            try await finalise()
+        }
+        if today == nil {
+            _ = try await syncSealed()
+            await isStarting(.finish)
+        }
+    }
+
+    enum SetUpStep: Sendable { case push, pull, finish }
+
+    // MARK: - Sealed Sync
+
+    /// `SealedSync`, for a device that has joined a sealed account. The caller sees to it that
+    /// no other sync runs.
+    private func syncSealed(pullsAll: Bool = false) async throws -> SyncChanges {
+        guard let apiKey = await syncClient.apiKey else { throw SealedSyncStop.revoked }
+        let endpoint = await syncClient.endpoint
+        guard !isShutDown else { throw SealedSyncStop.locked }
+        var surroundings = surroundings
+        surroundings.hasStored = { [weak self] in await self?.handOver($0, hasNewConflicts: $1) }
+        let sync = try SealedSync(
+            db: noteRepo.db, key: key, endpoint: endpoint, apiKey: apiKey,
+            surroundings: surroundings, absentFiles: absentFiles
+        )
+        sealedSync = sync
+        let outcome = await sync.run(pullsAll: pullsAll)
+        sealedSync = nil
+        sealedOutcome = outcome
+        tooLarge = findTooLarge(heldBack: outcome.heldBack)
+        if let wait = outcome.requestedWait { retryNotBefore = Date().addingTimeInterval(wait) }
+        if let error = outcome.error { throw error }
+
+        // The stored one belongs to version 1's sync
+        lastSyncAt = surroundings.now().iso8601
+        await postSyncHandler?(.none)
+        return outcome.changes
+    }
+
+    /// The account's files, for what asks for one outside a sync.
+    func sealedFiles() async throws -> SealedFiles {
+        guard let apiKey = await syncClient.apiKey else { throw SealedSyncStop.revoked }
+        let endpoint = await syncClient.endpoint
+        guard !isShutDown else { throw SealedSyncStop.locked }
+        let (joining, keys) = try syncRepo.joinedAccount(key: key)
+        return SealedFiles(
+            client: SealedClient(
+                endpoint: endpoint, apiKey: apiKey, generation: joining.generation, keys: keys,
+                configuration: surroundings.configuration
+            ),
+            joining: joining
+        )
+    }
+
+    /// As `findTooLarge(notes:)`, going by what is held back.
+    private func findTooLarge(heldBack: [HeldBackItem]) -> TooLargeToSync? {
+        let items = heldBack.filter { $0.reason == HeldBackItem.tooLarge }
+        let files = Set(items.filter { $0.kind == HeldBackItem.file }.map(\.id))
+        let onNotes = files.isEmpty ? [] : (try? attachmentRepo.liveReferences(includingHistory: false)) ?? []
+        var seen = Set<String>()
+        let names = onNotes.filter { files.contains($0.id) && seen.insert($0.id).inserted }
+            .map { AttachmentFilename.display(stored: $0.filename, key: key) }
+        let notes = items.count { $0.kind == NoteRecord.kind }
+        return names.isEmpty && notes == 0 ? nil : TooLargeToSync(attachments: names, notes: notes)
+    }
+
+    /// What a sealed sync has stored so far, which may be all that there will be of it.
+    private func handOver(_ changes: SyncChanges, hasNewConflicts: Bool) async {
+        if hasNewConflicts || !pendingConflicts.isEmpty { reloadConflicts() }
+        var changes = changes
+        changes.isFromFailedSync = true
+        changes.hasNewConflicts = hasNewConflicts
+        await postSyncHandler?(changes)
     }
 
     /// Hand over what a pull stored before it failed. The cursor is past those
@@ -134,7 +254,7 @@ actor SyncService {
 
     private func noteFailure(_ error: Error) {
         lastError = error.localizedDescription
-        if let wait = (error as? SyncClientError)?.requestedWait {
+        if let wait = (error as? SyncClientError)?.requestedWait ?? (error as? SealedSyncStop)?.requestedWait {
             retryNotBefore = Date().addingTimeInterval(wait)
         }
     }
@@ -222,7 +342,7 @@ actor SyncService {
             // for the sync format (web expects individually encrypted tags).
             let tagsArray: [String] = Self.storageTagsToSyncTags(record.tags, key: key)
 
-            let attachments = Self.decodeAttachments(record.attachments)
+            let attachments = Self.decodeAttachments(record.attachments).withoutExtra
 
             let hashChain: [String]?
             if let chainStr = record.hashChain, let data = chainStr.data(using: .utf8) {
@@ -273,7 +393,7 @@ actor SyncService {
                     syncedAt: ver.syncedAt,
                     content: ver.content,
                     tags: verSyncTags,
-                    attachments: (try? JSONDecoder().decode([AttachmentRef].self, from: Data(ver.attachments.utf8))) ?? [],
+                    attachments: Self.decodeAttachments(ver.attachments).withoutExtra,
                     syntaxLanguage: ver.syntaxLanguage,
                     wordWrap: ver.wordWrap,
                     showPreview: ver.showPreview,
@@ -423,6 +543,7 @@ actor SyncService {
     @discardableResult
     func push() async throws -> SyncChanges {
         var changes = SyncChanges()
+        guard try !syncRepo.isJoined() else { return changes }
         unansweredTimes = []
         // Not marked for it, though: a mark says there's an edit, which outlasts a
         // deletion made elsewhere, and these may have come out of a backup.
@@ -486,7 +607,7 @@ actor SyncService {
             }
         }
 
-        try syncRepo.updateLastPush(at: Date().iso8601)
+        try syncRepo.updateLastPush(at: Date().iso8601, ifStill: connection)
         if quotaReached { throw SyncClientError.storageQuotaExceeded }
         return changes
     }
@@ -544,7 +665,7 @@ actor SyncService {
                 changes.updatedIds.insert(accepted.id)
                 // Create a version snapshot of the accepted state
                 if let record = try noteRepo.getRaw(id: accepted.id) {
-                    try versionRepo.createVersion(from: record, reason: "sync")
+                    try versionRepo.createVersion(from: record, reason: "sync", key: key)
                 }
             } catch {
                 Log.debug("[Sync] push: failed to mark accepted note \(accepted.id): \(error)")
@@ -567,13 +688,18 @@ actor SyncService {
         for rejected in response.rejected where inBatch.contains(rejected.id) {
             guard !pendingConflicts.contains(where: { $0.id == rejected.id }),
                   let record = try noteRepo.getRaw(id: rejected.id) else { continue }
+            // Once this service has been stopped, the change can be the user settling
+            // this very conflict in the next one. The note's next push says. Taking the
+            // server's side moves the hash and not the date, and a flag the date alone.
+            if isShutDown, let sent = pushed[rejected.id],
+               record.modifiedAt != sent.modifiedAt || record.contentHash != sent.contentHash { continue }
 
             if !record.needsSync {
                 // Sent only because this is the first sync. If the server's copy grew
                 // out of this one, the pull brings it. If not, this one can hold an
                 // edit from before a backup, and has to last as long as any other.
                 if let hash = record.contentHash, rejected.serverHashChain?.contains(hash) == true { continue }
-                try noteRepo.markNeedingSync(ids: [rejected.id])
+                try noteRepo.markNeedingSync(ids: [rejected.id], key: key)
             }
 
             // Decrypt local content for display
@@ -598,7 +724,7 @@ actor SyncService {
                 serverEncryptedContent: rejected.serverContent,
                 serverEncryptedTags: rejected.serverTags,
                 serverVersion: rejected.serverVersion,
-                serverAttachments: rejected.serverAttachments,
+                serverAttachments: rejected.serverAttachments.withoutExtra,
                 serverPinned: rejected.serverPinned,
                 serverSyntaxLanguage: rejected.serverSyntaxLanguage,
                 serverWordWrap: rejected.serverWordWrap,
@@ -620,7 +746,7 @@ actor SyncService {
                 serverUnreadable: server == nil
             )
             conflict.offersBothDrawings = offersBothDrawings(conflict, over: record)
-            pendingConflicts.append(conflict)
+            try hold(conflict)
         }
 
         try applySkippedNotes(in: response, batch: batch, changes: &changes)
@@ -665,8 +791,9 @@ actor SyncService {
 
         // A conflict is an edit the user hasn't decided about yet. The deletion may
         // not be listed again, so it's noted, and resolving the conflict dates the note.
-        if let waiting = pendingConflicts.firstIndex(where: { $0.id == id }) {
-            pendingConflicts[waiting].serverDeletedForGoodAt = deletedAt
+        if var waiting = pendingConflicts.first(where: { $0.id == id }) {
+            waiting.serverDeletedForGoodAt = deletedAt
+            try hold(waiting)
         }
         switch try noteRepo.applyServerDeletion(id: id) {
         case .movedToBin:
@@ -764,6 +891,7 @@ actor SyncService {
     /// fallback for `AppState.applySyncChanges`.
     @discardableResult
     func pull() async throws -> SyncChanges {
+        guard try !syncRepo.isJoined() else { return .none }
         let metadata = try syncRepo.getMetadata()
         return try await runPull(
             cursor: metadata?.pullCursor ?? "",
@@ -823,7 +951,7 @@ actor SyncService {
                     startedAt = nil
                     continue
                 }
-                try syncRepo.updatePullCursor(nextCursor)
+                try syncRepo.updatePullCursor(nextCursor, ifStill: connection)
                 let advanced = nextCursor != request.cursor
                 request.cursor = nextCursor
                 // Only `hasMore` decides: a page can hold no notes at all and
@@ -831,7 +959,7 @@ actor SyncService {
                 // fetch the same page for ever.
                 guard hasMore, advanced else { break }
             } else {
-                try syncRepo.updatePullCursor(nil)
+                try syncRepo.updatePullCursor(nil, ifStill: connection)
                 let received = page.receivedNoteCount ?? page.notes.count
                 request.offset = (request.offset ?? 0) + received
                 // An older server pages by notes, so an empty page can't move on.
@@ -841,10 +969,10 @@ actor SyncService {
 
         let overlapped = (startedAt ?? Date()).addingTimeInterval(-Self.pullOverlap)
         // The next sync isn't a first one, and only sends what's queued.
-        try noteRepo.markNeedingSync(ids: undelivered)
+        try noteRepo.markNeedingSync(ids: undelivered, key: key)
         undelivered = []
-        try syncRepo.updateLastSync(at: overlapped.iso8601)
-        try syncRepo.updateLastPull(at: Date().iso8601)
+        try syncRepo.updateLastSync(at: overlapped.iso8601, ifStill: connection)
+        try syncRepo.updateLastPull(at: Date().iso8601, ifStill: connection)
         return changes
     }
 
@@ -901,7 +1029,6 @@ actor SyncService {
         // Store pulled version snapshots
         for syncVersion in page.versions {
             do {
-                let attachmentsStr = String(data: (try? JSONEncoder().encode(syncVersion.attachments)) ?? Data("[]".utf8), encoding: .utf8) ?? "[]"
                 // Never over one this device holds. A version key is only unique
                 // per client, so a match can be someone else's revision, and the
                 // server keeps whichever it heard first (R2-076).
@@ -913,7 +1040,7 @@ actor SyncService {
                     syncedAt: syncVersion.syncedAt,
                     content: syncVersion.content,
                     tags: try Self.syncTagsToStorageTags(syncVersion.tags, key: key),
-                    attachments: attachmentsStr,
+                    attachments: Self.encodeAttachments(syncVersion.attachments.withoutExtra),
                     syntaxLanguage: syncVersion.syntaxLanguage,
                     wordWrap: syncVersion.wordWrap,
                     showPreview: syncVersion.showPreview,
@@ -963,7 +1090,7 @@ actor SyncService {
     /// `local` is the row being replaced, for what only this device knows.
     private func buildNoteRecord(from syncNote: SyncNote, syncedAt: String, local: NoteRecord?) throws -> NoteRecord {
         let tagsString = try Self.syncTagsToStorageTags(syncNote.tags, key: key)
-        let attachments = try AttachmentFilename.encryptingPlaintext(in: syncNote.attachments, key: key)
+        let attachments = try AttachmentFilename.encryptingPlaintext(in: syncNote.attachments.withoutExtra, key: key)
         let attachmentsJSON = try JSONEncoder().encode(attachments.refs)
         let attachmentsString = String(data: attachmentsJSON, encoding: .utf8) ?? "[]"
 
@@ -1028,7 +1155,7 @@ actor SyncService {
             serverEncryptedContent: syncNote.content,
             serverEncryptedTags: syncNote.tags,
             serverVersion: syncNote.version,
-            serverAttachments: syncNote.attachments,
+            serverAttachments: syncNote.attachments.withoutExtra,
             serverPinned: syncNote.pinned,
             serverSyntaxLanguage: syncNote.syntaxLanguage,
             serverWordWrap: syncNote.wordWrap,
@@ -1057,20 +1184,21 @@ actor SyncService {
     ///
     /// Every branch that writes a record inserts `syncNote.id` into
     /// `changes.updatedIds` — the conflict-detection branches (which only
-    /// append to `pendingConflicts`) deliberately don't, since `resolveConflict`
+    /// add to `pendingConflicts`) deliberately don't, since `resolveConflict`
     /// triggers its own full reload once the user resolves them.
     private func processNote(_ syncNote: SyncNote, syncedAt: String, changes: inout SyncChanges) throws {
         // A conflict counts as an edit that hasn't been sent, so the note here
         // stays as it is: it may be the only copy of the local side. The conflict
         // moves on to the newest server copy, though, because the pull won't
         // deliver this one again, and Keep Server has to take what's there now.
-        if let waiting = pendingConflicts.firstIndex(where: { $0.id == syncNote.id }) {
-            pendingConflicts[waiting].serverDeletedForGoodAt = nil
-            if syncNote.contentHash != pendingConflicts[waiting].serverContentHash,
+        if var waiting = pendingConflicts.first(where: { $0.id == syncNote.id }) {
+            waiting.serverDeletedForGoodAt = nil
+            if syncNote.contentHash != waiting.serverContentHash,
                let localRecord = try noteRepo.getRaw(id: syncNote.id) {
-                pendingConflicts[waiting] = buildPullConflictInfo(localRecord: localRecord, syncNote: syncNote)
+                waiting = buildPullConflictInfo(localRecord: localRecord, syncNote: syncNote)
             }
-            return
+            // If it was settled meanwhile, this is a pulled note like any other
+            if try hold(waiting) { return }
         }
 
         func take(replacing local: NoteRecord?) throws {
@@ -1091,7 +1219,7 @@ actor SyncService {
         case .keepLocal:
             break
         case .conflict:
-            pendingConflicts.append(buildPullConflictInfo(localRecord: localRecord, syncNote: syncNote))
+            try hold(buildPullConflictInfo(localRecord: localRecord, syncNote: syncNote))
         }
     }
 
@@ -1153,6 +1281,82 @@ actor SyncService {
             || Set(decodeAttachments(local.attachments).map(\.id)) != Set(remote.attachments.map(\.id))
     }
 
+    // MARK: - Waiting Conflicts
+
+    /// What an earlier launch, or the last service, left waiting. The note may have
+    /// been edited since, so the local side is taken from it as it is now. The
+    /// server's is opened again too: after a change of key it may be readable now.
+    private func storedConflicts() -> [ConflictInfo] {
+        do {
+            return try conflictRepo.waiting(key: key).map { stored, note in
+                var conflict = stored
+                let local = Self.decryptNoteForDisplay(content: note.content, tags: note.tags, key: key)
+                conflict.localContent = local?.content ?? ""
+                conflict.localTags = local?.tags ?? []
+                conflict.localModifiedAt = note.modifiedAt
+                conflict.localAttachments = Self.decodeAttachments(note.attachments)
+                conflict.localUnreadable = local == nil
+                let server = Self.decryptServerNoteForDisplay(
+                    content: conflict.serverEncryptedContent, syncTags: conflict.serverEncryptedTags, key: key
+                )
+                conflict.serverContent = server?.content ?? ""
+                conflict.serverTags = server?.tags ?? []
+                conflict.serverUnreadable = server == nil
+                conflict.offersBothDrawings = offersBothDrawings(conflict, over: note)
+                return conflict
+            }
+        } catch {
+            // Their notes are still marked as changed, so the next push finds them.
+            Log.debug("[Sync] The stored conflicts can't be read: \(error)")
+            return []
+        }
+    }
+
+    /// After something else has stored conflicts. One whose note has gone is only in
+    /// memory, and can still be settled there.
+    private func reloadConflicts() {
+        let stored = storedConflicts()
+        let kept = pendingConflicts.filter { waiting in
+            guard !stored.contains(where: { $0.id == waiting.id }) else { return false }
+            guard case .success(nil) = Result(catching: { try noteRepo.getRaw(id: waiting.id) }) else { return false }
+            return true
+        }
+        pendingConflicts = stored + kept
+    }
+
+    /// Add `conflict` to those waiting, or put it in place of the one for its note.
+    ///
+    /// Returns false if that one has been settled meanwhile, and forgets it. A service
+    /// that was stopped during a sync finishes it, while the user settles the conflict
+    /// in the one that came after.
+    @discardableResult
+    private func hold(_ conflict: ConflictInfo) throws -> Bool {
+        let index = pendingConflicts.firstIndex { $0.id == conflict.id }
+        guard try conflictRepo.save(conflict, isKnown: index != nil, key: key) else {
+            pendingConflicts.removeAll { $0.id == conflict.id }
+            return false
+        }
+        if let index {
+            pendingConflicts[index] = conflict
+        } else {
+            pendingConflicts.append(conflict)
+        }
+        return true
+    }
+
+    /// `NoteRepository.rewrite`, with the note's conflict ending in the same
+    /// transaction.
+    private func endConflict(
+        over id: String, _ changes: (NoteRecord?, Database) throws -> [NoteRecord]
+    ) throws {
+        try noteRepo.rewrite(id: id) { stored, db in
+            let records = try changes(stored, db)
+            try ConflictRepository.remove(noteId: id, in: db)
+            return records
+        }
+        pendingConflicts.removeAll { $0.id == id }
+    }
+
     // MARK: - Conflict Resolution
 
     /// Resolve a conflict with the given strategy. `unsavedEdit` is an edit the
@@ -1160,13 +1364,30 @@ actor SyncService {
     /// Mine and Keep Both Drawings put it on the note, Keep Both in the copy and
     /// Keep Server in history.
     /// Returns false, having done nothing, if there's no such conflict here.
+    ///
+    /// Joined, it's settled only if the server's side is still that of `shown`, the conflict
+    /// as the user saw it, or a choice would be made of a text that nobody has seen. If it
+    /// isn't, this throws `changed`, and the one to show is among those pending.
     @discardableResult
     func resolveConflict(
-        noteId: String, strategy: ConflictResolutionStrategy, unsavedEdit: NoteEditorFields? = nil
+        noteId: String, strategy: ConflictResolutionStrategy, unsavedEdit: NoteEditorFields? = nil,
+        shown: ConflictInfo? = nil
     ) throws -> Bool {
-        guard let conflictIndex = pendingConflicts.firstIndex(where: { $0.id == noteId }) else { return false }
-        let conflict = pendingConflicts[conflictIndex]
+        guard let conflict = pendingConflicts.first(where: { $0.id == noteId }) else { return false }
         guard conflict.allows(strategy) else { throw ConflictResolutionError.unreadable }
+        do {
+            try settle(conflict, strategy, unsavedEdit: unsavedEdit, shown: shown ?? conflict)
+        } catch ConflictResolutionError.changed {
+            reloadConflicts()
+            throw ConflictResolutionError.changed
+        }
+        return true
+    }
+
+    private func settle(
+        _ conflict: ConflictInfo, _ strategy: ConflictResolutionStrategy, unsavedEdit: NoteEditorFields?, shown: ConflictInfo
+    ) throws {
+        let noteId = conflict.id
         let now = Date().iso8601
         let date = Date.toOutlast(conflict.serverDeletedForGoodAt)
 
@@ -1175,15 +1396,28 @@ actor SyncService {
             // The server keeps no version of a note it overwrites, so its side goes
             // into history here. In one transaction, as for Keep Both.
             let fallback = try snapshotRecord(noteId: noteId, conflict: conflict)
-            try noteRepo.rewrite(id: noteId) { stored, db in
+            try endConflict(over: noteId) { stored, db in
                 let record = stored ?? fallback
-                try keepServerSideInHistory(of: conflict, over: record, syncedAt: now, in: db)
+                let isJoined = try SyncRepository.isJoined(in: db)
+                if isJoined {
+                    try requireAsShown(conflict, shown, over: stored, in: db)
+                    if conflict.serverDeletedForGoodAt != nil {
+                        return [try outliving(conflict, record, unsavedEdit: unsavedEdit, over: stored, at: date, in: db)]
+                    }
+                }
+                try Self.keepServerSideInHistory(of: conflict, over: record, syncedAt: now, key: key, in: db)
                 var local = try localSide(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
                 if strategy == .keepBothDrawings {
                     // The snapshot doesn't have the type, and as text a Drawing note
                     // would show its pages as lines.
                     if stored == nil { local.syntaxLanguage = conflict.serverSyntaxLanguage ?? local.syntaxLanguage }
                     local = try withDrawingsOfBothSides(local, conflict: conflict)
+                    if !isJoined { try noteRepo.stampEdit(&local, key: key) }
+                }
+                if isJoined {
+                    try requireReadable(local)
+                    local.version = conflict.serverVersion.oneMoreOrMost
+                    return [try noteRepo.settled(local, over: stored, onto: conflict, at: date, key: key, in: db)]
                 }
                 if stored == nil { local = try bringingBack(local, at: date, in: db) }
                 // The choice is an edit made now. With its old time the note would
@@ -1198,11 +1432,22 @@ actor SyncService {
             // the conflict screen showed only the older snapshot. In one
             // transaction, as for Keep Both.
             let fallback = try snapshotRecord(noteId: noteId, conflict: conflict)
-            try noteRepo.rewrite(id: noteId) { stored, db in
+            try endConflict(over: noteId) { stored, db in
                 let record = stored ?? fallback
+                let isJoined = try SyncRepository.isJoined(in: db)
+                if isJoined {
+                    try requireAsShown(conflict, shown, over: stored, in: db)
+                    if conflict.serverDeletedForGoodAt != nil {
+                        return [try takingDeletion(conflict, record, unsavedEdit: unsavedEdit, over: stored, at: date, in: db)]
+                    }
+                }
                 try keepInHistory(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
-                let updated = try Self.applyingServerCopy(from: conflict, to: record, syncedAt: now, key: key)
-                try VersionRepository.createVersion(from: updated, reason: "sync-conflict-resolved", in: db)
+                let updated = try Self.applyingServerCopy(from: conflict, to: record, syncedAt: now, key: key, in: db)
+                try VersionRepository.createVersion(from: updated, reason: "sync-conflict-resolved", key: key, in: db)
+                if isJoined {
+                    try requireReadable(updated)
+                    return [try takingServerSide(updated, of: conflict, over: stored, at: date, in: db)]
+                }
                 let isGone = stored == nil || Self.isGoneFromServer(updated, conflict: conflict)
                 return [isGone ? try bringingBack(updated, at: date, in: db) : updated]
             }
@@ -1214,10 +1459,26 @@ actor SyncService {
             // transaction, so no edit can land between reading the note and
             // replacing it, and it's both notes and the copied files or nothing.
             let fallback = try snapshotRecord(noteId: noteId, conflict: conflict)
-            try noteRepo.rewrite(id: noteId) { stored, db in
+            try endConflict(over: noteId) { stored, db in
                 let record = stored ?? fallback
+                let isJoined = try SyncRepository.isJoined(in: db)
+                if isJoined {
+                    try requireAsShown(conflict, shown, over: stored, in: db)
+                    // There's no second note to make of a deletion
+                    if conflict.serverDeletedForGoodAt != nil {
+                        return [try outliving(conflict, record, unsavedEdit: unsavedEdit, over: stored, at: date, in: db)]
+                    }
+                }
                 let local = try localSide(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
-                let updated = try Self.applyingServerCopy(from: conflict, to: record, syncedAt: now, key: key)
+                let updated = try Self.applyingServerCopy(from: conflict, to: record, syncedAt: now, key: key, in: db)
+                if isJoined {
+                    try requireReadable(local)
+                    try requireReadable(updated)
+                    var copy = try Self.copyOfLocalSide(local, key: key, in: db)
+                    copy.extra = local.extra
+                    try NoteRepository.giveFirstToken(&copy, in: db)
+                    return [try noteRepo.settled(updated, over: stored, onto: conflict, at: date, key: key, in: db), copy]
+                }
                 let isGone = stored == nil || Self.isGoneFromServer(updated, conflict: conflict)
                 return [
                     isGone ? try bringingBack(updated, at: date, in: db) : updated,
@@ -1225,9 +1486,60 @@ actor SyncService {
                 ]
             }
         }
+    }
 
-        pendingConflicts.remove(at: conflictIndex)
-        return true
+    // MARK: Joined
+
+    /// The conflict is still the one that is stored, and the one that was shown. One whose note
+    /// has gone is only in memory.
+    private func requireAsShown(
+        _ conflict: ConflictInfo, _ shown: ConflictInfo, over stored: NoteRecord?, in db: Database
+    ) throws {
+        let waiting = stored == nil ? conflict : try ConflictRepository.stored(noteId: conflict.id, key: key, in: db)
+        guard shown.serverSide == conflict.serverSide, waiting?.serverSide == conflict.serverSide else {
+            throw ConflictResolutionError.changed
+        }
+    }
+
+    private func requireReadable(_ note: NoteRecord) throws {
+        do {
+            try SealedItems.requireReadable(note, key: key)
+        } catch {
+            throw ConflictResolutionError.unreadable
+        }
+    }
+
+    /// `record`, this side of `conflict`, to be sent over the deletion that is the other. A
+    /// deletion is no empty note, so nothing of it goes into history or into a copy.
+    private func outliving(
+        _ conflict: ConflictInfo, _ record: NoteRecord, unsavedEdit: NoteEditorFields?, over stored: NoteRecord?,
+        at date: String, in db: Database
+    ) throws -> NoteRecord {
+        var local = try localSide(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
+        try requireReadable(local)
+        local.version = local.version.oneMoreOrMost
+        return try noteRepo.settled(local, over: stored, onto: conflict, at: date, key: key, in: db)
+    }
+
+    /// The user agrees to the deletion that is the other side of `conflict`. It's carried out as
+    /// a pulled one is, by way of the bin, with this side's text: a deletion has none. If it
+    /// isn't what this account's server has, it's a change of this device, and goes up.
+    private func takingDeletion(
+        _ conflict: ConflictInfo, _ record: NoteRecord, unsavedEdit: NoteEditorFields?, over stored: NoteRecord?,
+        at date: String, in db: Database
+    ) throws -> NoteRecord {
+        var held = try localSide(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
+        let now = Date().iso8601
+        if !held.deleted { (held.deleted, held.deletedAt, held.localDeletedAt) = (true, now, now) }
+        guard try conflict.holdsServerSideWhole(in: db) else {
+            try requireReadable(held)
+            return try noteRepo.settled(held, over: stored, onto: conflict, at: date, key: key, in: db)
+        }
+        if stored == nil { try SyncRepository.cancelDeletion(id: held.id, in: db) }
+        try held.accept(token: conflict.serverContentHash, chain: conflict.repairedServerChain, at: now)
+        held.parentHash = conflict.serverParentHash
+        held.deletedElsewhere = true
+        return held
     }
 
     /// `record`, the local side, with what the server did to the note's drawings applied
@@ -1255,7 +1567,6 @@ actor SyncService {
         var merged = record
         merged.content = try CryptoService.serializeEncryptedJSON(CryptoService.encryptText(text, key: key))
         merged.attachments = Self.encodeAttachments(attachments)
-        try noteRepo.stampEdit(&merged, key: key)
         return merged
     }
 
@@ -1305,6 +1616,26 @@ actor SyncService {
         conflict.serverDeletedForGoodAt != nil && !updated.deleted
     }
 
+    /// Joined, for Keep Server: `updated`, which is the server's side of `conflict`, with
+    /// the server's token. It gets none of its own and has nothing to send, or two devices
+    /// that both choose this would be in conflict again, over the same text.
+    ///
+    /// All that only if the conflict says that this is what this account's server has, and
+    /// all of it. Otherwise it's settled like any other choice, and goes up.
+    private func takingServerSide(
+        _ updated: NoteRecord, of conflict: ConflictInfo, over stored: NoteRecord?, at date: String, in db: Database
+    ) throws -> NoteRecord {
+        guard try conflict.holdsServerSideWhole(in: db) else {
+            return try noteRepo.settled(updated, over: stored, onto: conflict, at: date, key: key, in: db)
+        }
+        // This device's own deletion of the note may be what the server has by now, whether or
+        // not its answer has come. Built on both, the note outlives either.
+        let hasOwnDeletion = try stored == nil
+            && DeletionRecord.fetchOne(db, key: ["kind": NoteRecord.kind, "id": updated.id]) != nil
+        guard hasOwnDeletion else { return updated }
+        return try noteRepo.settled(updated, over: nil, onto: conflict, at: date, key: key, in: db)
+    }
+
     /// `record` set to outlast its own deletion: the note had been deleted for good
     /// here or on another device, and choosing a side of its conflict since then,
     /// or an unsent change to it, brings it back. A deletion still queued here is
@@ -1342,15 +1673,17 @@ actor SyncService {
     /// End a waiting conflict over a note the server has now accepted: its own side
     /// was deleted for good meanwhile, and the note here is later than that. There's
     /// nothing left to choose between, but the user hadn't chosen yet, and this may be
-    /// the last copy of the server's side, so it goes into history.
+    /// the last copy of the server's side, so it goes into history. One that can't be
+    /// read has nothing to keep, and `markSynced` removes it.
     private func settleConflict(id: String, syncedAt: String) throws {
-        guard let index = pendingConflicts.firstIndex(where: { $0.id == id }) else { return }
-        let conflict = pendingConflicts[index]
-        try noteRepo.rewrite(id: id) { stored, db in
-            if let stored { try keepServerSideInHistory(of: conflict, over: stored, syncedAt: syncedAt, in: db) }
+        guard let conflict = try pendingConflicts.first(where: { $0.id == id })
+            ?? conflictRepo.stored(noteId: id, key: key) else { return }
+        try endConflict(over: id) { stored, db in
+            if let stored {
+                try Self.keepServerSideInHistory(of: conflict, over: stored, syncedAt: syncedAt, key: key, in: db)
+            }
             return []
         }
-        pendingConflicts.remove(at: index)
     }
 
     /// Put the server's side into history, before Keep Mine is pushed over it.
@@ -1359,28 +1692,27 @@ actor SyncService {
     /// something else under that number, it's kept here alone. That's usual if a
     /// pull found the conflict: a pulled note has the number its writer pushed it
     /// with, which is that of the state before.
-    private func keepServerSideInHistory(
-        of conflict: ConflictInfo, over record: NoteRecord, syncedAt: String, in db: Database
+    static func keepServerSideInHistory(
+        of conflict: ConflictInfo, over record: NoteRecord, syncedAt: String, key: SymmetricKey, in db: Database
     ) throws {
         // A version nobody can open would only stop `VaultReKeyService`.
         guard !conflict.serverUnreadable else { return }
-        var server = try Self.applyingServerCopy(from: conflict, to: record, syncedAt: syncedAt, key: key)
+        var server = try applyingServerCopy(from: conflict, to: record, syncedAt: syncedAt, key: key, in: db)
         server.modifiedAt = SyncValidation.isTimestamp(conflict.serverModifiedAt) ? conflict.serverModifiedAt : syncedAt
-        try VersionRepository.createVersion(from: server, reason: "pre-overwrite", in: db)
+        try VersionRepository.createVersion(from: server, reason: "pre-overwrite", key: key, in: db)
     }
 
     /// `record` as the server has it. Later pulls skip a note whose hash matches,
-    /// so anything left out here would stay different for good.
-    private static func applyingServerCopy(
-        from conflict: ConflictInfo,
-        to record: NoteRecord,
-        syncedAt: String,
-        key: SymmetricKey
+    /// so anything left out here would stay different for good. Joined, that's its dates
+    /// and its whole chain as well, and what it leaves out is stored as a pull would. Only
+    /// the preview is then the note's own, as every device has its own and no body has it.
+    static func applyingServerCopy(
+        from conflict: ConflictInfo, to record: NoteRecord, syncedAt: String, key: SymmetricKey, in db: Database
     ) throws -> NoteRecord {
         var updated = record
         updated.content = conflict.serverEncryptedContent
-        updated.tags = try syncTagsToStorageTags(conflict.serverEncryptedTags, key: key)
-        updated.attachments = encodeAttachments(conflict.serverAttachments)
+        updated.tags = try Self.syncTagsToStorageTags(conflict.serverEncryptedTags, key: key)
+        updated.attachments = Self.encodeAttachments(conflict.serverAttachments)
         updated.version = conflict.serverVersion
         updated.pinned = conflict.serverPinned
         // An older server's conflicts don't carry these. One that sends
@@ -1409,7 +1741,21 @@ actor SyncService {
             updated.hashChain = String(data: (try? JSONEncoder().encode(chain)) ?? Data("[]".utf8), encoding: .utf8)
         }
         updated.needsSync = false
+        updated.onlyBinned = false
+        updated.deletedElsewhere = false
+        updated.extra = try ExtraFields.seal(conflict.serverExtra ?? [:], key: key)
         updated.syncedAt = syncedAt
+        if try SyncRepository.isJoined(in: db) {
+            updated.hashChain = try NoteRecord.encoded(conflict.repairedServerChain)
+            updated.syntaxLanguage = conflict.serverSyntaxLanguage ?? "markdown"
+            updated.wordWrap = conflict.serverWordWrap ?? true
+            updated.color = conflict.serverColor
+            if updated.deleted { updated.deletedAt = conflict.serverDeletedAt }
+            if let createdAt = conflict.serverCreatedAt, SyncValidation.isTimestamp(createdAt) {
+                updated.createdAt = createdAt
+            }
+            if SyncValidation.isTimestamp(conflict.serverModifiedAt) { updated.modifiedAt = conflict.serverModifiedAt }
+        }
         return updated
     }
 
@@ -1431,9 +1777,9 @@ actor SyncService {
         let local = try readableLocalSide(record, conflict: conflict)
         guard let unsavedEdit else { return record }
         if local != nil {
-            try VersionRepository.createVersion(from: record, reason: "pre-overwrite", in: db)
+            try VersionRepository.createVersion(from: record, reason: "pre-overwrite", key: key, in: db)
         }
-        return try noteRepo.applying(unsavedEdit, to: record, key: key)
+        return try noteRepo.editing(record, with: unsavedEdit, key: key, in: db) ?? record
     }
 
     /// Put the local side into history, before Keep Server replaces it.
@@ -1445,13 +1791,14 @@ actor SyncService {
         // them all.
         let local = try readableLocalSide(record, conflict: conflict)
         if local != nil {
-            try VersionRepository.createVersion(from: record, reason: "pre-overwrite", in: db)
+            try VersionRepository.createVersion(from: record, reason: "pre-overwrite", key: key, in: db)
         }
 
-        guard let unsavedEdit, unsavedEdit.content != local?.content || unsavedEdit.tags != local?.tags else { return }
-        try VersionRepository.createVersion(
-            from: noteRepo.applying(unsavedEdit, to: record, key: key), reason: "pre-overwrite", in: db
-        )
+        // Joined, `editing` says whether it's any different.
+        guard let unsavedEdit, try SyncRepository.isJoined(in: db)
+            || unsavedEdit.content != local?.content || unsavedEdit.tags != local?.tags else { return }
+        guard let edited = try noteRepo.editing(record, with: unsavedEdit, key: key, in: db) else { return }
+        try VersionRepository.createVersion(from: edited, reason: "pre-overwrite", key: key, in: db)
     }
 
     /// A new note holding what `record` says, for Keep Both. Its attachments are
@@ -1499,14 +1846,14 @@ actor SyncService {
     #if DEBUG
     /// Test-only hook: inject a conflict without running an actual sync cycle.
     func addPendingConflictForTesting(_ conflict: ConflictInfo) {
-        pendingConflicts.append(conflict)
+        try? hold(conflict)
     }
     #endif
 
     // MARK: - Decryption Helpers
 
     /// Decrypt storage-format content and tags for display.
-    private static func decryptNoteForDisplay(content: String, tags: String, key: SymmetricKey) -> (content: String, tags: [String])? {
+    static func decryptNoteForDisplay(content: String, tags: String, key: SymmetricKey) -> (content: String, tags: [String])? {
         do {
             let encContent = try CryptoService.parseEncryptedJSON(content)
             let plainContent = try CryptoService.decryptText(encContent, key: key)
@@ -1527,7 +1874,7 @@ actor SyncService {
     }
 
     /// Decrypt server content and sync-format tags for display.
-    private static func decryptServerNoteForDisplay(content: String, syncTags: [String], key: SymmetricKey) -> (content: String, tags: [String])? {
+    static func decryptServerNoteForDisplay(content: String, syncTags: [String], key: SymmetricKey) -> (content: String, tags: [String])? {
         do {
             let encContent = try CryptoService.parseEncryptedJSON(content)
             let plainContent = try CryptoService.decryptText(encContent, key: key)
@@ -1597,7 +1944,7 @@ actor SyncService {
     /// Decode a `NoteRecord.attachments` JSON string into refs. Mirrors the
     /// inline pattern used elsewhere in this file (e.g. push's SyncNote
     /// construction) so conflict-creation sites share one implementation.
-    private static func decodeAttachments(_ json: String) -> [AttachmentRef] {
+    static func decodeAttachments(_ json: String) -> [AttachmentRef] {
         guard let data = json.data(using: .utf8) else { return [] }
         return (try? JSONDecoder().decode([AttachmentRef].self, from: data)) ?? []
     }
@@ -1621,15 +1968,7 @@ actor SyncService {
         try refs.map { ref in
             let newId = CryptoService.generateUUID()
             guard try AttachmentRepository.copyBlob(id: ref.data, to: newId, in: db) else { return ref }
-            return AttachmentRef(
-                id: newId,
-                filename: ref.filename,
-                mimeType: ref.mimeType,
-                size: ref.size,
-                data: newId,
-                // Would name the original's blob, the sharing this exists to avoid.
-                thumbnailData: nil
-            )
+            return ref.copied(to: newId)
         }
     }
 
@@ -1649,33 +1988,38 @@ actor SyncService {
         defer { isSyncing = false }
 
         do {
-            // Push local changes first
-            let (_, pushError) = await pushCapturingFailure()
-
-            // Pull everything: no position, and no blobs taken as known
-            do {
-                _ = try await runPull(
-                    cursor: "", lastSyncAt: nil, knownAttachmentIds: [], fullPullIfCursorsWork: false
-                )
-            } catch {
-                await reportStoredBeforeFailure()
-                throw pushError ?? error
-            }
-
-            try await finalise()
-            // Single reload (jottery-vn6f): forceFullSync()'s only caller,
-            // AppState.forceFullSync(), always performs its own explicit
-            // full reload right after this method returns. Firing
-            // postSyncHandler(.fullReload) here as well used to trigger a
-            // *second* one via handlePostSyncCompletion →
-            // applySyncChanges(.fullReload) — redundant, and its errors were
-            // silently swallowed (`try?`) unlike the caller's reload. Do not
-            // reinstate this call without also removing the caller's reload.
-            if let pushError { throw pushError }
+            let today: Void? = try await syncRepo.unlessJoined(syncAllToday)
+            if today == nil { _ = try await syncSealed(pullsAll: true) }
         } catch {
             noteFailure(error)
             throw error
         }
+    }
+
+    private func syncAllToday() async throws {
+        // Push local changes first
+        let (_, pushError) = await pushCapturingFailure()
+
+        // Pull everything: no position, and no blobs taken as known
+        do {
+            _ = try await runPull(
+                cursor: "", lastSyncAt: nil, knownAttachmentIds: [], fullPullIfCursorsWork: false
+            )
+        } catch {
+            await reportStoredBeforeFailure()
+            throw pushError ?? error
+        }
+
+        try await finalise()
+        // Single reload (jottery-vn6f): forceFullSync()'s only caller,
+        // AppState.forceFullSync(), always performs its own explicit
+        // full reload right after this method returns. Firing
+        // postSyncHandler(.fullReload) here as well used to trigger a
+        // *second* one via handlePostSyncCompletion →
+        // applySyncChanges(.fullReload) — redundant, and its errors were
+        // silently swallowed (`try?`) unlike the caller's reload. Do not
+        // reinstate this call without also removing the caller's reload.
+        if let pushError { throw pushError }
     }
 
     // MARK: - SSE
@@ -1702,6 +2046,7 @@ actor SyncService {
     /// when the app locks or the account goes away.
     func stop() async {
         isShutDown = true
+        sealedSync?.stop()
         await sseClient.stop()
     }
 
@@ -1712,6 +2057,8 @@ actor SyncService {
     /// a sync was still running when `timeout` ran out.
     func shutDown(timeout: Duration = .seconds(30)) async -> Bool {
         isShutDown = true
+        // It can end anywhere, and one file can take longer than that
+        sealedSync?.stop()
         await sseClient.stop()
         let deadline = ContinuousClock.now + timeout
         while isSyncing {
@@ -1731,8 +2078,15 @@ enum SyncRetry {
     /// the server asked for, and longer each time, so a struggling server isn't
     /// made worse.
     static func delay(after error: Error, attempt: Int) -> TimeInterval? {
-        guard attempt < maxAttempts, let error = error as? SyncClientError else { return nil }
+        guard attempt < maxAttempts else { return nil }
         let backoff = 5 * pow(2, Double(attempt))
+        if let stop = error as? SealedSyncStop {
+            switch stop {
+            case .busy, .timedOut, .moving: return max(stop.requestedWait ?? 0, backoff)
+            default: return nil
+            }
+        }
+        guard let error = error as? SyncClientError else { return nil }
         switch error {
         case .requestTimedOut: return backoff
         case .rateLimited(let wait), .serverBusy(let wait): return max(wait, backoff)

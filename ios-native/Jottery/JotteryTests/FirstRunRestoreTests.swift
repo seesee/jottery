@@ -404,8 +404,7 @@ struct FirstRunRestoreTests {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("jottery-test-vault-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let path = dir.appendingPathComponent("test.db").path
-        let database = try DatabaseManager(path: path)
+        let database = try TestFolder.database(in: dir)
         let folder = VaultFromBackup.stagingFolder(besides: database)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data("left over".utf8).write(to: folder.appendingPathComponent("staged.db"))

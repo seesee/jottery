@@ -182,6 +182,8 @@ enum L {
     static var editorHidePreview: String { String(localized: "editor.hidePreview") }
     static var editorDuplicate: String { String(localized: "editor.duplicate") }
     static var editorDelete: String { String(localized: "editor.delete") }
+    static var editorDeletedSavedAsNew: String { String(localized: "editor.deletedSavedAsNew") }
+    static var editorReadOnlySavedAsNew: String { String(localized: "editor.readOnlySavedAsNew") }
     static var editorPreviousNote: String { String(localized: "editor.previousNote") }
     static var editorNextNote: String { String(localized: "editor.nextNote") }
     static var editorNoNoteSelected: String { String(localized: "editor.noNoteSelected") }
@@ -283,6 +285,7 @@ enum L {
     static var accountKeyPasswordChangedElsewhereMessage: String { String(localized: "accountKey.passwordChangedElsewhereMessage") }
     static var accountKeyPasswordMatchesAccountTitle: String { String(localized: "accountKey.passwordMatchesAccountTitle") }
     static var accountKeyPasswordMatchesAccountMessage: String { String(localized: "accountKey.passwordMatchesAccountMessage") }
+    static var changePasswordNotChanged: String { String(localized: "changePassword.notChanged") }
     static var changePasswordServerKeyPending: String { String(localized: "changePassword.serverKeyPending") }
     static var syncSetupRegisterAction: String { String(localized: "syncSetup.registerAction") }
     static var syncSetupAccountChoice: String { String(localized: "syncSetup.accountChoice") }
