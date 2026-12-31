@@ -201,7 +201,7 @@ fn write_open_note(app: &mut App) -> Result<()> {
             let written = atomically(db.connection(), || {
                 let has_gone = !is_listed || repo.has_gone_since(&note)?;
                 // One that can't be read, which would fail here each time, has gone too
-                let stored = if has_gone { None } else { repo.get(&note.id, key).ok().flatten() };
+                let stored = if has_gone { None } else { repo.get_if_readable(&note.id, key)? };
                 let has_same = |stored: &Note| stored.content == typed && stored.tags == app.current_tags;
                 let told = match &stored {
                     None => Some("note.deleted_saved_as_new"),

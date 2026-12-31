@@ -287,6 +287,15 @@ impl<'a> NoteRepository<'a> {
         stored.map(|note| note.decrypt(&self.crypto, key)).transpose()
     }
 
+    /// The same, and none too if its row is damaged and won't open, now or later. An error is one
+    /// of the database, which says nothing about the note.
+    pub fn get_if_readable(&self, id: &str, key: &[u8; 32]) -> Result<Option<Note>> {
+        self.get(id, key).or_else(|error| match error.downcast_ref::<rusqlite::Error>() {
+            Some(rusqlite::Error::SqliteFailure(..) | rusqlite::Error::SqlInputError { .. }) => Err(error),
+            _ => Ok(None),
+        })
+    }
+
     /// A note's row as it is, for sealing: what `get` leaves out because it can't be read has
     /// to be known there.
     pub fn stored(&self, id: &str) -> Result<Option<StoredNote>> {
@@ -1834,6 +1843,28 @@ mod tests {
         let third = push(&repo, &note.id, &key);
         assert_ne!(third, first);
         assert_eq!(repo.accepted_token(&note.id).unwrap(), third);
+    }
+
+    #[test]
+    fn a_note_isn_t_taken_for_a_damaged_one_when_the_database_fails() {
+        let (db, key) = setup_test_db();
+        let repo = NoteRepository::new(db.connection());
+        let note = Note::new("Whole".to_string());
+        repo.create(&note, &key).unwrap();
+        assert_eq!(repo.get_if_readable(&note.id, &key).unwrap().unwrap().content, "Whole");
+        assert!(repo.get_if_readable("another", &key).unwrap().is_none());
+
+        for (damage, mend) in [
+            ("UPDATE notes SET content = 'damaged'", None),
+            ("UPDATE notes SET content = x'00'", None),
+            ("ALTER TABLE notes RENAME COLUMN color TO colour", Some("ALTER TABLE notes RENAME COLUMN colour TO color")),
+        ] {
+            db.connection().execute_batch(damage).unwrap();
+            let read = repo.get_if_readable(&note.id, &key);
+            assert_eq!(read.is_err(), mend.is_some(), "{damage}");
+            assert!(!read.is_ok_and(|note| note.is_some()), "{damage}");
+            db.connection().execute_batch(mend.unwrap_or_default()).unwrap();
+        }
     }
 
     /// `delete` keeps the first hash in `sync_hash`, and nothing takes it away again.
