@@ -81,13 +81,13 @@ struct SealedSyncDevicesTests {
 
             let files = try home.files(member)
             let blobs = home.server.vault(of: member.device.account).blobs
-            let gone = home.lostFiles.subtracting(blobs.keys)
+            let gone = home.lostFiles.union(home.deletedFiles).subtracting(blobs.keys)
             let absent = files.inNotes.filter { !files.stored.contains($1) && !gone.contains($0) }.keys
             try check(absent.isEmpty, "\(name) lacks files: \(absent)")
-            let nowhere = Set(files.inVersions.filter { !files.stored.contains($1) && blobs[$0] == nil && !gone.contains($0) }.keys)
-            let unexplained = nowhere.subtracting(home.deletedFiles)
-            try check(unexplained.isEmpty, "nobody has files that \(name)'s versions name: \(unexplained)")
-            if !nowhere.isEmpty { Household.count("allowed: a version's file that was deleted with the note before it had gone up", nowhere.count) }
+            let nowhere = Set(files.inVersions.merging(files.inNotes) { $1 }.filter { !files.stored.contains($1) && blobs[$0] == nil }.keys)
+            try check(nowhere.isSubset(of: gone), "nobody has files that \(name)'s versions name: \(nowhere.subtracting(gone))")
+            let deleted = nowhere.intersection(home.deletedFiles)
+            if !deleted.isEmpty { Household.count("allowed: files that were deleted with their note before they had gone up", deleted.count) }
             let unnamed = files.stored.subtracting(files.inNotes.values).subtracting(files.inVersions.values)
             try check(unnamed.isEmpty, "\(name) keeps files for nothing: \(unnamed)")
 
@@ -97,7 +97,8 @@ struct SealedSyncDevicesTests {
             try check(requests == ["v2/vault", "v2/sync/pull"], "\(name) has more to send: \(requests)")
             let told = Set((outcome?.lackingFiles ?? [:]).values.flatMap(\.self))
             try check(told == gone.intersection(files.inNotes.keys), "\(name) is told that it lacks files: \(told)")
-            if !told.isEmpty { Household.count("allowed: files that went with a lost device before they had gone up", told.count) }
+            let lost = told.subtracting(home.deletedFiles)
+            if !lost.isEmpty { Household.count("allowed: files that went with a lost device before they had gone up", lost.count) }
             let after = try home.dump(member)
             for (table, rows) in before where after[table] != rows { throw Trouble("\(name) has more to store in \(table)") }
         }

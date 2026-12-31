@@ -87,8 +87,8 @@ final class Household: @unchecked Sendable {
     private(set) var deleted: Set<String> = []
     /// Files that were only on a device that was lost: a note can go up before its file has.
     private(set) var lostFiles: Set<String> = []
-    /// Files that somebody deleted with their note before they had gone up. If a version that names one
-    /// had, and another device's change brings the note back, nobody has the file.
+    /// Files that somebody deleted with their note before they had gone up. If the note or a version that
+    /// names one had, and another device brings the note back, nobody has the file.
     private(set) var deletedFiles: Set<String> = []
     private var random: SealedSyncRandomTests.Seeded
     private var number = 0
