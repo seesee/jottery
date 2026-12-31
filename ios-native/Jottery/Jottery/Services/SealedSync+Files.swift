@@ -185,6 +185,36 @@ extension SealedSync {
         }
     }
 
+    // MARK: - Removing
+
+    /// Remove the files that nothing names any more: another device took one out of its note, or a
+    /// conflict over it has ended. Only once everything has been pulled, as what comes last can name
+    /// one, and only those that the server is known to have: if one is named again, it's fetched.
+    func removeUnnamedFiles() throws {
+        guard try !store.read(unnamedFiles).isEmpty else { return }
+        try store.write { db in
+            for id in try unnamedFiles(db) { try db.execute(sql: "DELETE FROM attachments WHERE id = ?", arguments: [id]) }
+        }
+    }
+
+    /// None, if anything can't be read that may name one.
+    private func unnamedFiles(_ db: Database) throws -> Set<String> {
+        var files = Set(try String.fetchAll(db, sql: "SELECT id FROM attachments WHERE uploaded = 1"))
+        guard !files.isEmpty else { return [] }
+        for list in try String.fetchAll(db, sql: """
+            SELECT attachments FROM notes WHERE attachments != '[]' UNION ALL
+            SELECT attachments FROM note_versions WHERE attachments != '[]'
+            """) {
+            guard let refs = try? JSONDecoder().decode([AttachmentRef].self, from: Data(list.utf8)) else { return [] }
+            for ref in refs { files.remove(ref.data) }
+        }
+        for noteId in try String.fetchAll(db, sql: "SELECT note_id FROM note_sync_metadata WHERE conflict_data IS NOT NULL") {
+            guard let conflict = try ConflictRepository.stored(noteId: noteId, key: key, in: db) else { return [] }
+            for ref in conflict.serverAttachments + conflict.localAttachments { files.remove(ref.data) }
+        }
+        return files
+    }
+
     // MARK: - Fetching
 
     /// Fetch the files that notes name and this device lacks. What nobody has is only told. One that

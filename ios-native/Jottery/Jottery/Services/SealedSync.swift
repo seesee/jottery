@@ -158,6 +158,7 @@ actor SealedSync {
             await tell()
             try await pull()
             outcome.hasPulled = true
+            try removeUnnamedFiles()
             try await askForDoubted()
             try await fetchFiles()
             await tell()

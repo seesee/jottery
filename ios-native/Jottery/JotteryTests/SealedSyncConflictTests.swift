@@ -69,6 +69,16 @@ struct SealedSyncConflictTests {
         }
     }
 
+    /// The copy that keeps this side has files of its own, and no server had this one.
+    @Test func keepingBothLeavesNoFileBehind() async throws {
+        let (device, _, id) = try await inConflict()
+        let file = try device.file("mine too")
+        try device.notes.addAttachment(noteId: id, ref: file, key: key)
+        try await settle(id, .keepBoth, on: device)
+        let copy = try #require(try device.notes.listActive(key: key).first { $0.id != id }?.attachments.first)
+        #expect(try device.fileText(copy) == "mine too" && device.files.listBlobIds() == [copy.data])
+    }
+
     // MARK: - As it was shown
 
     /// The user looks at "theirs", and by the time of the choice there's something else.

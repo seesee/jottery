@@ -810,11 +810,15 @@ struct NoteRepository: Sendable {
 
     /// Write the notes `changes` makes of the note as it's stored now, nil if it
     /// isn't here. One transaction, so nothing can change the note in between, and
-    /// either all of it is written or none.
+    /// either all of it is written or none. Joined, files that only the note named go.
     func rewrite(id: String, _ changes: (NoteRecord?, Database) throws -> [NoteRecord]) throws {
         try db.dbPool.write { db in
-            for record in try changes(NoteRecord.fetchOne(db, key: id), db) {
+            let stored = try NoteRecord.fetchOne(db, key: id)
+            for record in try changes(stored, db) {
                 try record.save(db)
+            }
+            if let stored, try SyncRepository.isJoined(in: db) {
+                try Self.removeUnreferencedBlobs(listedIn: [stored.attachments], in: db)
             }
         }
     }

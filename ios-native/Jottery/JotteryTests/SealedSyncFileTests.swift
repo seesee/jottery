@@ -287,4 +287,91 @@ struct SealedSyncFileTests {
         try await device.synced()
         #expect(device.server.vault(of: device.account).blobs[file.id] != nil)
     }
+
+    // MARK: - Files that nothing names any more
+
+    private func plant(_ id: String, _ text: String, _ files: [AttachmentRef], _ chain: [String], from device: SealedDevice) throws {
+        let json = String(decoding: try JSONEncoder().encode(files), as: UTF8.self)
+        try device.plant(id, text, chain: chain) { $0.attachments = json }
+        for file in files {
+            let sealed = try device.items.keys.sealBlob(id: file.id, Data("a file".utf8))
+            device.server.vault(of: device.account) { $0.blobs[file.id] = sealed }
+        }
+    }
+
+    private func file() throws -> AttachmentRef {
+        let id = UUID().uuidString.lowercased()
+        return AttachmentRef(id: id, filename: try ChangeVault.sealed("a file.txt"), mimeType: "text/plain", size: 6, data: id)
+    }
+
+    @Test func aFileThatAnotherDeviceTakesOutGoes() async throws {
+        let device = try SealedDevice()
+        let (id, file, chain) = (UUID().uuidString.lowercased(), try file(), [SyncKeys.newToken(), SyncKeys.newToken()])
+        try plant(id, "with it", [file], [chain[1]], from: device)
+        try await device.synced()
+        #expect(try device.fileText(file) == "a file")
+        try plant(id, "without it", [], chain, from: device)
+
+        // Something else may still come that names it
+        device.server.change { $0.after = { request, _ in
+            request.path.hasSuffix("/pull") ? .failure(.networkConnectionLost) : nil
+        } }
+        try await device.syncing()
+        #expect(try device.fileText(file) == "a file")
+        device.server.change { $0.after = { _, _ in nil } }
+        try await device.synced()
+        #expect(try device.text(id) == "without it" && device.files.listBlobIds().isEmpty)
+    }
+
+    /// What names it is another note, an old version, or the other side of a conflict, or no server has it.
+    @Test(arguments: ["a note", "a version", "a conflict", "no server"])
+    func aFileThatIsStillWantedStays(by what: String) async throws {
+        let device = try SealedDevice()
+        let (id, file, chain) = (UUID().uuidString.lowercased(), try file(), [SyncKeys.newToken(), SyncKeys.newToken()])
+        try plant(id, "with it", [file], [chain[1]], from: device)
+        let another = UUID().uuidString.lowercased()
+        switch what {
+        case "a note": try plant(another, "another", [file], [SyncKeys.newToken()], from: device)
+        case "a conflict": try plant(another, "another", [], [SyncKeys.newToken()], from: device)
+        default: break
+        }
+        try await device.synced()
+        switch what {
+        case "a version":
+            try device.write { try VersionRepository.createVersion(from: NoteRecord.fetchOne($0, key: id)!, reason: "sync", key: key, in: $0) }
+        case "a conflict":
+            try device.edit(another, "mine")
+            try plant(another, "theirs", [file], [SyncKeys.newToken()], from: device)
+        case "no server":
+            try device.write { try $0.execute(sql: "UPDATE attachments SET uploaded = 0") }
+            device.server.change { $0.before = { $0.method == "PUT" ? FakeSealedServer.refuse(413) : nil } }
+        default: break
+        }
+        try plant(id, "without it", [], chain, from: device)
+        try await device.synced()
+        #expect(try device.text(id) == "without it" && device.fileText(file) == "a file")
+        #expect(gets(of: file.id, device) == 1)
+    }
+
+    /// The other side had a file, and was deleted before anybody chose.
+    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer, nil])
+    func theFilesOfTheOtherSideGoWithTheConflict(_ strategy: ConflictResolutionStrategy?) async throws {
+        let device = try SealedDevice()
+        let (id, file, chain) = (UUID().uuidString.lowercased(), try file(), (0..<3).map { _ in SyncKeys.newToken() })
+        try plant(id, "first", [], [chain[2]], from: device)
+        try await device.synced()
+        try device.edit(id, "mine")
+        try plant(id, "theirs", [file], Array(chain[1...]), from: device)
+        try await device.synced()
+        #expect(try device.conflict(id) != nil && device.fileText(file) == "a file")
+        try device.plantDeletion(id, chain: chain)
+        try await device.synced()
+        if let strategy {
+            _ = try await device.service.resolveConflict(noteId: id, strategy: strategy)
+        } else {
+            try device.notes.permanentlyDelete(id: id, key: key)
+        }
+        try await device.synced()
+        #expect(try device.files.listBlobIds().isEmpty)
+    }
 }
