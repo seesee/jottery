@@ -2859,14 +2859,18 @@ final class AppState {
         to newKey: SymmetricKey,
         _ reKey: @escaping @Sendable () throws -> VaultReKeyService.Summary
     ) async throws -> VaultReKeyService.Summary {
+        guard !isReKeying, let encryptionRepo else { throw AppStateError.vaultBusy }
+        // It can't be saved while the sync is waited for
+        flushPendingEditorNote()
+        // Before that wait, or a second re-key would find sync stopped, and overtake this one. From here on,
+        // the account's key isn't set up either (`EnvelopeService.tryEnvelopeSetup`)
+        isReKeying = true
         let syncWasRunning = syncService != nil
         guard await stopSyncForKeyChange() else {
+            isReKeying = false
             if syncWasRunning { setupSync() }
             throw AppStateError.syncBusy
         }
-        guard !isReKeying, let encryptionRepo else { throw AppStateError.vaultBusy }
-        // From here on, the account's key isn't set up either (`EnvelopeService.tryEnvelopeSetup`)
-        isReKeying = true
         let summary: VaultReKeyService.Summary
         do {
             // Every note and blob, so never on the main thread.

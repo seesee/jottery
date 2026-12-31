@@ -179,4 +179,71 @@ struct SyncServiceShutdownTests {
         #expect(gate.requestCount == requests)
         #expect(state.notes.map(\.content) == ["kept"])
     }
+
+    /// Sync starts again on a device that has no API key too, if only to say so.
+    private func hasStartedSync(_ state: AppState) -> Bool {
+        state.syncService != nil || state.syncError == L.syncErrorNoApiKey
+    }
+
+    /// The second would encrypt the notes anew while the old service still writes with the old key,
+    /// and leave sync off after the first.
+    @Test func aSecondKeySwitchDoesNotOvertakeOneThatWaits() async throws {
+        let gate = RequestGate()
+        let state = try TestVaults.makeState()
+        try await state.createVault(password: password)
+        let note = try #require(try state.createNote(content: "kept", tags: []))
+        state.settings.syncEnabled = true
+        state.settings.syncEndpoint = "https://sync.example.test"
+        let service = try makeService(state, gate: gate)
+        state.syncService = service
+        state.syncShutdownTimeout = .seconds(86_400)
+        let syncTask = try await startHeldSync(service, gate: gate)
+        var typed = note
+        typed.content = "typed"
+        state.pendingEditorNote = typed
+        let keyBefore = TestVaults.keyData(state)
+
+        let accountKey = CryptoService.generateMasterKey()
+        let keySwitch = Task { try await state.switchVaultToMasterKey(accountKey, notesPassword: password) }
+        try #require(await waitUntil { await service.isShutDown })
+        // Nothing can be saved from here on, so what was typed is by now
+        #expect(state.isReKeying && state.pendingEditorNote == nil)
+        #expect(try state.noteRepo?.get(id: note.id, key: #require(state.keyManager.masterKey))?.content == "typed")
+
+        await #expect(throws: AppStateError.vaultBusy) {
+            try await state.switchVaultToMasterKey(CryptoService.generateMasterKey(), notesPassword: password)
+        }
+        #expect(TestVaults.keyData(state) == keyBefore && state.isReKeying)
+        #expect(await service.isSyncing)
+
+        gate.open()
+        try await keySwitch.value
+        #expect(TestVaults.keyData(state) == accountKey && !state.isReKeying)
+        #expect(hasStartedSync(state))
+        #expect(state.notes.map(\.content) == ["typed"])
+        _ = await syncTask.value
+    }
+
+    /// Or nothing could be saved until the next launch.
+    @Test func aKeySwitchThatGivesUpWaitingLetsGoOfTheVault() async throws {
+        let gate = RequestGate()
+        let state = try TestVaults.makeState()
+        try await state.createVault(password: password)
+        state.settings.syncEnabled = true
+        state.settings.syncEndpoint = "https://sync.example.test"
+        let service = try makeService(state, gate: gate)
+        state.syncService = service
+        state.syncShutdownTimeout = .zero
+        let syncTask = try await startHeldSync(service, gate: gate)
+        let keyBefore = TestVaults.keyData(state)
+
+        await #expect(throws: AppStateError.syncBusy) {
+            try await state.switchVaultToMasterKey(CryptoService.generateMasterKey(), notesPassword: password)
+        }
+        #expect(!state.isReKeying && hasStartedSync(state) && TestVaults.keyData(state) == keyBefore)
+        _ = try state.createNote(content: "new", tags: [])
+
+        gate.open()
+        _ = await syncTask.value
+    }
 }
