@@ -471,7 +471,7 @@ fn a_kept_text_whose_note_was_locked_or_deleted_meanwhile_goes_into_a_new_one() 
     }
 }
 
-/// What is stored of the note can't be read any more, so a sync has taken it off the list.
+/// What is stored of the note can't be read any more. A sync may have taken it off the list.
 #[test]
 fn a_text_whose_note_can_t_be_read_any_more_goes_into_a_new_one() {
     const DAMAGE: &str = "UPDATE notes SET content = 'damaged'";
@@ -482,11 +482,15 @@ fn a_text_whose_note_can_t_be_read_any_more_goes_into_a_new_one() {
         App::save_before_ending,
     ];
     for end in ends {
-        let mut vault = with_a_note_open();
-        vault.conn().execute_batch(DAMAGE).unwrap();
-        crate::ui::operations::notes::load_notes(&mut vault.app).unwrap();
-        assert_eq!(end(&mut vault.app), Some(t!("note.deleted_saved_as_new").to_string()));
-        assert_stored(&vault, "in a new note");
+        for is_listed in [false, true] {
+            let mut vault = with_a_note_open();
+            vault.conn().execute_batch(DAMAGE).unwrap();
+            if !is_listed {
+                crate::ui::operations::notes::load_notes(&mut vault.app).unwrap();
+            }
+            assert_eq!(end(&mut vault.app), Some(t!("note.deleted_saved_as_new").to_string()), "listed: {is_listed}");
+            assert_stored(&vault, "in a new note");
+        }
     }
 
     let mut vault = with_a_kept_text();

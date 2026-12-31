@@ -25,9 +25,9 @@ pub fn load_notes(app: &mut App) -> Result<()> {
         app.notes = list.notes;
         app.notes_loaded();
 
-        // A count that grew is news. One that stays the same is on the list's title.
+        // A count that grew is news, but not more than where a text went. It stays on the list's title.
         if list.unreadable > app.unreadable_notes {
-            app.error = Some(t!("note.unreadable", count = list.unreadable).to_string());
+            app.error.get_or_insert_with(|| t!("note.unreadable", count = list.unreadable).to_string());
         }
         app.unreadable_notes = list.unreadable;
 
