@@ -417,6 +417,7 @@ class IndexedDBSyncRepository {
    * Hold an account's sync key, encrypted under this vault's own. Whatever was known about
    * another key or generation goes, the cursor included, so the next pull is a full one.
    * A conflict that waits was with the server's copy of that generation, not of this one.
+   * Only for `alone` in syncLock.ts to run, as a sync of version 1 may be under way.
    */
   async join(syncKey: Uint8Array, generation: number, keyId: string): Promise<void> {
     const wrappedSyncKey = JSON.stringify(await cryptoService.wrapMasterKey(requireMasterKey(), syncKey));

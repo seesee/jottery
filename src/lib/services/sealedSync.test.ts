@@ -13,7 +13,8 @@ import { getDB, STORES } from './db';
 import { changePassword, ensureServerWrappedKey, tryMigrateToEnvelope, uploadWrappedKeyToServer } from './initService';
 import { keyManager } from './keyManager';
 import { noteService } from './noteService';
-import { alone, syncSealed } from './sealedSync';
+import { syncSealed } from './sealedSync';
+import { alone } from './syncLock';
 import { syncRepository } from './syncRepository';
 import { syncService } from './syncService';
 import { serverMissingAttachments } from './vaultHealthService';
@@ -151,8 +152,8 @@ describe('two syncs at once', () => {
 
   it('are impossible in two, by a lock that is held to the end', async () => {
     const held = new Set<string>();
-    const request = vi.fn(async (name: string, options: { ifAvailable: boolean }, run: (lock: object | null) => Promise<unknown>) => {
-      expect(options).toEqual({ ifAvailable: true });
+    const request = vi.fn(async (name: string, options: { mode: string; ifAvailable: boolean }, run: (lock: object | null) => Promise<unknown>) => {
+      expect(options).toEqual({ mode: 'exclusive', ifAvailable: true });
       if (held.has(name)) return run(null);
       held.add(name);
       try {

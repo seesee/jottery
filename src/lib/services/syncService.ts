@@ -15,7 +15,7 @@ import type {
   SyncAccepted,
   SyncDeletion,
 } from '../types';
-import type { Attachment, AttachmentWarning, InboxItem, SyncPushResponse } from '../types';
+import type { Attachment, AttachmentWarning, InboxItem, SyncMetadata, SyncPushResponse } from '../types';
 import { isInConflict, syncRepository } from './syncRepository';
 import { isSameSave, noteRepository } from './noteRepository';
 import { attachmentRepository } from './attachmentRepository';
@@ -50,6 +50,7 @@ import {
 import type { SealedServer } from './sealedClient';
 import type { StopReason } from './sealedRun';
 import { syncSealed } from './sealedSync';
+import { besideOthers } from './syncLock';
 import { isDBAvailable, wasDBTerminated } from './db';
 import { MASS_DELETION_MINIMUM, MASS_DELETION_SHARE, SYNC_PUSH_BATCH_SIZE, SYNC_PUSH_MAX_BYTES, SYNC_PULL_BATCH_SIZE, SYNC_AUTO_INTERVAL_MINUTES } from '../constants';
 import {
@@ -433,53 +434,15 @@ class SyncService {
       const apiKeyEncrypted = JSON.parse(metadata.apiKey);
       const apiKey = await cryptoService.decryptText(apiKeyEncrypted, masterKey.key);
 
-      // A device in a sealed account runs nothing of what follows, a full sync included
-      if (await syncRepository.isJoined()) {
-        return await this.syncJoined({ endpoint: metadata.syncEndpoint || '', apiKey });
+      // A device in a sealed account runs nothing of version 1's, a full sync included
+      if (!(await syncRepository.isJoined())) {
+        const result = await besideOthers(async () => (
+          await syncRepository.isJoined() ? 'joined' : this.syncToday(metadata, apiKey, startedAt, forceFullSync)
+        ));
+        if (result === 'taken') return { success: false, error: 'Sync already in progress' };
+        if (result !== 'joined') return result;
       }
-
-      // 1. Check server status (optional, but good for error detection)
-      try {
-        await getServerStatus(metadata.syncEndpoint || '', apiKey);
-      } catch (error) {
-        console.warn('[SyncService] Server status check failed:', error);
-        // Continue anyway - server might be slow but still functional
-      }
-
-      // 2. Push local changes (force full sync if requested). A push that fails must
-      // not stop this device hearing about changes made elsewhere.
-      this.skippedDeletedNotes.clear();
-      this.unansweredTimes = [];
-      let pushedCount = 0;
-      let pushError: unknown;
-      await flushBeforeSync();
-      try {
-        pushedCount = await this.push(metadata.syncEndpoint, apiKey, forceFullSync);
-      } catch (error) {
-        console.warn('[SyncService] Push failed, pulling anyway:', error);
-        pushError = error;
-      }
-
-      // 3. Pull remote changes
-      await this.finishAcceptedInboxItems(metadata.syncEndpoint, apiKey);
-      const { pulledCount, serverTime } = await this.pull(metadata.syncEndpoint, apiKey);
-
-      // 4. Update last sync timestamp. The server filters on its own clock, and on
-      // when the pull began: a push landing during a long pull must not be skipped.
-      await syncRepository.updateMetadata({
-        lastSyncAt: serverTime ?? startedAt,
-      });
-      this.warnIfClockLooksWrong(serverTime ?? startedAt);
-
-      // 5. Show what came of it
-      await this.refreshNoteList(this.pulledNoteIds, pulledCount, pushedCount);
-      await this.tellOfConflicts();
-
-      if (pushError !== undefined) {
-        throw pushError;
-      }
-
-      return { success: true };
+      return await this.syncJoined({ endpoint: metadata.syncEndpoint || '', apiKey });
     } catch (error) {
       console.error('[SyncService] Sync failed:', error);
       // Clear refresh flag immediately on error (no batches loading)
@@ -498,6 +461,54 @@ class SyncService {
       // Reset progress after sync completes
       syncProgress.set({ total: 0, completed: 0 });
     }
+  }
+
+  /** Version 1's sync, which has the turn of one until it returns */
+  private async syncToday(
+    metadata: SyncMetadata, apiKey: string, startedAt: string, forceFullSync: boolean
+  ): Promise<{ success: boolean }> {
+    // 1. Check server status (optional, but good for error detection)
+    try {
+      await getServerStatus(metadata.syncEndpoint || '', apiKey);
+    } catch (error) {
+      console.warn('[SyncService] Server status check failed:', error);
+      // Continue anyway - server might be slow but still functional
+    }
+
+    // 2. Push local changes (force full sync if requested). A push that fails must
+    // not stop this device hearing about changes made elsewhere.
+    this.skippedDeletedNotes.clear();
+    this.unansweredTimes = [];
+    let pushedCount = 0;
+    let pushError: unknown;
+    await flushBeforeSync();
+    try {
+      pushedCount = await this.push(metadata.syncEndpoint, apiKey, forceFullSync);
+    } catch (error) {
+      console.warn('[SyncService] Push failed, pulling anyway:', error);
+      pushError = error;
+    }
+
+    // 3. Pull remote changes
+    await this.finishAcceptedInboxItems(metadata.syncEndpoint, apiKey);
+    const { pulledCount, serverTime } = await this.pull(metadata.syncEndpoint, apiKey);
+
+    // 4. Update last sync timestamp. The server filters on its own clock, and on
+    // when the pull began: a push landing during a long pull must not be skipped.
+    await syncRepository.updateMetadata({
+      lastSyncAt: serverTime ?? startedAt,
+    });
+    this.warnIfClockLooksWrong(serverTime ?? startedAt);
+
+    // 5. Show what came of it
+    await this.refreshNoteList(this.pulledNoteIds, pulledCount, pushedCount);
+    await this.tellOfConflicts();
+
+    if (pushError !== undefined) {
+      throw pushError;
+    }
+
+    return { success: true };
   }
 
   /**

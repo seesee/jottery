@@ -13,27 +13,9 @@ import { fetchFiles, removeFreed } from './sealedFiles';
 import { askForSkipped, pull } from './sealedPull';
 import { push, sendMissing } from './sealedPush';
 import { gotThrough, readRecords } from './sealedRecords';
+import { alone } from './syncLock';
 
 const MAX_ROUNDS = 3;
-const LOCK_NAME = 'jottery-sealed-sync';
-
-let isRunning = false;
-
-/**
- * Run something that no other sync of this vault may run beside, in this tab or another, for as
- * long as it takes. The browser lets go of the lock if the tab closes or crashes.
- */
-export async function alone<Result>(run: () => Promise<Result>): Promise<Result | 'taken'> {
-  if (isRunning) return 'taken';
-  isRunning = true;
-  try {
-    // Every browser that the app supports has it, but not outside a secure context
-    if (typeof navigator === 'undefined' || !navigator.locks) return await run();
-    return await navigator.locks.request(LOCK_NAME, { ifAvailable: true }, async lock => lock ? run() : 'taken' as const);
-  } finally {
-    isRunning = false;
-  }
-}
 
 export type OnPage = (applied: number, remaining: number) => void;
 

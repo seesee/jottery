@@ -12,7 +12,7 @@ import * as savedSearches from '../lib/services/savedSearchRepository';
 import type { Body } from '../lib/services/sealedBody';
 import { fileFrom, openSealed, sealFile } from '../lib/services/sealedItems';
 import type { SealedOutcome } from '../lib/services/sealedRun';
-import { alone } from '../lib/services/sealedSync';
+import { alone } from '../lib/services/syncLock';
 import { sentKey } from '../lib/services/syncRepository';
 import { isLocked } from '../lib/stores/appStore';
 import type { Attachment, DeletionRecord, NoteVersion, SealedItem } from '../lib/types';

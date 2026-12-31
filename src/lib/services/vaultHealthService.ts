@@ -13,6 +13,7 @@ import { cryptoService } from './crypto';
 import { fetchAttachment, SyncApiError } from './syncClient';
 import { base64ToArrayBuffer } from '../utils/base64';
 import { getNoteTitle } from '../utils/noteTitle';
+import { besideOthers } from './syncLock';
 import { isUuid } from './syncValidation';
 
 export interface UndecryptableNote {
@@ -190,35 +191,42 @@ export type RepairResult = 'repaired' | 'not-on-server' | 'failed';
  */
 export async function repairAttachment(attachmentId: string): Promise<RepairResult> {
   try {
-    if (await syncRepository.isJoined()) {
-      // Imported lazily, as noteService imports this module
-      const { fetchFileAgain } = await import('./sealedRepair');
-      return await fetchFileAgain(attachmentId);
+    if (!(await syncRepository.isJoined())) {
+      const result = await besideOthers(async () => (
+        await syncRepository.isJoined() ? 'joined' : fetchToday(attachmentId)
+      ));
+      if (result !== 'joined') return result === 'taken' ? 'failed' : result;
     }
-
-    const metadata = await syncRepository.getMetadata();
-    if (!metadata?.syncEnabled || !metadata.apiKey || !metadata.syncEndpoint) return 'failed';
-
-    const masterKey = keyManager.getMasterKey();
-    if (!masterKey) return 'failed';
-
-    const apiKey = await cryptoService.decryptText(JSON.parse(metadata.apiKey), masterKey.key);
-    const result = await fetchAttachment(metadata.syncEndpoint, apiKey, attachmentId);
-    // The id decides which file here is written, so it's never the server's to choose
-    if (result.id !== attachmentId) {
-      throw new Error('The server answered with another attachment');
-    }
-    // Nor is it trusted to send a file of this vault. A bad one stored here would count as
-    // present, and never be asked for again.
-    const blob = base64ToArrayBuffer(result.data);
-    await cryptoService.decryptBinary(JSON.parse(new TextDecoder().decode(blob)), masterKey.key);
-    await attachmentRepository.storeBlob(attachmentId, blob);
-    return 'repaired';
+    // Imported lazily, as noteService imports this module
+    const { fetchFileAgain } = await import('./sealedRepair');
+    return await fetchFileAgain(attachmentId);
   } catch (error) {
     console.error(`[VaultHealth] Failed to repair attachment ${attachmentId}:`, error);
     if (error instanceof SyncApiError && error.status === 404) return 'not-on-server';
     return 'failed';
   }
+}
+
+/** By version 1 of the protocol */
+async function fetchToday(attachmentId: string): Promise<RepairResult> {
+  const metadata = await syncRepository.getMetadata();
+  if (!metadata?.syncEnabled || !metadata.apiKey || !metadata.syncEndpoint) return 'failed';
+
+  const masterKey = keyManager.getMasterKey();
+  if (!masterKey) return 'failed';
+
+  const apiKey = await cryptoService.decryptText(JSON.parse(metadata.apiKey), masterKey.key);
+  const result = await fetchAttachment(metadata.syncEndpoint, apiKey, attachmentId);
+  // The id decides which file here is written, so it's never the server's to choose
+  if (result.id !== attachmentId) {
+    throw new Error('The server answered with another attachment');
+  }
+  // Nor is it trusted to send a file of this vault. A bad one stored here would count as
+  // present, and never be asked for again.
+  const blob = base64ToArrayBuffer(result.data);
+  await cryptoService.decryptBinary(JSON.parse(new TextDecoder().decode(blob)), masterKey.key);
+  await attachmentRepository.storeBlob(attachmentId, blob);
+  return 'repaired';
 }
 
 /**

@@ -14,7 +14,8 @@ import { pullOne } from './sealedPull';
 import { isAboutPush } from './sealedRecords';
 import { checkVault, putRecords, startRun, storeIn, type RunTransaction, type SealedOutcome, type SealedRun } from './sealedRun';
 import { change, noteIn, putNote, putSearch, searchIn, type Change } from './sealedState';
-import { alone, runToEnd } from './sealedSync';
+import { runToEnd } from './sealedSync';
+import { alone } from './syncLock';
 import { heldKey, isInConflict, syncRepository, unverifiedKey } from './syncRepository';
 import type { RepairResult } from './vaultHealthService';
 
