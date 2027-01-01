@@ -13,7 +13,7 @@ use serde_json::json;
 
 use super::device::{id, note_body, Account, Device};
 use super::joining::vault::old_device;
-use super::keys::{opens, set_local_password, wrap_for};
+use super::keys::{apart, opens, put_first_key, set_local_password, stored, wrap_for};
 use super::moving::{account_of, Ask, has_synced, lines, once, set, texts_of, NewWorld, OldWorld, COMMIT, ITEMS};
 use super::server::{Answer as Reply, FakeServer, Seen};
 use crate::api::SessionClient;
@@ -22,6 +22,7 @@ use crate::repository::account_answers::{AccountAnswers, Answer};
 use crate::db::Database;
 use crate::sealed_sync::lock::while_a_note_is_open;
 use crate::test_support::{database_password, made_up, text_of};
+use crate::sealed_account::Need;
 use crate::sealed_move::MovePurpose;
 use crate::ui::account::command::{self, Options, Password};
 use crate::ui::account::{cards, holds_syncs, MoveView, Screen};
@@ -960,6 +961,52 @@ fn a_joining_whose_password_was_right_can_be_hidden_and_its_end_is_told() {
     person.wait_for_the_end();
     person.reads("join.done_differs").reads_nothing_of("join.getting_title");
     assert_eq!(person.app(|app| app.all_notes().len()), 3);
+}
+
+/// This device made the key, and gives the account its own password once it's in. By then nobody looks at that
+#[test]
+fn what_keeps_a_hidden_joining_from_its_end_is_told_and_not_in_a_dialogue_about_something_else() {
+    type Meddle = fn(&Device, &FakeServer);
+    let cases: [(&str, Meddle); 2] = [
+        ("password.differs_title", |device, _| set_local_password(device, &made_up())),
+        ("stop.offline.title", |_, server| server.after(|seen, answer| if seen.is("PUT vault/key") { Reply::lost() } else { answer })),
+    ];
+    for (told, meddle) in cases {
+        for is_another_open in [false, true] {
+            let server = FakeServer::new();
+            let device = apart(server.empty_account());
+            stored(put_first_key(&device, database_password()).unwrap());
+            let key = *device.sealed().pending_key(&device.account.user_id, &device.key).unwrap().unwrap().sync_key;
+            let account = Account::existing(&server, device.account.clone(), key);
+            for number in 1..4 {
+                account.put_note(note_body(&id(number), &format!("number {number}"), &[&token("a")]));
+            }
+            server.store().page_limit = 1;
+            wrap_for(&account, &made_up(), 1);
+            let person = Person::at(&device);
+            person.unlock().key('u').choose(&say("join.use_own"));
+            let (go_on, is_reached) = hold_back(&server, |seen| seen.is("POST sync/pull") && seen.json()["cursor"] != "");
+            person.app(App::enable_background_sync);
+            person.type_in(database_password()).press(KeyCode::Enter);
+            until("the request arrives", || is_reached.try_recv().is_ok());
+            person.tick().reads("join.getting_title").press(KeyCode::Esc).settings();
+            if is_another_open {
+                assert!(person.key('H').screen_is(Some(&Screen::Health)));
+            }
+            meddle(&device, &server);
+            drop(go_on);
+            person.wait_for_the_end();
+            if is_another_open {
+                let dialog = |app: &mut App| app.account.dialog.as_ref().map(|dialog| (dialog.problem.is_some(), dialog.stop.is_some()));
+                assert_eq!(person.app(dialog), Some((false, false)), "{told}:\n{}", person.screen());
+                person.press(KeyCode::Esc);
+            }
+            assert!(device.sealed().is_joined().unwrap());
+            assert_eq!(person.app(|app| app.account.told.clone()), Some(say(told)), "{}", person.screen());
+            person.reads(told);
+            until("the account is looked at again", || person.tick().app(|app| app.account.need == Need::Nothing));
+        }
+    }
 }
 
 /// Found with the real server: the second sync, which has no password to try, called it one that is

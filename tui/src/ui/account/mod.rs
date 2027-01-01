@@ -583,10 +583,7 @@ fn see_end(app: &mut App, End { what, is_vaults }: End) {
             app.debug_log(&format!("[Account] Failed: {error:#}"));
             match &app.account.moving {
                 Some(moving) if moving.view.is_under_way() => end_stopped(app, stop_of(&error), None, false),
-                _ => {
-                    app.account.joining = None;
-                    say_stopped(app, texts::move_stop_text(stop_of(&error)));
-                }
+                _ => say_ended(app, texts::move_stop_text(stop_of(&error))),
             }
         }
     }
@@ -614,10 +611,22 @@ fn begin_joining(app: &mut App, task: Task) {
     }
 }
 
+fn is_dialog_of_a_joining(app: &App) -> bool {
+    app.account.dialog.as_ref().is_some_and(|dialog| matches!(dialog.screen, Screen::Password | Screen::UseOwn { .. } | Screen::Upload))
+}
+
+/// Say what ended something in the dialogue that had begun it. One about a password can be hidden by now,
+/// and another one be open.
+fn say_ended(app: &mut App, text: Text) {
+    app.account.joining = None;
+    let is_waited_for = app.account.dialog.as_ref().is_some_and(|dialog| dialog.is_busy);
+    if is_waited_for || is_dialog_of_a_joining(app) { say_stopped(app, text) } else { app.account.told = Some(text.title) }
+}
+
 /// Its dialogue says how it ended. If that is closed, the card does.
 fn end_joining(app: &mut App, result: JoinResult, is_own: bool) {
     app.account.joining = None;
-    let is_shown = app.account.dialog.as_ref().is_some_and(|dialog| matches!(dialog.screen, Screen::Password | Screen::UseOwn { .. } | Screen::Upload));
+    let is_shown = is_dialog_of_a_joining(app);
     let why = match app.account.need {
         Need::Password { why, .. } => why,
         _ => PasswordFor::Replaced,
@@ -691,12 +700,17 @@ fn end_own(app: &mut App, answer: OwnAnswer) {
         }
         OwnAnswer::WrongPassword => {
             app.account.joining = None;
-            say_wrong(app, "join.wrong_here");
+            if is_dialog_of_a_joining(app) {
+                say_wrong(app, "join.wrong_here");
+            } else {
+                // It was this vault's as it began, so this device is in, and only that is left
+                app.account.told = Some(say("password.differs_title"));
+            }
+            look_again(app);
         }
         OwnAnswer::Stopped { stop, error } => {
             app.debug_log(&format!("[Account] Stopped: {error:#}"));
-            app.account.joining = None;
-            say_stopped(app, texts::stop_text(stop.reason));
+            say_ended(app, texts::stop_text(stop.reason));
             look_again(app);
         }
     }
