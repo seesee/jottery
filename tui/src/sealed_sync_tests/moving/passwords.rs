@@ -115,17 +115,25 @@ struct Chosen {
     ask: Ask,
 }
 
+const UPGRADE_AND_REPLACEMENT: [fn() -> (&'static str, Chosen); 2] = [chosen_at_an_upgrade, chosen_at_a_replacement];
+
 fn chosen() -> [(&'static str, Chosen); 2] {
+    UPGRADE_AND_REPLACEMENT.map(|make| make())
+}
+
+fn chosen_at_an_upgrade() -> (&'static str, Chosen) {
     let old = OldWorld::new();
     old.there("note", &id(1), "groceries", json!({}));
     let chosen = made_up();
     old.wrap(&chosen);
-    let upgrade = Chosen { server: old.server.clone(), own: old.password.clone(), ask: Ask::upgrade(&chosen), chosen, device: old.device };
+    ("upgrade", Chosen { server: old.server.clone(), own: old.password.clone(), ask: Ask::upgrade(&chosen), chosen, device: old.device })
+}
 
+fn chosen_at_a_replacement() -> (&'static str, Chosen) {
     let new = NewWorld::new();
     let chosen = made_up();
     let ask = Ask { new_password: Some(chosen.clone()), ..new.ask() };
-    [("upgrade", upgrade), ("replacement", Chosen { server: new.server, own: new.password, chosen, ask, device: new.device })]
+    ("replacement", Chosen { server: new.server, own: new.password, chosen, ask, device: new.device })
 }
 
 /// The account keeps it, whatever this vault's does.
@@ -197,45 +205,48 @@ fn a_password_that_was_chosen_stays_when_this_vaults_is_changed_during_the_move(
 /// Also between the commit and the moment that this device is in the account, whenever that is
 #[test]
 fn a_password_that_was_chosen_stays_when_this_vaults_is_changed_before_this_device_is_in() {
-    for nth in 0.. {
-        let mut is_late = [false; 2];
-        for (at, (name, mut world)) in chosen().into_iter().enumerate() {
-            let new = made_up();
-            let committed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let seen_it = committed.clone();
-            world.server.after(move |seen, answer| {
-                seen_it.fetch_or(seen.is(COMMIT), std::sync::atomic::Ordering::SeqCst);
-                answer
-            });
-            let (vault, password, changed) = (world.device.vault.clone(), new.clone(), std::rc::Rc::new(std::cell::Cell::new(false)));
-            let (is_changed, mut passed, conn) = (changed.clone(), 0, crate::db::Database::open_another(&world.device.vault.borrow().path(), crate::test_support::database_password()).unwrap());
-            Device::at_points(move |_| {
-                let is_in = || SealedSyncRepository::new(conn.connection()).pending_key_id("50000000-0000-4000-8000-000000000000").unwrap().is_none();
-                if is_changed.get() || !committed.load(std::sync::atomic::Ordering::SeqCst) || is_in() {
-                    return;
-                }
-                passed += 1;
-                if passed > nth {
-                    is_changed.set(true);
-                    change_password_of(&mut vault.borrow_mut().app, &password);
-                }
-            });
-            let outcome = world.ask.by(&world.device);
-            Device::at_no_points();
-            world.server.behave();
-            is_late[at] = !changed.get();
-            if is_late[at] {
-                continue;
-            }
-            assert_eq!(assert_done(&world.device, &outcome), (0, true), "{name} at {nth}");
-            world.own = new;
-            assert_kept(&format!("{name} at {nth}"), &world);
+    // Beside each other: every moment needs keys from several new passwords
+    let both = UPGRADE_AND_REPLACEMENT.map(|make| std::thread::spawn(move || {
+        let moments = (0..).take_while(|&nth| stays_when_changed_at(make, nth)).count();
+        assert!(moments > 2, "only {moments} moments");
+    }));
+    both.into_iter().for_each(|one| one.join().unwrap());
+}
+
+/// Change the vault's password at this moment after the commit. Whether there was such a moment
+fn stays_when_changed_at(make: fn() -> (&'static str, Chosen), nth: usize) -> bool {
+    let (name, mut world) = make();
+    let new = made_up();
+    let committed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen_it = committed.clone();
+    world.server.after(move |seen, answer| {
+        seen_it.fetch_or(seen.is(COMMIT), std::sync::atomic::Ordering::SeqCst);
+        answer
+    });
+    let (vault, password, changed) = (world.device.vault.clone(), new.clone(), std::rc::Rc::new(std::cell::Cell::new(false)));
+    let path = vault.borrow().path();
+    let conn = crate::db::Database::open_another(&path, crate::test_support::database_password()).unwrap();
+    let (is_changed, mut passed) = (changed.clone(), 0);
+    Device::at_points(move |_| {
+        let is_in = || SealedSyncRepository::new(conn.connection()).pending_key_id("50000000-0000-4000-8000-000000000000").unwrap().is_none();
+        if is_changed.get() || !committed.load(std::sync::atomic::Ordering::SeqCst) || is_in() {
+            return;
         }
-        if is_late == [true; 2] {
-            assert!(nth > 2, "only {nth} moments");
-            break;
+        passed += 1;
+        if passed > nth {
+            is_changed.set(true);
+            change_password_of(&mut vault.borrow_mut().app, &password);
         }
+    });
+    let outcome = world.ask.by(&world.device);
+    Device::at_no_points();
+    world.server.behave();
+    if changed.get() {
+        assert_eq!(assert_done(&world.device, &outcome), (0, true), "{name} at {nth}");
+        world.own = new;
+        assert_kept(&format!("{name} at {nth}"), &world);
     }
+    changed.get()
 }
 
 /// Change a vault's password as soon as the server has had a request like this.
