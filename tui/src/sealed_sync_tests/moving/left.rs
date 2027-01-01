@@ -391,6 +391,28 @@ fn the_files_of_a_copy_are_fetched_and_stored_one_by_one() {
     assert!(!log.windows(2).any(|two| two == ["fetched", "fetched"]), "{log:?}");
 }
 
+/// They stopped it while the files came, and then did without the copies. Nothing names those files, and each sync
+/// would look through the whole vault for who does.
+#[test]
+fn the_files_of_a_copy_that_was_never_made_do_not_stay() {
+    let world = OldWorld::new();
+    let files: Vec<Value> = (1..=3).map(|number| world.file(&id(50 + number), &format!("file {number}"))).collect();
+    world.there("note", BAD, "trip", json!({ "attachments": files }));
+    let left = left_of(world.ask().by(&world.device));
+    let (vault, cancelled) = (world.device.vault.clone(), world.device.link.cancelled.clone());
+    Device::at_points(move |_| {
+        let held: i64 = vault.borrow().conn().query_row("SELECT COUNT(*) FROM attachments", [], |row| row.get(0)).unwrap();
+        cancelled.store(held == 3, std::sync::atomic::Ordering::SeqCst);
+    });
+    assert_eq!(stop_of(&copying(&world, &left).by(&world.device)), (MoveStop::Sync(StopReason::Locked), false));
+    Device::at_no_points();
+    world.device.link.cancelled.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!((world.device.count("attachments"), world.device.count("notes")), (3, 0));
+    assert_eq!(assert_done(&world.device, &world.ask().agreeing(&left).by(&world.device)).0, left.len());
+    world.device.sync();
+    assert_eq!(world.device.count("attachments"), 0);
+}
+
 /// One made a copy and gave up, the other made the same one and moved the account.
 #[test]
 fn a_note_that_two_devices_copied_is_there_once_with_one_history_and_nobody_is_asked() {

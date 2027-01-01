@@ -543,3 +543,19 @@ fn what_another_device_did_to_the_key_since_an_owed_change_is_not_undone_by_an_u
     assert_eq!(stop_of(&Ask::upgrade(&new).by(&world.device)), (MoveStop::ForeignKey, false));
     assert_nothing_done(&world.server, &world.device);
 }
+
+/// Releases up to 1.6.2 noted what the server had without opening it. The account would be upgraded with none of its
+/// notes, under this vault's key.
+#[test]
+fn a_key_that_an_older_release_noted_is_not_taken_for_this_vaults() {
+    let (world, new) = (OldWorld::new(), made_up());
+    world.there("note", &id(1), "", json!({ "content": encrypted("groceries", &[9; 32]), "tags": [] }));
+    has_synced(&world.device, true);
+    world.wrap_key(&[9; 32], &made_up());
+    let seen = world.old(|old| old.wrapped().unwrap()["blob"].as_str().unwrap().to_string());
+    world.server.before(|seen| (seen.path.ends_with("wrapped-key") && seen.method == "PUT").then(|| Answer::refused(426)));
+    world.device.act(|vault| change_password_of(&mut vault.app, &new));
+    world.device.conn().execute("UPDATE sync_metadata SET server_key_seen = ?1, server_key_stale = 1", [CryptoService::new().hash(&seen)]).unwrap();
+    assert_eq!(stop_of(&Ask::upgrade(&new).by(&world.device)), (MoveStop::ForeignKey, false));
+    assert_nothing_done(&world.server, &world.device);
+}

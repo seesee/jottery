@@ -321,13 +321,13 @@ struct Present {
     key_updated_at: Option<String>,
     /// Of an account from before sealed sync
     master_key: Option<Zeroizing<[u8; 32]>>,
-    /// That isn't only this vault's own, taken for the account's: the password opened it there, or this vault has before
+    /// The password opened it there. Otherwise it's this vault's own, which is taken for the account's
     is_proven: bool,
 }
 
 /// A wrapped key that a change of this vault's password is to replace
 struct Owed {
-    /// It's the very one that this vault last knew, so its own key is in it. Otherwise it has seen none
+    /// It's the very one that this vault last knew. Otherwise it has seen none
     is_known: bool,
 }
 
@@ -638,8 +638,9 @@ impl<'a, 'e> Run<'a, 'e> {
             // for good, though its user has changed it
             (_, Some(_)) if !self.is_vaults_password(self.request.password)? => return Err(End::said(MoveResult::WrongPassword)),
             (Some(key), Some(_)) => (key, true),
-            // The server doesn't take the change, and may never do so again. It's this vault's key that is wrapped there
-            (None, Some(Owed { is_known })) if is_known || self.has_synced()? => (Zeroizing::new(*self.joiner.key), is_known),
+            // The server doesn't take the change, and may never do so again. By all that is known it's this vault's key that
+            // is wrapped there. But releases up to 1.6.2 noted another device's too, so it has to open something first
+            (None, Some(Owed { is_known })) if is_known || self.has_synced()? => (Zeroizing::new(*self.joiner.key), false),
             (None, Some(_)) => return Err(End::stopped(MoveStop::NoKey)),
         };
         self.present = Some(Present { wrapped_key: Some(found.blob), key_updated_at: found.updated_at, master_key: Some(master_key), is_proven });
@@ -778,7 +779,7 @@ impl<'a, 'e> Run<'a, 'e> {
                 return Err(End::stopped(MoveStop::ForeignKey));
             }
         }
-        for tries in 1.. {
+        for tries in 1..=MAX_STARTS {
             let started = self.start_move(take_over && tries == 1)?;
             if started.generation <= vault.generation {
                 return Err(SealedSyncError::UnreadableReply.into());

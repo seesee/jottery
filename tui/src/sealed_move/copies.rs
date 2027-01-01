@@ -201,7 +201,12 @@ impl Moving<'_, '_, '_> {
             };
             self.store(|| {
                 let attachments = AttachmentRepository::new(self.run.joiner.conn);
-                if attachments.is_held(to)? { Ok(()) } else { attachments.insert(&file) }
+                if attachments.is_held(to)? {
+                    return Ok(());
+                }
+                attachments.insert(&file)?;
+                // The note may never come, and the end of the next sync removes what nothing names then
+                self.run.sealed().free_file(to)
             })?;
             kept.push(to.to_string());
         }

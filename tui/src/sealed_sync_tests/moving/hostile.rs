@@ -252,6 +252,31 @@ fn whatever_goes_round_for_ever_has_an_end() {
     }
 }
 
+/// The key that is held here belongs to the move by its name, and doesn't fit it. Nor can another be kept for it.
+#[test]
+fn a_move_that_has_another_generation_each_time_has_an_end() {
+    let world = OldWorld::new();
+    world.there("note", &id(1), "groceries", json!({}));
+    world.server.before(|seen| seen.is(COMMIT).then(|| Answer::refused(503)));
+    world.ask().by(&world.device);
+    world.server.behave();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    world.server.after(move |seen, answer| {
+        let nth = count.fetch_add(1, Ordering::SeqCst);
+        if nth > 200 {
+            return Answer::refused(400); // Or it would never end
+        }
+        match seen.line().as_str() {
+            "POST vault/next" => changed(&answer, |started| started["generation"] = json!(100 + nth)),
+            "GET vault/next" => changed(&answer, |list| (list["items"], list["blobs"]) = (json!([]), json!([]))),
+            _ => answer,
+        }
+    });
+    assert_eq!(stop_of(&world.ask().by(&world.device)), (MoveStop::Sync(StopReason::UnreadableReply), false));
+    assert!(asked.load(Ordering::SeqCst) < 30, "{asked:?} requests");
+}
+
 /// The copy gets further each time, so that isn't what ends it.
 #[test]
 fn an_account_that_lacks_another_file_at_each_commit_ends_after_a_hundred() {

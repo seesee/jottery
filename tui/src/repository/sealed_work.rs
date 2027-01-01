@@ -188,9 +188,9 @@ impl SealedSyncRepository<'_> {
         Ok(part)
     }
 
-    /// A note that named this file was removed. The end of the next sync looks whether anything else
-    /// names it.
-    pub(super) fn free_file(&self, id: &str) -> Result<()> {
+    /// A note that named this file was removed, or is still to come. The end of the next sync looks whether
+    /// anything else names it.
+    pub fn free_file(&self, id: &str) -> Result<()> {
         self.conn.execute("INSERT OR IGNORE INTO freed_files (id) VALUES (?1)", params![id])?;
         Ok(())
     }

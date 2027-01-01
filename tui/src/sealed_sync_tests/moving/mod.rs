@@ -187,9 +187,14 @@ impl OldWorld {
 
     /// Have the account's key be under this password.
     pub fn wrap(&self, password: &str) {
+        self.wrap_key(&self.key, password);
+    }
+
+    /// The same with a key of its own
+    pub fn wrap_key(&self, key: &[u8; 32], password: &str) {
         let crypto = CryptoService::new();
         let wrapping_key = crypto.derive_wrapping_key(password, &self.on_server.user_id).unwrap();
-        let blob = serde_json::to_string(&crypto.wrap_master_key(&wrapping_key, &self.key).unwrap()).unwrap();
+        let blob = serde_json::to_string(&crypto.wrap_master_key(&wrapping_key, key).unwrap()).unwrap();
         self.old(|old| old.wrap(json!({ "blob": blob, "kdfVersion": WRAPPING_KDF_VERSION, "kdfIterations": WRAPPING_ITERATIONS })));
     }
 
