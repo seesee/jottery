@@ -134,8 +134,9 @@ mod tests {
             for reply in replies {
                 let Ok((mut stream, _)) = listener.accept() else { return };
                 let Some(request) = crate::test_support::read_request(&mut stream) else { continue };
-                let _ = stream.write_all(reply.as_bytes());
+                // First, or whoever has the answer could look before it's noted
                 let _ = sender.send((request.line(), request.body));
+                let _ = stream.write_all(reply.as_bytes());
             }
         });
 

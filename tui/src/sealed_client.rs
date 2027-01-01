@@ -926,8 +926,9 @@ mod tests {
             std::thread::spawn(move || {
                 while let Ok((mut stream, _)) = listener.accept() {
                     let Some(request) = read_request(&mut stream) else { continue };
+                    // First, or whoever has the answer could look before it's noted
+                    let _ = seen.send(request.clone());
                     answer(&request, &mut stream);
-                    let _ = seen.send(request);
                 }
             });
             Self { endpoint, requests, is_cancelled: Arc::default() }
@@ -952,7 +953,7 @@ mod tests {
             SealedClient::with_limits(&self.endpoint, api_key(), self.is_cancelled.clone(), limits).unwrap()
         }
 
-        /// What came in so far. The reply to the last request may be read before it is here
+        /// What came in so far
         fn seen(&self, count: usize) -> Vec<Request> {
             let seen: Vec<Request> = (0..count).map(|_| self.requests.recv().unwrap()).collect();
             assert!(self.requests.try_recv().is_err(), "more than {count} requests");

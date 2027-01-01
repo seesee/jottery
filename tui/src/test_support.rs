@@ -40,6 +40,7 @@ pub fn text_of(buffer: &ratatui::buffer::Buffer) -> String {
 }
 
 /// An HTTP request as a stub server received it.
+#[derive(Clone)]
 pub struct Request {
     pub method: String,
     pub path: String,
