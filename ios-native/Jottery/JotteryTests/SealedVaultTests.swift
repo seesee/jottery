@@ -1117,7 +1117,8 @@ struct SealedVaultTests {
         try sync.beginAccount(userId: MadeUp.userId)
         let pending = PendingKey(purpose: .first, syncKey: ChangeVault.syncKey, keyId: ChangeVault.syncKeys.keyId, generation: 1)
         let before = try #require(state.keyManager.masterKey)
-        try await sync.db.dbPool.write { try SyncRepository.savePendingKey(pending, key: before, in: $0) }
+        let lock = try EncryptionRepository(db: sync.db).lock()
+        try await sync.db.dbPool.write { try SyncRepository.savePendingKey(pending, key: before, lock: lock, in: $0) }
         try await state.changePassword(currentPassword: MadeUp.password, newPassword: MadeUp.nextPassword)
         let after = try #require(state.keyManager.masterKey)
         #expect(try sync.pendingKey(key: after)?.syncKey == ChangeVault.syncKey)
@@ -1208,10 +1209,33 @@ struct SealedVaultTests {
     @Test func whatAnotherCallHasMadeMeanwhileIsStillKnown() throws {
         let device = try emptyAccount()
         try device.pend(ChangeVault.syncKey, .first, generation: 1, made: MadeKeys().adding("first"))
-        try device.write { try SyncRepository.willSend("second", over: "first", ofPending: ChangeVault.syncKeys.keyId, in: $0) }
-        try device.write { try SyncRepository.willSend("third", over: "first", ofPending: ChangeVault.syncKeys.keyId, in: $0) }
+        let (lock, id) = (try EncryptionRepository(db: device.db).lock(), ChangeVault.syncKeys.keyId)
+        try device.write { try SyncRepository.willSend("second", over: "first", ofPending: id, lock: lock, in: $0) }
+        try device.write { try SyncRepository.willSend("third", over: "first", ofPending: id, lock: lock, in: $0) }
         let made = try #require(try device.sync.pendingKey(key: key)?.made)
         #expect(["first", "second", "third"].allSatisfy(made.contains) && made.digests.count == 3)
+    }
+
+    /// The password was changed while the key was being wrapped with the one of before. What is owed is under
+    /// the one of now, and stays.
+    @Test func nothingIsStoredOfAPendingKeyUnderAPasswordThatWasGivenUp() throws {
+        let device = try emptyAccount()
+        let vault = EncryptionRepository(db: device.db)
+        try device.pend(ChangeVault.syncKey, .first, generation: 1, made: MadeKeys().adding("first"))
+        let (lock, id) = (try vault.lock(), ChangeVault.syncKeys.keyId)
+        let pending = try #require(try device.sync.pendingKey(key: key))
+        var changed = lock
+        changed.deviceSalt = "another"
+        try vault.store(changed)
+        try device.write { try SyncRepository.owe(SyncKeyRewrapped(pendingKeyId: id, wrapped: "of now"), in: $0) }
+        let before = try device.read { try Row.fetchOne($0, sql: "SELECT * FROM sealed_move") }
+        #expect(throws: VaultLockChanged.self) {
+            try device.write { try SyncRepository.willSend("of before", over: "first", ofPending: id, lock: lock, in: $0) }
+        }
+        #expect(throws: VaultLockChanged.self) {
+            try device.write { try SyncRepository.savePendingKey(pending, sending: "of before", key: key, lock: lock, in: $0) }
+        }
+        #expect(try device.read { try Row.fetchOne($0, sql: "SELECT * FROM sealed_move") } == before)
     }
 
     /// The password at hand was the vault's when the user confirmed the repair.
@@ -1425,6 +1449,7 @@ private extension SealedDevice {
         let pending = PendingKey(
             purpose: purpose, syncKey: syncKey, keyId: try SyncKeys(syncKey: syncKey).keyId, generation: generation, made: made
         )
-        try write { try SyncRepository.savePendingKey(pending, key: Self.key, in: $0) }
+        let lock = try EncryptionRepository(db: db).lock()
+        try write { try SyncRepository.savePendingKey(pending, key: Self.key, lock: lock, in: $0) }
     }
 }

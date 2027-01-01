@@ -190,13 +190,14 @@ struct SealedVaultService: Sendable {
             purpose: .first, syncKey: syncKey, keyId: try SyncKeys(syncKey: syncKey).keyId, generation: generation
         )
         try write { [pending] db in
+            // First, as only then the key at hand opens what is stored
             try SyncRepository.requireLock(lock, in: db)
             // Of two keys, the server could take the one that isn't kept
             let stored = try SyncRepository.pendingKey(key: key, in: db)
             guard stored?.keyId == earlier?.keyId else { throw AppStateError.vaultBusy }
             var next = pending
             if kept != nil, let stored { next.made = stored.made }
-            try SyncRepository.savePendingKey(next, sending: wrapped, key: key, in: db)
+            try SyncRepository.savePendingKey(next, sending: wrapped, key: key, lock: lock, in: db)
         }
         pending.made = MadeKeys().adding(wrapped)
 
@@ -263,9 +264,8 @@ struct SealedVaultService: Sendable {
                 wrapped = try await Self.wrap(pending.syncKey, password: password, userId: userId, generation: pending.generation)
                 made = (pending, wrapped)
             }
-            try write { db in
-                try SyncRepository.requireLock(lock, in: db)
-                try SyncRepository.willSend(wrapped, over: there.wrapped, ofPending: pending.keyId, in: db)
+            try write {
+                try SyncRepository.willSend(wrapped, over: there.wrapped, ofPending: pending.keyId, lock: lock, in: $0)
             }
             do {
                 let time = try await client.putKey(

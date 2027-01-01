@@ -180,10 +180,13 @@ extension SyncRepository {
     // MARK: - The pending key
 
     /// Hold a key until it's known whether the account has it. What an earlier one was for is over. `wrapped`
-    /// is what is about to be sent of it: until the server is known to have that, it's owed it.
+    /// is what is about to be sent of it: until the server is known to have that, it's owed it. `lock` is the
+    /// vault's that gave `key`, and that the password of `wrapped` opened. Throws `VaultLockChanged` if the
+    /// vault has another by now.
     static func savePendingKey(
-        _ pending: PendingKey, sending wrapped: String? = nil, key: SymmetricKey, in db: Database
+        _ pending: PendingKey, sending wrapped: String? = nil, key: SymmetricKey, lock: EncryptionMetadata, in db: Database
     ) throws {
+        try requireLock(lock, in: db)
         let stored = try CryptoService.serializeEncryptedJSON(CryptoService.encrypt(pending.syncKey, key: key))
         try discardPendingKey(in: db)
         let made = wrapped.map(pending.made.adding) ?? pending.made
@@ -194,8 +197,13 @@ extension SyncRepository {
     }
 
     /// The pending key is about to be sent wrapped anew, over `there`, which this device made as well. Its
-    /// move goes on as it was. However many of these fail, `there` is still known to be this device's.
-    static func willSend(_ wrapped: String, over there: String, ofPending keyId: String, in db: Database) throws {
+    /// move goes on as it was. However many of these fail, `there` is still known to be this device's. Throws
+    /// `VaultLockChanged` if the vault has another lock by now than the one that the password opened: what it's
+    /// owed then is wrapped with the password of now.
+    static func willSend(
+        _ wrapped: String, over there: String, ofPending keyId: String, lock: EncryptionMetadata, in db: Database
+    ) throws {
+        try requireLock(lock, in: db)
         let made = MadeKeys(stored: try String.fetchOne(
             db, sql: "SELECT made_keys FROM sealed_move WHERE key_id = ?", arguments: [keyId]
         ))
