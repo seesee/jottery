@@ -30,6 +30,7 @@ export type JoinStop = StopReason
  * `isIn`: whether this device is in the account all the same, by this try or an earlier one, and if
  * only by a key that the account had before. Nothing of version 1 syncs then, and the next sync, or
  * `join` if it needs the key, goes on with what is left.
+ * `isInNow`: in by the key that the account has now, as far as the server last said. Nothing is needed of a person then
  * `hasOwnKey`: this device made the account's key itself, and can join with it, see `joinWithOwnKey`
  */
 export type JoinResult =
@@ -40,7 +41,7 @@ export type JoinResult =
   | { state: 'wrongPassword'; isIn: boolean; hasOwnKey?: true }
   | { state: 'syncIsRunning'; isIn: boolean }
   /** `sync` says what the last one did, if one ran last */
-  | { state: 'stopped'; reason: JoinStop; isIn: boolean; hasOwnKey?: true; retryAfterSeconds?: number; error?: unknown; sync?: SealedOutcome };
+  | { state: 'stopped'; reason: JoinStop; isIn: boolean; isInNow?: true; hasOwnKey?: true; retryAfterSeconds?: number; error?: unknown; sync?: SealedOutcome };
 
 type Unfinished<Of> = Of extends { isIn: boolean } ? Omit<Of, 'isIn'> : Of;
 /** The same before it is known whether this device is in */
@@ -102,12 +103,19 @@ export const inThisTurn: Turn = run => run();
 type Entering = (asker: Joiner, found: AccountSituation) => Promise<Answer | undefined>;
 
 async function untilJoined(turn: Turn, enterIt: Entering): Promise<JoinResult> {
-  const answer = await tryToJoin(turn, enterIt);
+  const last: Last = { vault: null };
+  const answer = await tryToJoin(turn, enterIt, last);
   // The account can be given another key after this device entered it, and what comes then may fail
-  return answer.state === 'joined' ? answer : { ...answer, isIn: await syncRepository.isJoined() };
+  if (answer.state === 'joined') return answer;
+  const device = await syncRepository.getSealedDevice();
+  const isInNow = answer.state === 'stopped' && !!device && last.vault?.state === 'ready' && last.vault.generation === device.generation && last.vault.keyId === device.keyId;
+  return { ...answer, isIn: !!device, ...(isInNow && { isInNow }) };
 }
 
-async function tryToJoin(turn: Turn, enterIt: Entering): Promise<Answer> {
+/** What the server last said of the account. Null if that is over, or it never said */
+interface Last { vault: AccountSituation['vault'] }
+
+async function tryToJoin(turn: Turn, enterIt: Entering, last: Last): Promise<Answer> {
   try {
     const result = await turn(async () => {
       for (let tries = 1; ; tries++) {
@@ -115,12 +123,14 @@ async function tryToJoin(turn: Turn, enterIt: Entering): Promise<Answer> {
         const { userId, ...asker } = await ownConnection();
         if (!userId) return { state: 'stopped', reason: 'unknownUser' } as const;
         const found = await readSituation(asker);
+        last.vault = found.vault;
         if (found.situation !== 'current') {
           const refusal = await enterIt({ ...asker, userId }, found);
           // For the key before this one it was right
           if (refusal) return refusal.state === 'wrongPassword' && tries > 1 ? { ...refusal, state: 'needsPassword' } as const : refusal;
         }
         const sync = await syncInTurn(asker.server);
+        if (sync.stopped && Object.values(STOPS).includes(sync.stopped)) last.vault = null; // the account is another by now
         if (sync.stopped !== 'needsKey' || tries === MAX_TRIES) return await resultOf(sync);
       }
     });

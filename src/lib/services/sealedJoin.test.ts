@@ -440,6 +440,7 @@ describe('another key while it joins', () => {
     const stopped = await join(PASSWORD);
     expect(stopped).toMatchObject(result);
     expect(stopped).not.toHaveProperty('sync'); // it didn't get to another
+    expect(stopped).not.toHaveProperty('isInNow'); // so that nobody is told that it has the key
     expect(await device()).toMatchObject({ generation: 1, joinStage: 'pull' });
   });
 
@@ -447,7 +448,7 @@ describe('another key while it joins', () => {
     vault.server.before = async () => lost();
     expect(await join(PASSWORD)).toEqual({ state: 'stopped', reason: 'offline', isIn: false });
     vault.server.before = async ({ path }) => path === '/api/v2/sync/pull' ? lost() : undefined;
-    expect(await join(PASSWORD)).toMatchObject({ state: 'stopped', reason: 'offline', isIn: true });
+    expect(await join(PASSWORD)).toMatchObject({ state: 'stopped', reason: 'offline', isIn: true, isInNow: true });
     vault.server.before = async () => lost();
     for (const again of [() => join(PASSWORD), () => join(), () => joinWithOwnKey()]) {
       expect(await again()).toEqual({ state: 'stopped', reason: 'offline', isIn: true });
@@ -459,7 +460,9 @@ describe('another key while it joins', () => {
 
   it('a server that is emptied: it stops with that, and keeps everything here', async () => {
     atThePull(async () => vault.server.empty(vault.account));
-    expect(await join(PASSWORD)).toMatchObject({ state: 'stopped', reason: 'serverEmpty', sync: { stopped: 'serverEmpty' } });
+    const stopped = await join(PASSWORD);
+    expect(stopped).toMatchObject({ state: 'stopped', reason: 'serverEmpty', sync: { stopped: 'serverEmpty' } });
+    expect(stopped).not.toHaveProperty('isInNow');
     expect(await getDB().get(STORES.NOTES, ID(1))).toMatchObject({ id: ID(1) });
     expect(theirs().items.size).toBe(0);
   });

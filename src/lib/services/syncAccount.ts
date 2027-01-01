@@ -226,7 +226,7 @@ function setStopped({ reason, retryAfterSeconds }: { reason: JoinStop; retryAfte
 /** What is left to ask after a try, which is nothing if this device is in and has the key */
 async function needAfter(asker: Asker, situation: 'needsKey' | 'committed', result?: JoinResult): Promise<AccountNeed> {
   if (result?.state === 'joined') return NONE;
-  if (result?.state === 'stopped' && result.isIn && !('hasOwnKey' in result && result.hasOwnKey)) return NONE;
+  if (result?.state === 'stopped' && result.isInNow) return NONE;
   const isIn = result ? result.isIn : asker.joining !== undefined;
   const { movedBy } = (await syncRepository.getMetadata())?.account ?? {};
   const why = situation === 'committed' ? 'own' : asker.joining !== undefined ? 'replaced' : 'upgraded';
@@ -252,7 +252,7 @@ async function settle(result: JoinResult): Promise<JoinResult> {
   const need = get(accountNeed);
   if (result.state === 'joined') {
     await look();
-  } else if (result.state === 'stopped' && result.isIn && !result.hasOwnKey) {
+  } else if (result.state === 'stopped' && result.isInNow) {
     accountNeed.set(NONE);
   } else if (need.kind === 'password') {
     accountNeed.set({

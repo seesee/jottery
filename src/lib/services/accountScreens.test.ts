@@ -104,15 +104,16 @@ describe('what is said after a password', () => {
     ['in, with one password', { state: 'joined', sync: {} }, { isOver: true, tone: 'success', text: { key: 'accountSync.join.done' } }],
     ['in, with two', { state: 'joined', sync: {}, passwordDiffers: true }, { isOver: true, tone: 'success', text: { key: 'accountSync.join.doneDiffers' } }],
     ['wrong, and nothing has changed', { state: 'wrongPassword', isIn: false }, { isOver: false, wrong: 'accountSync.join.wrong' }],
-    ['wrong, but the device is in already', { state: 'wrongPassword', isIn: true }, { isOver: false, wrong: 'accountSync.join.almost' }],
+    ['wrong, though the device is in under the key of before', { state: 'wrongPassword', isIn: true }, { isOver: false, wrong: 'accountSync.join.wrong' }],
     ['another key by now', { state: 'needsPassword', isIn: false }, { isOver: false, wrong: 'accountSync.join.almost' }],
-    ['the rest comes with the next sync', { state: 'stopped', reason: 'offline', isIn: true }, { isOver: true, tone: 'info', text: { key: 'accountSync.join.goesOn' } }],
+    ['the rest comes with the next sync', { state: 'stopped', reason: 'offline', isIn: true, isInNow: true }, { isOver: true, tone: 'info', text: { key: 'accountSync.join.goesOn' } }],
+    ['stopped, and it has only the key of before', { state: 'stopped', reason: 'offline', isIn: true }, { isOver: false, stop: 'offline' }],
     ['stopped, and it has the key itself', { state: 'stopped', reason: 'offline', isIn: true, hasOwnKey: true }, { isOver: false, stop: 'offline' }],
     ['stopped before anything', { state: 'stopped', reason: 'busy', isIn: false }, { isOver: false, stop: 'busy' }],
     ['another window syncs', { state: 'syncIsRunning', isIn: false }, { isOver: false, stop: 'alreadySyncing' }],
   ])('%s', (_name, result, said) => expect(sayOf(result as UploadAnswer)).toEqual(said));
-  it('a wrong one for this device is called that', () =>
-    expect(sayOf({ state: 'wrongPassword', isIn: false }, 'vault')).toEqual({ isOver: false, wrong: 'accountSync.join.wrongHere' }));
+  it.each([false, true])('a wrong one for this device is called that, in the account or not: %s', isIn =>
+    expect(sayOf({ state: 'wrongPassword', isIn }, 'vault')).toEqual({ isOver: false, wrong: 'accountSync.join.wrongHere' }));
 });
 
 describe('what can\'t be converted', () => {

@@ -247,7 +247,7 @@ async function settleDone(
     case 'wrongPassword': return ask('account', await isNotTheVaults(move.password));
     case 'syncIsRunning': return end({ purpose, step: 'stopped', reason: 'alreadySyncing', isDone: true });
     // It has the key, so the next sync goes on with what is left
-    case 'stopped': return join.isIn ? done() : end({ purpose, step: 'stopped', reason: join.reason, isDone: true });
+    case 'stopped': return join.isInNow ? done() : end({ purpose, step: 'stopped', reason: join.reason, isDone: true });
   }
 }
 

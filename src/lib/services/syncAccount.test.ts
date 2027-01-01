@@ -228,6 +228,18 @@ describe('another device has replaced the key', () => {
     expect(get(syncStopped)).toMatchObject({ reason: 'needsKey' });
     expect(await lookAtAccount(PASSWORD)).toMatchObject({ kind: 'password', why: 'replaced', isIn: true });
   });
+
+  it.each<[string, (vault: JoinedVault) => void, string]>([
+    ['the server can\'t be reached just then', vault => { vault.server.before = async () => { throw new TypeError('offline'); }; }, 'offline'],
+    ['no password opens the new key', vault => { vault.server.vaultOf(vault.account).wrappedKey = 'opaque'; }, 'unreadableKey'],
+  ])('goes on asking if %s: this device has only the old key', async (_name, act, reason) => {
+    const vault = await sealedWorld();
+    await replacedElsewhere(vault, OTHER_PASSWORD);
+    await lookAtAccount(PASSWORD);
+    act(vault);
+    expect(await joinAccount(OTHER_PASSWORD)).toMatchObject({ state: 'stopped', reason });
+    expect(get(accountNeed)).toMatchObject({ kind: 'password', trouble: reason });
+  });
 });
 
 describe('the server\'s notes were deleted', () => {

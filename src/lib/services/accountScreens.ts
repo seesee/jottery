@@ -188,11 +188,11 @@ export type Said =
 export function sayOf(result: UploadAnswer, asked: 'account' | 'vault' = 'account'): Said {
   switch (result.state) {
     case 'joined': return { isOver: true, tone: 'success', text: own(result.passwordDiffers ? 'join.doneDiffers' : 'join.done') };
-    case 'wrongPassword': return { isOver: false, wrong: `accountSync.join.${result.isIn ? 'almost' : asked === 'vault' ? 'wrongHere' : 'wrong'}` };
+    case 'wrongPassword': return { isOver: false, wrong: `accountSync.join.${asked === 'vault' ? 'wrongHere' : 'wrong'}` };
     case 'needsPassword': return { isOver: false, wrong: 'accountSync.join.almost' };
     case 'syncIsRunning': return { isOver: false, stop: 'alreadySyncing' };
     // The next sync goes on with it, and says by itself what is in its way
-    case 'stopped': return result.isIn && !result.hasOwnKey ? { isOver: true, tone: 'info', text: own('join.goesOn') } : { isOver: false, stop: result.reason };
+    case 'stopped': return result.isInNow ? { isOver: true, tone: 'info', text: own('join.goesOn') } : { isOver: false, stop: result.reason };
   }
 }
 
