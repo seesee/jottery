@@ -369,6 +369,9 @@ impl Database {
 
 }
 
+/// What a change of the vault's password needs on the disk besides the file
+const ROOM_TO_WORK: u64 = 4_000_000;
+
 /// Why a vault couldn't be given another password, or be opened, for the person to read.
 #[derive(Debug, thiserror::Error)]
 pub enum PasswordNotChanged {
@@ -388,11 +391,14 @@ impl PasswordNotChanged {
             return error;
         }
         // SQLCipher doesn't say what made a rekey fail
-        let reason = Self::given_by(&error, path).unwrap_or_else(|| {
-            let needed = Self::space_needed(path);
-            if path.and_then(free_space).is_some_and(|free| free < needed) { Self::no_space(needed) } else { Self::DiskError }
-        });
+        let reason = Self::given_by(&error, path).unwrap_or_else(|| Self::of_the_disk(path));
         error.context(reason)
+    }
+
+    /// A full disk can also show as an error of reading or writing
+    fn of_the_disk(path: Option<&Path>) -> Self {
+        let needed = Self::space_needed(path);
+        if path.and_then(free_space).is_some_and(|free| free < needed) { Self::no_space(needed) } else { Self::DiskError }
     }
 
     /// The reason that an error of the database at `path` gives itself, if it's one of these.
@@ -401,16 +407,16 @@ impl PasswordNotChanged {
         match error.sqlite_error_code()? {
             ErrorCode::DiskFull => Some(Self::no_space(Self::space_needed(path))),
             ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked => Some(Self::InUse),
-            ErrorCode::SystemIoFailure => Some(Self::DiskError),
+            ErrorCode::SystemIoFailure => Some(Self::of_the_disk(path)),
             _ => None,
         }
     }
 
-    /// The whole file goes into the journal when it's to be encrypted again.
+    /// When the file is to be encrypted again, all of it goes into the journal, and into the file once
+    /// more.
     fn space_needed(path: Option<&Path>) -> u64 {
-        path.filter(|_| Database::encrypts_files())
-            .and_then(|path| std::fs::metadata(path).ok())
-            .map_or(0, |file| file.len() + file.len() / 100)
+        let file = path.filter(|_| Database::encrypts_files()).and_then(|path| std::fs::metadata(path).ok());
+        file.map_or(0, |file| 2 * file.len()) + ROOM_TO_WORK
     }
 
     fn no_space(needed: u64) -> Self {
@@ -419,15 +425,28 @@ impl PasswordNotChanged {
 }
 
 /// How many bytes there's room for where this file is, if the system says.
-fn free_space(path: &Path) -> Option<u64> {
+pub(crate) fn free_space(path: &Path) -> Option<u64> {
     #[cfg(test)]
     if let Some(free) = FREE_SPACE.get() {
-        return Some(free);
+        return free;
     }
     #[cfg(unix)]
-    {
+    let path = {
         use std::os::unix::ffi::OsStrExt;
-        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?
+    };
+    // `statvfs` counts blocks in 32 bits there, which is too few for a large disk
+    #[cfg(target_os = "macos")]
+    {
+        let mut disk = std::mem::MaybeUninit::<libc::statfs>::uninit();
+        if unsafe { libc::statfs(path.as_ptr(), disk.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        let disk = unsafe { disk.assume_init() };
+        Some(disk.f_bavail * u64::from(disk.f_bsize))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
         let mut disk = std::mem::MaybeUninit::<libc::statvfs>::uninit();
         if unsafe { libc::statvfs(path.as_ptr(), disk.as_mut_ptr()) } != 0 {
             return None;
@@ -447,8 +466,8 @@ fn free_space(path: &Path) -> Option<u64> {
 
 #[cfg(test)]
 thread_local! {
-    /// What a test has the disk of this thread say of its free space
-    pub static FREE_SPACE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// What a test has the disk of this thread say of its free space, if it says anything
+    pub static FREE_SPACE: std::cell::Cell<Option<Option<u64>>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]

@@ -47,7 +47,7 @@ password:
   change_unfinished: "Das Passwort ist richtig, aber die Änderung konnte nicht abgeschlossen werden. %{reason} Geben Sie es danach noch einmal ein."
   change_no_space: "Auf dem Datenträger ist zu wenig Platz frei: Etwa %{size} MB werden gebraucht."
   change_in_use: "Ein anderes Programm benutzt den Tresor."
-  change_disk_error: "Der Datenträger hat bei der Datei des Tresors einen Fehler gemeldet."
+  change_disk_error: "Der Datenträger hat bei der Datei des Tresors einen Fehler gemeldet. Vielleicht ist er fast voll oder beschädigt."
   wrong_or_cut_off: "Dieses Passwort öffnet den Tresor nicht. Falls eine Passwortänderung unterbrochen wurde, versuchen Sie das andere Passwort, das alte oder das neue."
   change_cut_off_command: "Eine Passwortänderung wurde unterbrochen: Dieses Passwort öffnet die Datei des Tresors, die Notizen haben aber schon das neue. Um die Änderung abzuschließen, starten Sie jottery ohne Befehl und geben Sie dieses Passwort und danach das neue ein."
   change_finished: "Passwortänderung abgeschlossen: Ab jetzt gilt das neue Passwort."

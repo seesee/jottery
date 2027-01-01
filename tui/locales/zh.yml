@@ -47,7 +47,7 @@ password:
   change_unfinished: "密码正确，但未能完成更改。%{reason}解决后请再次输入。"
   change_no_space: "磁盘可用空间不足：大约需要 %{size} MB。"
   change_in_use: "另一个程序正在使用保险库。"
-  change_disk_error: "磁盘报告保险库文件出错。"
+  change_disk_error: "磁盘报告保险库文件出错。磁盘可能快满了，或已损坏。"
   wrong_or_cut_off: "该密码无法打开保险库。如果密码更改曾被中断，请尝试另一个密码（旧密码或新密码）。"
   change_cut_off_command: "密码更改曾被中断：此密码可以打开保险库文件，但笔记已在使用新密码。要完成更改，请不带命令启动 jottery，先输入此密码，再输入新密码。"
   change_finished: "密码更改已完成：现在使用新密码打开笔记。"

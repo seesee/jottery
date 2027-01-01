@@ -47,7 +47,7 @@ password:
   change_unfinished: "Het wachtwoord is juist, maar de wijziging kon niet worden afgerond. %{reason} Voer het daarna opnieuw in."
   change_no_space: "Er is te weinig vrije ruimte op de schijf: ongeveer %{size} MB is nodig."
   change_in_use: "Een ander programma gebruikt de kluis."
-  change_disk_error: "De schijf meldde een fout bij het bestand van de kluis."
+  change_disk_error: "De schijf meldde een fout bij het bestand van de kluis. Misschien is hij bijna vol of beschadigd."
   wrong_or_cut_off: "Dat wachtwoord opent de kluis niet. Is een wachtwoordwijziging onderbroken, probeer dan het andere wachtwoord, het oude of het nieuwe."
   change_cut_off_command: "Een wachtwoordwijziging is onderbroken: dit wachtwoord opent het bestand van de kluis, maar de notities hebben het nieuwe al. Start jottery zonder opdracht en voer dit wachtwoord en daarna het nieuwe in om de wijziging af te ronden."
   change_finished: "Wijziging afgerond: vanaf nu geldt het nieuwe wachtwoord."

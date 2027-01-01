@@ -383,9 +383,9 @@ fn reasons() -> [String; 3] {
     [no_space(), t!("password.change_in_use").to_string(), t!("password.change_disk_error").to_string()]
 }
 
-/// For a vault as small as the ones here.
+/// For a vault as small as the ones here: twice its size, and room to work in
 fn no_space() -> String {
-    t!("password.change_no_space", size = 1).to_string()
+    t!("password.change_no_space", size = if Database::encrypts_files() { 5 } else { 4 }).to_string()
 }
 
 /// The disk refuses one thing, or everything from then on. Whatever that was, the file opens
@@ -457,7 +457,7 @@ fn a_rekey_that_fails_without_a_reason_is_put_down_to_a_full_disk_if_it_is_full(
         return;
     }
     let (old, new) = (quick_password(), quick_password());
-    for (free, expected) in [(None, t!("password.change_disk_error").to_string()), (Some(1000), no_space())] {
+    for (free, expected) in [(None, t!("password.change_disk_error").to_string()), (Some(Some(1000)), no_space())] {
         let home = tempfile::tempdir().unwrap();
         let db = large_file(&home.path().join("test.db"), &old);
         let mut journalled = 0;
@@ -472,6 +472,42 @@ fn a_rekey_that_fails_without_a_reason_is_put_down_to_a_full_disk_if_it_is_full(
 
         assert!(changed.is_err_and(|e| e.to_string() == expected), "{free:?}");
     }
+}
+
+/// An error of the disk that gives itself away as one can come from a full disk as well.
+#[test]
+fn an_error_of_the_disk_is_put_down_to_its_being_full_if_it_is() {
+    use crate::db::PasswordNotChanged;
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("test.db");
+    std::fs::write(&path, vec![0; 3_000_000]).unwrap();
+    let needed = if Database::encrypts_files() { 10_000_000 } else { 4_000_000 };
+    let of = |code| anyhow::Error::from(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None));
+    let full = || t!("password.change_no_space", size = needed / 1_000_000).to_string();
+    let broken = || t!("password.change_disk_error").to_string();
+    for (code, free, expected) in [
+        (rusqlite::ffi::SQLITE_IOERR, Some(needed - 1), full()), (rusqlite::ffi::SQLITE_IOERR_WRITE, Some(0), full()),
+        (rusqlite::ffi::SQLITE_IOERR, Some(needed), broken()), (rusqlite::ffi::SQLITE_IOERR, None, broken()),
+        (rusqlite::ffi::SQLITE_FULL, Some(u64::MAX), full()),
+    ] {
+        crate::db::FREE_SPACE.set(Some(free));
+        let reason = PasswordNotChanged::given_by(&of(code), Some(&path));
+        crate::db::FREE_SPACE.set(None);
+        assert_eq!(reason.map(|reason| reason.to_string()), Some(expected), "{code} {free:?}");
+    }
+}
+
+/// A disk of some terabytes has more blocks than 32 bits can count.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_free_space_of_a_large_disk_is_read_in_full() {
+    let home = tempfile::tempdir().unwrap();
+    let said = std::process::Command::new("/bin/df").args(["-k", home.path().to_str().unwrap()]).output().unwrap();
+    let said = String::from_utf8(said.stdout).unwrap();
+    let said: u64 = said.lines().nth(1).unwrap().split_whitespace().nth(3).unwrap().parse().unwrap();
+    let read = crate::db::free_space(&home.path().join("test.db")).unwrap_or(0).max(crate::db::free_space(home.path()).unwrap()) / 1024;
+    // Others write there meanwhile
+    assert!(read.abs_diff(said) < 20_000_000, "{read} {said}");
 }
 
 /// Another copy of the program is part-way through a write, or through reading. SQLCipher

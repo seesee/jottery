@@ -47,7 +47,7 @@ password:
   change_unfinished: "La password è giusta, ma non è stato possibile completare il cambio. %{reason} Una volta risolto, inseriscila di nuovo."
   change_no_space: "Non c'è abbastanza spazio libero sul disco: servono circa %{size} MB."
   change_in_use: "Un altro programma sta usando l'archivio."
-  change_disk_error: "Il disco ha segnalato un errore con il file dell'archivio."
+  change_disk_error: "Il disco ha segnalato un errore con il file dell'archivio. Forse è quasi pieno o danneggiato."
   wrong_or_cut_off: "Questa password non apre l'archivio. Se un cambio di password è stato interrotto, prova con l'altra, la vecchia o la nuova."
   change_cut_off_command: "Un cambio di password è stato interrotto: questa password apre il file dell'archivio, ma le note hanno già quella nuova. Per completare il cambio, avvia jottery senza alcun comando e inserisci questa password e poi quella nuova."
   change_finished: "Cambio di password completato: ora vale la nuova password."

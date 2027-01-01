@@ -47,7 +47,7 @@ password:
   change_unfinished: "Le mot de passe est correct, mais le changement n'a pas pu être terminé. %{reason} Entrez-le à nouveau une fois le problème résolu."
   change_no_space: "Il n'y a pas assez d'espace libre sur le disque : il faut environ %{size} Mo."
   change_in_use: "Un autre programme utilise le coffre."
-  change_disk_error: "Le disque a signalé une erreur avec le fichier du coffre."
+  change_disk_error: "Le disque a signalé une erreur avec le fichier du coffre. Il est peut-être presque plein, ou endommagé."
   wrong_or_cut_off: "Ce mot de passe n'ouvre pas le coffre. Si un changement de mot de passe a été interrompu, essayez l'autre, l'ancien ou le nouveau."
   change_cut_off_command: "Un changement de mot de passe a été interrompu : ce mot de passe ouvre le fichier du coffre, mais les notes ont déjà le nouveau. Pour terminer le changement, lancez jottery sans commande, puis entrez ce mot de passe et ensuite le nouveau."
   change_finished: "Changement terminé : vos notes s'ouvrent avec le nouveau mot de passe."
