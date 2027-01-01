@@ -543,12 +543,12 @@ fn sync_by_itself(person: &Person) {
 }
 
 /// It went on by itself, with no dialogue, and the server was gone from the switch on, or a little later. The next
-/// sync finds that it's done, and the person hears so, whether they have looked meanwhile or not
+/// sync finds that it's done, and the person hears so, also if they are looking at what was known before
 #[test]
 fn a_hidden_move_that_had_switched_says_that_it_is_done_after_the_next_sync() {
     for (purpose, done) in [(MovePurpose::Upgrade, "move.upgrade_done"), (MovePurpose::ReplaceKey, "move.replace_done")] {
         let mut seen_switched = 0;
-        for (nth, is_looked_at) in (0..5).map(|nth| (nth, false)).chain([(0, true)]) {
+        for (nth, is_looked_at) in (0..5).flat_map(|nth| [(nth, false), (nth, true)]) {
             let (old, new) = (old_world(), new_world());
             let (device, server) = match purpose {
                 MovePurpose::Upgrade => (&old.device, &old.server),
@@ -568,16 +568,28 @@ fn a_hidden_move_that_had_switched_says_that_it_is_done_after_the_next_sync() {
             if nth == 0 {
                 person.reads("move.uncertain_title").reads_nothing_of(done);
             }
-            seen_switched += person.app(|app| {
-                let view = app.account.moving.as_ref().map(|moving| &moving.view);
-                usize::from(matches!(view, Some(MoveView::Stopped { known: Some(Known::Done), .. })))
+            let known = person.app(|app| match app.account.moving.as_ref().map(|moving| &moving.view) {
+                Some(MoveView::Stopped { known, .. }) => *known,
+                _ => None,
             });
-            if is_looked_at {
-                person.key('u').reads("move.may_be_done");
+            let has_switched = known == Some(Known::Done);
+            let word = if has_switched { "move.switched" } else { "move.may_be_done" };
+            seen_switched += usize::from(has_switched && is_looked_at);
+            if is_looked_at && known.is_some() {
+                person.key('u').reads(word);
             }
             server.behave();
             sync_by_itself(&person);
-            person.reads(done).reads_nothing_of("move.may_be_done").reads_nothing_of("move.uncertain_title");
+            if is_looked_at && has_switched {
+                // It can be the answer to what they asked, so they close it themselves
+                person.reads(word).press(KeyCode::Enter);
+            }
+            person.reads(done).reads_nothing_of("move.may_be_done").reads_nothing_of("move.switched").reads_nothing_of("move.uncertain_title");
+            if is_looked_at && known.is_some() {
+                // Its button is the one that Enter presses
+                person.press(KeyCode::Enter);
+                person.app(|app| assert!(app.account.dialog.is_none() && app.account.moving.is_none(), "{purpose:?}, {nth}"));
+            }
         }
         assert!(seen_switched > 0, "{purpose:?}");
     }

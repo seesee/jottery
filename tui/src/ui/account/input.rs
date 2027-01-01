@@ -185,10 +185,7 @@ pub(super) fn perform(app: &mut App, deed: Deed) {
             }
         }
         Deed::Agree => agree(app),
-        Deed::EndMove => {
-            app.account.moving = None;
-            close(app);
-        }
+        Deed::EndMove => end_reading(app),
         Deed::GoOn => {
             app.account.moving = None;
             close(app);

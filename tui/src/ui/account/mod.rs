@@ -120,6 +120,8 @@ pub struct Moving {
     is_done: bool,
     /// The vault's password was changed for it
     has_new_password: bool,
+    /// How it ended after all, as a sync found while the person was reading what was known before
+    came_to: Option<MoveView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -352,19 +354,41 @@ fn take_look(app: &mut App, mut looked: Looked, before: Option<(MovePurpose, usi
     }
     app.account.need = need;
     read_facts(app);
-    // The program was closed as the server switched, and this device has just followed: that is the end of it
-    // So it is of one whose last word was that nobody knew. That it had switched, and this device wasn't in yet, can be
-    // the answer to somebody who wanted to give it up, and they are to read that
-    let is_last_word = app.account.moving.as_ref().is_none_or(|moving| match moving.view {
-        MoveView::Stopped { known: Some(Known::MayBeDone), .. } => true,
-        MoveView::Stopped { known: Some(Known::Done), .. } => !is_open(app, &Screen::Move),
-        _ => false,
-    });
-    if let (Some((purpose, left_behind)), Some(PasswordFor::Own), true, true) = (before, looked.why, is_in, is_last_word) {
+    // The program was closed as the server switched, or nobody knew whether it had, and this device has just followed
+    if let (Some((purpose, left_behind)), Some(PasswordFor::Own), true) = (before, looked.why, is_in) {
         let password_differs = matches!(looked.joined, Some(JoinResult::Joined { has_other_password: true, .. }));
-        app.account.moving = Some(Moving::ended(purpose, MoveView::Done { left_behind, may_hold_old_copies: false, password_differs }));
+        say_done(app, purpose, MoveView::Done { left_behind, may_hold_old_copies: false, password_differs });
+    }
+    // A button fewer, and the focus would be on none
+    if view::build(app).zip(app.account.dialog.as_ref()).is_some_and(|(view, dialog)| dialog.focus >= view.places()) {
+        view::focus_first(app);
     }
     go_on_after_unlock(app);
+}
+
+/// A move is done after all, as a sync has found.
+fn say_done(app: &mut App, purpose: MovePurpose, done: MoveView) {
+    let is_open = is_open(app, &Screen::Move);
+    match &mut app.account.moving {
+        None => app.account.moving = Some(Moving::ended(purpose, done)),
+        Some(moving) => match moving.view {
+            // That it had switched can be the answer to somebody who wanted to give it up, and they are to read that first
+            MoveView::Stopped { known: Some(Known::Done), .. } if is_open => moving.came_to = Some(done),
+            MoveView::Stopped { known: Some(Known::MayBeDone | Known::Done), .. } => show(app, done),
+            _ => {}
+        },
+    }
+}
+
+/// Close what the person has read of a move, or say what came of it since.
+fn end_reading(app: &mut App) {
+    match app.account.moving.as_mut().and_then(|moving| moving.came_to.take()) {
+        Some(done) => show(app, done),
+        None => {
+            app.account.moving = None;
+            close(app);
+        }
+    }
 }
 
 fn stored_need(app: &App, is_offline: bool) -> Need {
@@ -729,6 +753,7 @@ impl Moving {
     fn new(purpose: MovePurpose, password: Password, has_new_password: bool) -> Self {
         Self {
             purpose, view: MoveView::running(), password, is_account: false, shown: None, agreed: Vec::new(), left_behind: 0, is_done: false, has_new_password,
+            came_to: None,
         }
     }
 
