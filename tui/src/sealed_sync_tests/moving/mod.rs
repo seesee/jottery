@@ -1,7 +1,8 @@
 //! Moving an account: `whole` about what is in it afterwards, `passwords` about the key and who may,
 //! `left` about what can't be moved, `meanwhile` about what others and the user do during it, `refused`
 //! about a server that says no or nothing, `record` about what is stored of a move, `stops` about one
-//! that is ended anywhere, and `hostile` about a server that lies.
+//! that is ended anywhere, and `hostile` about a server that lies. `either` has an account from before
+//! and a sealed one, for what has to hold of both kinds of move.
 
 mod either;
 mod hostile;
