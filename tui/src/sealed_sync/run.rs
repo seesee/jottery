@@ -214,6 +214,8 @@ pub struct Run<'a> {
     pub outcome: SealedOutcome,
     /// What this device holds from before it joined is still to be compared, which the next pull does
     pub is_joining: bool,
+    /// Notes and searches in the page that is being stored, while this device joins
+    pub brought: Vec<(ItemKind, String)>,
     /// The next pull is to be from the beginning
     pub is_full: bool,
     /// Items and files not to be tried again in this sync, as it could only end the same way
@@ -347,6 +349,7 @@ impl<'a> Run<'a> {
             has_ended_fetching: false,
             ask_again: Vec::new(),
             skipped: BTreeMap::new(),
+            brought: Vec::new(),
             asked_for: HashMap::new(),
             asked_for_files: HashSet::new(),
             accused: Vec::new(),

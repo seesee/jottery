@@ -87,6 +87,7 @@ pub fn pull(run: &mut Run<'_>, on_page: &mut dyn FnMut(usize, u64)) -> Result<()
         }
         run.pull_answered()?;
         run.outcome.inbox_count = Some(page.inbox_count);
+        run.brought.clear();
         apply_items(run, page.items)?;
         let goes_on = run.store(|run| {
             for item in &page.unreadable {
@@ -97,6 +98,9 @@ pub fn pull(run: &mut Run<'_>, on_page: &mut dyn FnMut(usize, u64)) -> Result<()
                 return Ok(false);
             }
             run.sealed().set_cursor(Some(&page.next_cursor))?;
+            for (kind, id) in std::mem::take(&mut run.brought) {
+                run.sealed().mark_brought(kind, &id)?;
+            }
             if !page.has_more {
                 // One that was deleted here meanwhile and made again doesn't come from the server
                 for note_id in run.sealed().notes_no_longer_waited_for()? {
@@ -224,14 +228,15 @@ fn settle_first(run: &mut Run<'_>, kind: ItemKind, id: &str, body: &Body) -> Res
     join::settle_first(run, kind, id, &server, &chain)
 }
 
-/// While this device joins, the server is known to have something under this id from now on. What still
-/// waits here for it waits for something that can't be read, or couldn't be stored.
+/// While this device joins, the server is known to have something under this id once the cursor is stored
+/// that says so. What still waits here for it waits for something that can't be read, or couldn't be stored.
 fn came_from_server(run: &mut Run<'_>, kind: ItemKind, id: &str) -> Result<()> {
     if !run.is_joining || !matches!(kind, ItemKind::Note | ItemKind::Search) {
         return Ok(());
     }
     join::settle_first(run, kind, id, &ServerItem::Unverified, &[])?;
-    run.sealed().mark_brought(kind, id)
+    run.brought.push((kind, id.to_string()));
+    Ok(())
 }
 
 // ---------------------------------------------------------------- Notes that a server lost
