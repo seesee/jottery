@@ -17,7 +17,7 @@ use super::{Ended, Moving};
 use crate::models::Note;
 use crate::repository::attachment::{AttachmentRepository, EncryptedFile};
 use crate::repository::note_version::{NoteVersionRepository, StoredVersion};
-use crate::repository::sealed_move::{LeftReason, MoveRow};
+use crate::repository::sealed_move::{LeftReason, MoveRow, RowState, FILE};
 use crate::repository::{History, NoteRepository, SavedSearchRepository};
 use crate::sealed_body::{AttachmentBody, NoteBody, VersionBody};
 use crate::sealed_client::SealedSyncError;
@@ -51,11 +51,12 @@ impl Moving<'_, '_, '_> {
         let mut wanted = HashSet::new();
         for (name, row) in left.iter().filter(|(_, row)| row.can_copy) {
             let versions = self.run.sealed().version_rows(&name.id)?;
+            let came = row.copied_to.as_deref().map(|copy| self.files_that_came(copy)).transpose()?.unwrap_or_default();
             let is_copied = row.copied_to.is_some() && row.copied_from.as_deref() == Some(row.entry())
-                && versions.iter().all(|(_, version)| version.copied_to == row.copied_to);
-            // A version that can't be copied is no reason to try for ever
+                && versions.iter().all(|(_, version)| version.copied_to == row.copied_to) && came.is_empty();
+            // A version or a file that can't be copied is no reason to try for ever
             let mut has = row.entry().to_string();
-            versions.iter().for_each(|(version, _)| has.extend(["\n", &version.id]));
+            versions.iter().map(|(version, _)| &version.id).chain(&came).for_each(|id| has.extend(["\n", id]));
             if self.run.copied.insert(name.id.clone(), has.clone()) != Some(has) && !is_copied {
                 wanted.insert(name.id.clone());
             }
@@ -83,6 +84,20 @@ impl Moving<'_, '_, '_> {
             self.keep_copy(&note, versions.remove(&id).unwrap_or_default())?;
         }
         Ok(())
+    }
+
+    /// Files that the account lacked as a note was copied, and has by now: the copy names them, and the
+    /// server clears away what only the note's old name has
+    fn files_that_came(&self, copy: &str) -> Result<Vec<String>> {
+        let lacking = AttachmentRepository::new(self.run.joiner.conn).lacking_of(copy)?;
+        let mut came = Vec::new();
+        if !lacking.is_empty() {
+            self.run.sealed().each_move_row(|name, state, _| {
+                let is_there = name.kind == FILE && matches!(state, RowState::Taken | RowState::Left);
+                came.extend(Some(name.id).filter(|id| is_there && self.source.file_in_copy(id).is_some_and(|id| lacking.contains(&id))));
+            })?;
+        }
+        Ok(came)
     }
 
     fn keep_copy(&mut self, source: &SourceItem, mut versions: Vec<SourceItem>) -> Ended<()> {

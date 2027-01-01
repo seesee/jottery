@@ -329,6 +329,46 @@ fn a_copy_that_the_user_wrote_in_between_two_moves_is_never_written_over() {
     }
 }
 
+/// Another device had yet to send it. The copy would name a file that nobody has, as the server clears away what
+/// is there under the old note.
+#[test]
+fn a_file_that_arrives_after_its_note_was_copied_is_in_the_copy() {
+    for file in ["bad-file".to_string(), id(52)] {
+        for is_in_between in [true, false] {
+            let world = OldWorld::new();
+            let text = format!("see [it](attachment:{file})");
+            world.there("note", BAD, &text, json!({ "attachments": [world.names(&file, "a receipt")] }));
+            world.there("version", &format!("{BAD}:1"), "before", json!({ "attachments": [world.names(&file, "a receipt"), world.names(&id(53), "never sent")] }));
+            let left = left_of(world.ask().by(&world.device));
+            world.server.before(|seen| seen.is(COMMIT).then(|| Answer::coded(403, "sealed_sync_off")));
+            if is_in_between {
+                copying(&world, &left).by(&world.device);
+                world.server.behave();
+                world.file(&file, "a receipt");
+            } else {
+                // While the commit is on its way
+                world.file(&file, "a receipt");
+                let (id, sent) = (file.clone(), world.old(|old| old.blobs.remove(&file)).unwrap());
+                once(&world.server, COMMIT, move |server| {
+                    server.store().old.as_mut().unwrap().blobs.insert(id, sent);
+                });
+            }
+            let about = format!("{file}, in between: {is_in_between}");
+            let mut outcome = copying(&world, &left).by(&world.device);
+            if let MoveResult::NeedsAgreement(left) = &outcome.result {
+                outcome = copying(&world, left).by(&world.device);
+            }
+            assert_done(&world.device, &outcome);
+            world.device.sync();
+            let account = world.account();
+            let [copy] = account.server.vault(&account.on_server, |vault| vault.all()).into_iter().filter(|item| item.kind == "note").collect::<Vec<_>>().try_into().unwrap();
+            let copied = account.note(&copy.id).unwrap().attachments.remove(0);
+            assert_eq!(world.device.file_text(&copied.id).as_deref(), Some("a receipt"), "{about}");
+            assert!(account.server.vault(&account.on_server, |vault| vault.blobs.contains_key(&copied.id)), "{about}");
+        }
+    }
+}
+
 /// The note isn't made again, or the user would have to delete it after every stop.
 #[test]
 fn a_copy_that_the_user_has_deleted_for_good_stays_deleted() {

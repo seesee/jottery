@@ -513,11 +513,16 @@ impl<'a> Source<'a> {
         }
     }
 
+    /// What a copy calls a file. None for an account whose notes need none
+    pub fn file_in_copy(&self, id: &str) -> Option<String> {
+        self.id_key().map(|key| copied_file_id(key, id))
+    }
+
     /// Files with a bad id get another, and the text that names them follows.
     fn copy_files(&self, key: &[u8; 32], content: &mut String, attachments: &mut [OpenedAttachment]) -> Vec<(String, String)> {
         let mut files = Vec::new();
         for file in attachments {
-            let to = if is_uuid(&file.id) { file.id.clone() } else { id_from(key, "file", &file.id) };
+            let to = copied_file_id(key, &file.id);
             files.push((std::mem::replace(&mut file.id, to.clone()), to));
         }
         let renamed: HashMap<String, String> = files.iter().filter(|(from, to)| from != to).cloned().collect();
@@ -563,6 +568,11 @@ impl<'a> Source<'a> {
         self.items().seal_body(ItemKind::Version, &version.version_key, Body::Version(body.clone())).ok()?;
         Some(ItemCopy { body, files, other_key })
     }
+}
+
+/// Files with a good id keep it
+fn copied_file_id(key: &[u8; 32], id: &str) -> String {
+    if is_uuid(id) { id.to_string() } else { id_from(key, "file", id) }
 }
 
 fn contents_of(note: &OpenedNote) -> Option<String> {
