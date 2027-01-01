@@ -13,10 +13,10 @@ import { getDB, STORES } from './db';
 import { attachmentService } from './attachmentService';
 import { getConflicts, resolveKeepMine, storeConflict } from './conflictService';
 import { storageToSync } from './tagConversionService';
-import { syncRepository } from './syncRepository';
 import { isKeyedByNumber, versionRepository } from './versionRepository';
 import { initTestDB, cleanupTestDB, createTestNote } from '../../test/db-utils';
 import type { ExportData, Note, NoteVersion } from '../types';
+import { joinAtOnce } from '../../test/joinAtOnce';
 
 const GOOD_ID = 'a0000000-0000-4000-8000-000000000030';
 const HOSTILE = '"><img src=x onerror=alert(1)>';
@@ -102,7 +102,7 @@ describe('importing notes', () => {
 
       async function damage(changes: Partial<Note> = {}) {
         await importNotes(file([exported({ content: 'the original' }), exported({ id: OTHER_ID, content: 'another' })]), 'skip');
-        if (isJoined) await syncRepository.join(new Uint8Array(32).fill(3), 1, 'key-id');
+        if (isJoined) await joinAtOnce(new Uint8Array(32).fill(3), 1, 'key-id');
         const other = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
         const content = JSON.stringify(await cryptoService.encryptText('lost?', other));
         await getDB().put(STORES.NOTES, { ...(await noteRepository.getById(GOOD_ID))!, content, ...changes });
@@ -299,7 +299,7 @@ describe('importing notes', () => {
         ['joined', true],
       ])('once the note is typed in, %s', (_name, isJoined) => {
         beforeEach(async () => {
-          if (isJoined) await syncRepository.join(new Uint8Array(32).fill(3), 1, 'key-id');
+          if (isJoined) await joinAtOnce(new Uint8Array(32).fill(3), 1, 'key-id');
         });
 
         /** As the editor does it: autosaves, then closing */

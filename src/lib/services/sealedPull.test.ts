@@ -20,6 +20,8 @@ import type { JsonObject, NoteBody } from './sealedBody';
 import { syncSealed } from './sealedSync';
 import * as savedSearches from './savedSearchRepository';
 import { isInConflict, syncRepository } from './syncRepository';
+import { openInTab } from '../../test/editorTab';
+import { joinAtOnce } from '../../test/joinAtOnce';
 
 let vault: JoinedVault;
 beforeEach(async () => { vault = await joinedVault(); });
@@ -99,6 +101,48 @@ describe('a pulled note', () => {
     await plant(vault.server.held(vault.account, 'note', note.id)!);
     expect(await synced(vault)).toMatchObject({ pulled: 0, changedNoteIds: [] });
     expect(JSON.stringify(await noteOf(note.id))).toBe(before);
+  });
+
+  it('that is as it is here but for its chain brings that, and the next change goes on from it', async () => {
+    const [note] = await shared('mine');
+    const body = (await serverBody<'note'>(vault, 'note', note.id))!;
+    const hashChain = [note.contentHash!, token('another way')];
+    await plantNote({ ...body, hashChain });
+    await synced(vault);
+    expect(await noteOf(note.id)).toMatchObject({ hashChain, parentHash: token('another way'), needsSync: false });
+    expect(await versionsOf(note.id)).toEqual([]);
+    vault.server.requests = [];
+    await synced(vault);
+    expect(pushes(vault)).toEqual([]);
+    await noteService.updateNote(note.id, { content: 'mine, and more' });
+    expect((await noteOf(note.id))!.hashChain!.slice(1)).toEqual(hashChain);
+  });
+
+  it('that is open in the editor, and another by its chain and dates only, is no conflict when everything is pulled again', async () => {
+    const [note] = await shared('mine');
+    const body = (await serverBody<'note'>(vault, 'note', note.id))!;
+    const tab = openInTab((await noteService.getNote(note.id))!);
+    const hashChain = [note.contentHash!, token('another way')];
+    await plantNote({ ...body, hashChain, modifiedAt: EARLIER, createdAt: EARLIER });
+    await getDB().put(STORES.SEALED_SYNC, { ...await syncRepository.openDevice().then(opened => opened!.device), cursor: '', lastFullPull: undefined } as never, 'device');
+    expect((await synced(vault)).conflictNoteIds).toEqual([]);
+    await tab.save('mine, and more');
+    expect((await synced(vault)).conflictNoteIds).toEqual([]);
+    expect(isInConflict(await stateOf(note.id) ?? undefined)).toBe(false);
+    const sent = (await serverBody<'note'>(vault, 'note', note.id))!;
+    expect(sent.content).toBe('mine, and more');
+    expect(sent.hashChain.slice(1)).toEqual(hashChain);
+  });
+
+  it('with another chain leaves that of an unsent change alone', async () => {
+    const [note] = await shared('mine');
+    const body = (await serverBody<'note'>(vault, 'note', note.id))!;
+    await noteService.updateNote(note.id, { content: 'mine, and more' });
+    const before = (await noteOf(note.id))!;
+    await plantNote({ ...body, hashChain: [note.contentHash!, token('another way')] });
+    await synced(vault);
+    expect((await noteOf(note.id))!.hashChain).toEqual(before.hashChain);
+    expect(await serverBody(vault, 'note', note.id)).toMatchObject({ content: 'mine, and more', hashChain: before.hashChain });
   });
 
   it('that this device already went on from changes nothing', async () => {
@@ -427,11 +471,11 @@ describe('a conflict that waits', () => {
 
   it('is over if the server took this side after all', async () => {
     const note = await inConflict();
-    const body = { ...await serverBody(vault, 'note', note.id), content: 'mine', hashChain: [note.contentHash!, token('first')] };
+    const body = { ...await serverBody(vault, 'note', note.id), content: 'mine', hashChain: [note.contentHash!, token('their way'), token('first')] };
     await plantNote(body);
     await synced(vault);
     expect(isInConflict(await stateOf(note.id))).toBe(false);
-    expect(await noteOf(note.id)).toMatchObject({ needsSync: false, serverHash: note.contentHash });
+    expect(await noteOf(note.id)).toMatchObject({ needsSync: false, serverHash: note.contentHash, hashChain: body.hashChain });
   });
 
   it('is over if the server\'s side went on from this one', async () => {
@@ -461,7 +505,7 @@ describe('a conflict that waits', () => {
     const note = await inConflict();
     const old = await dataOf(note.id);
     vault.server.vaultOf(vault.account).generation = 2;
-    await syncRepository.join((await syncRepository.getSyncKey())!, 2, vault.account.keyId);
+    await joinAtOnce((await syncRepository.getSyncKey())!, 2, vault.account.keyId);
     await synced(vault);
     expect(await dataOf(note.id)).toMatchObject({ serverContentHash: token('first'), serverCreatedAt: EARLIER });
     expect(await dataOf(note.id)).not.toHaveProperty('serverAcceptedHash');
@@ -473,7 +517,7 @@ describe('a conflict that waits', () => {
     await plant(sealedDeletion(vault.keys, note.id, [token('gone'), token('first')]));
     await synced(vault);
     vault.server.vaultOf(vault.account).generation = 2;
-    await syncRepository.join((await syncRepository.getSyncKey())!, 2, vault.account.keyId);
+    await joinAtOnce((await syncRepository.getSyncKey())!, 2, vault.account.keyId);
     vault.account.generation = 2;
     await synced(vault);
     expect(await dataOf(note.id)).toMatchObject({ serverContentHash: token('gone'), serverDeletedAt: NOW });
@@ -600,14 +644,14 @@ describe('a pulled version', () => {
     expect(pushes(vault)).toEqual([]);
   });
 
-  it('that is here already is only marked', async () => {
+  it('that is here already is only marked, and gets the account\'s number', async () => {
     const [note] = await shared('mine');
     await plant(sealed(vault.keys, versionBody({ noteId: note.id })));
     const own = { versionKey: ID(30), noteId: note.id, version: 4, createdAt: NOW, syncedAt: NOW, content: await encrypt('own'), tags: [], attachments: [], reason: 'sync', contentHash: token('was') };
     vault.server.before = async ({ path }) => path === '/api/v2/sync/push' ? json({}, 507) : undefined;
     await getDB().put(STORES.NOTE_VERSIONS, own as NoteVersion);
     await syncSealed(vault.account);
-    expect(await versionsOf(note.id)).toMatchObject([{ version: 4 }]);
+    expect(await versionsOf(note.id)).toEqual([{ ...own, version: 1 }]);
     expect(await getSent('version')).toContain(ID(30));
   });
 
@@ -708,6 +752,35 @@ describe('an item that can\'t be verified', () => {
     await plant({ ...await sealed(vault.keys, noteBody()), id: note.id });
     await synced(vault);
     expect(await noteOf(note.id)).toEqual(note);
+  });
+
+  it('is only counted once 1,000 are recorded, until everything is pulled again', async () => {
+    const bad = (await sealed(vault.keys, noteBody()));
+    for (let n = 0; n < 1003; n++) await plant({ ...bad, id: ID(1000 + n) });
+    for (let n = 0; n < 2; n++) {
+      const outcome = await synced(vault);
+      expect(outcome.unverified).toHaveLength(1000);
+      expect(outcome.unverifiedMore).toBe(3);
+    }
+    // One that is recorded is still kept up to date
+    await plant({ ...await sealed(vault.keys, noteBody({ hashChain: [token('later')] })), id: ID(1000) });
+    const outcome = await synced(vault);
+    expect(outcome.unverified).toHaveLength(1000);
+    expect(outcome.unverified.find(({ id }) => id === ID(1000))?.rev).not.toBe(bad.rev);
+    expect(outcome.unverifiedMore).toBe(3);
+
+    for (let n = 0; n < 1001; n++) await plantNote({ id: ID(1000 + n) });
+    vi.setSystemTime(new Date(Date.now() + 31 * DAY));
+    expect(await synced(vault)).toMatchObject({ unverified: [{ id: ID(2001) }, { id: ID(2002) }], unverifiedMore: 0 });
+  });
+
+  it('is only counted too if it is the answers to pushes that say so, anew in each sync', async () => {
+    for (let n = 0; n < 1000; n++) await plant({ ...await sealed(vault.keys, noteBody()), id: ID(1000 + n) });
+    await synced(vault);
+    await noteService.createNote('mine');
+    vault.server.before = async ({ path, body }) => path === '/api/v2/sync/push'
+      ? json({ accepted: [], rejected: (body as { items: WireItem[] }).items.map(({ kind, id }) => ({ kind, id })), skipped: [], missingBlobs: [] }) : undefined;
+    for (let n = 0; n < 2; n++) expect(await synced(vault)).toMatchObject({ unverifiedMore: 1 });
   });
 
   it('is counted if it has no name', async () => {

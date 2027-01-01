@@ -43,11 +43,12 @@ import { isOnlyHere } from './sealedVersions';
 import { deriveSyncKeys, legacyToken } from './sealedFormat';
 import { acceptedTokenOf, isUnsent, syncRepository } from './syncRepository';
 import { versionRepository } from './versionRepository';
+import { joinAtOnce } from '../../test/joinAtOnce';
 
 const SYNC_KEY = Uint8Array.from({ length: 32 }, (_, index) => index * 7 + 1);
 const TOKEN = /^[A-Za-z0-9_-]{22}$/;
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const join = () => syncRepository.join(SYNC_KEY, 1, 'key-id');
+const join = () => joinAtOnce(SYNC_KEY, 1, 'key-id');
 const legacy = async (kind: string, id: string) => legacyToken(await deriveSyncKeys(SYNC_KEY), kind, id, BEFORE);
 const stored = async (id: string) => (await noteRepository.getById(id))!;
 const syncState = async (id: string) => (await syncRepository.getNoteSyncMetadata(id)) ?? undefined;
@@ -174,7 +175,8 @@ describe('joined, a change to a note is recorded with a new token:', () => {
       case 'gone': {
         expect(note).toBeNull();
         const { token, chain: stack, ...rest } = (await deletion(id))!;
-        expect(rest).toEqual({ id, deletedAt: NOW, synced: false, kind: 'note', acceptedToken: accepted });
+        // The purge at an unlock knows nothing newer than what it was then, and comes right after that
+        expect(rest).toEqual({ id, deletedAt: name === 'purge' ? BEFORE.replace('.000Z', '.001Z') : NOW, synced: false, kind: 'note', acceptedToken: accepted });
         expect(token).toMatch(TOKEN);
         expect(stack).toEqual([token, ...chain]);
         expect(await versionRepository.getVersionsForNote(id)).toEqual([]);
@@ -807,8 +809,8 @@ describe('a conflict from an account that this device has left', () => {
   });
 
   it.each<[string, () => Promise<void>]>([
-    ['another key', () => syncRepository.join(SYNC_KEY.map(byte => byte ^ 1), 2, 'key-id-2')],
-    ['the same key for a later generation', () => syncRepository.join(SYNC_KEY, 2, 'key-id')],
+    ['another key', () => joinAtOnce(SYNC_KEY.map(byte => byte ^ 1), 2, 'key-id-2')],
+    ['the same key for a later generation', () => joinAtOnce(SYNC_KEY, 2, 'key-id')],
   ])('makes a new token after joining with %s without leaving first', async (_which, joinAgain) => {
     await joinedVault('in conflict');
     const transactions = vi.spyOn(getDB(), 'transaction');
@@ -852,8 +854,8 @@ describe('a conflict from an account that this device has left', () => {
 
     it.each<[string, () => Promise<unknown>]>([
       ['leaves', () => syncRepository.leave()],
-      ['leaves and joins another', async () => { await syncRepository.leave(); await syncRepository.join(SYNC_KEY, 2, 'key-id'); }],
-      ['joins a later generation', () => syncRepository.join(SYNC_KEY, 2, 'key-id')],
+      ['leaves and joins another', async () => { await syncRepository.leave(); await joinAtOnce(SYNC_KEY, 2, 'key-id'); }],
+      ['joins a later generation', () => joinAtOnce(SYNC_KEY, 2, 'key-id')],
     ])('is not with the next account\'s server, if the device %s meanwhile', async (_what, happens) => {
       await joinedVault();
       await fullPull();
@@ -862,7 +864,7 @@ describe('a conflict from an account that this device has left', () => {
       await raiseConflictWithStoredNote(MAIN);
 
       happened();
-      if (!await syncRepository.isJoined()) await syncRepository.join(SYNC_KEY, 2, 'key-id');
+      if (!await syncRepository.isJoined()) await joinAtOnce(SYNC_KEY, 2, 'key-id');
       expect((await syncState(MAIN))?.lastSyncStatus).toBe('conflict');
       await resolveKeepServer(MAIN);
       expect(await stored(MAIN)).toMatchObject({ contentHash: expect.stringMatching(TOKEN), needsSync: true });
@@ -1225,6 +1227,8 @@ describe('the code', () => {
     ],
     // When this device first found a note in the bin, which only it keeps
     'noteService.ts': ['noteRepository.amend'],
+    // A copy of a note that can't be moved under its own id, as the server has it. It is new here, and unsent
+    'sealedMove.ts': ['objectStore(STORES.NOTES).put'],
     // putStored and markSynced, called below, and encrypting an old row
     'savedSearchRepository.ts': [...repeat('.put(STORES.SAVED_SEARCHES', 2), 'objectStore(STORES.SAVED_SEARCHES).put'],
     // What the server of a sealed account has: putNote, putSearch, removeNote and removeSearch. The rest reads

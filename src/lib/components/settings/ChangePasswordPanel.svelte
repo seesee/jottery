@@ -8,6 +8,7 @@
   import PasswordInput from '../PasswordInput.svelte';
   import { changePassword } from '../../services';
   import { isNotesPasswordLongEnough } from '../../utils/passwordRules';
+  import { canReplaceKey, isPasswordOwed, passwordCase, showPassword } from '../../services/syncAccount';
   import { toast } from '../../utils/toast.svelte';
 
   // Password change state
@@ -25,6 +26,7 @@
     changingPassword = true;
     try {
       const { serverKeyUpdated } = await changePassword(currentPasswordInput, newPasswordInput);
+      await showPassword();
       if (serverKeyUpdated) {
         toast.success($_('settings.syncTab.changePassword.success'));
       } else {
@@ -59,12 +61,19 @@
     </span>
   </button>
 
+  {#if $isPasswordOwed}
+    <p class="border-t border-gray-200 dark:border-gray-700 p-3 text-xs text-amber-800 dark:text-amber-200" data-testid="password-owed">{$_('accountSync.password.owed')}</p>
+  {/if}
+
   {#if showPasswordChange}
     <div class="border-t border-gray-200 dark:border-gray-700 p-3 space-y-3">
       <p class="text-xs text-gray-600 dark:text-gray-400">
         {$_('settings.syncTab.changePassword.description')}
-        {$_('settings.syncTab.changePassword.keyStaysTheSame')}
+        {$_($canReplaceKey ? 'accountSync.password.limitsReplace' : 'accountSync.password.limits')}
       </p>
+      {#if $passwordCase === 'changedElsewhere'}
+        <p class="text-sm text-amber-800 dark:text-amber-200" data-testid="password-takes-over">{$_('accountSync.password.takesOver')}</p>
+      {/if}
 
       <div>
         <label for="change-current-password" class="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">

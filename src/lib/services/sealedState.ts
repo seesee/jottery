@@ -11,7 +11,7 @@ import type { LocalItem, RemoteItem } from './pullRules';
 import { legacyDate, type DeletionBody, type NoteBody, type SearchBody } from './sealedBody';
 import { legacyToken, type SyncKeys } from './sealedFormat';
 import { readIn, storeIn, type ReadTransaction, type RunTransaction, type SealedRun } from './sealedRun';
-import { acceptedTokenOf, isInConflict, isUnsent, needsPush, sentKey } from './syncRepository';
+import { acceptedTokenOf, isChanged, isInConflict, sentKey } from './syncRepository';
 
 /** What is known here under a note's id */
 export interface HeldNote {
@@ -74,6 +74,39 @@ export async function change<Held>(
   }
 }
 
+/** So many items at a time, as they come with their text */
+const EACH_AT_ONCE = 100;
+
+/** `change` for many items, a part of them in one transaction. Whatever has moved meanwhile is decided again by itself */
+export async function changeEach<Held>(
+  run: SealedRun,
+  ids: string[],
+  readOne: (id: string) => (tx: ReadTransaction) => Promise<Held>,
+  decide: (held: Held) => Promise<Change | undefined>
+): Promise<void> {
+  for (let from = 0; from < ids.length; from += EACH_AT_ONCE) {
+    const part = ids.slice(from, from + EACH_AT_ONCE);
+    const held = await readIn(run, tx => Promise.all(part.map(id => readOne(id)(tx))));
+    const decided: { id: string; before: string; change: Change }[] = [];
+    for (const [index, id] of part.entries()) {
+      const before = JSON.stringify(held[index]);
+      const change = await decide(held[index]);
+      if (change) decided.push({ id, before, change });
+    }
+    if (decided.length === 0) continue;
+    const moved = await storeIn(run, async tx => {
+      const left: string[] = [];
+      for (const { id, before, change } of decided) {
+        if (JSON.stringify(await readOne(id)(tx)) === before) await change.write(tx);
+        else left.push(id);
+      }
+      return left;
+    });
+    for (const { id, change } of decided) if (!moved.includes(id)) await change.after?.();
+    for (const id of moved) await change(run, readOne(id), decide);
+  }
+}
+
 // ---------------------------------------------------------------- As the rules look at it
 
 /** An item's token. One from before there were hashes has the one that every device makes for it */
@@ -94,7 +127,7 @@ export async function noteAsLocal(keys: SyncKeys, { note, state, deletion }: Hel
     state: 'live',
     token,
     chain: repairChain({ ...note, contentHash: token, acceptedToken: acceptedTokenOf({ ...note, contentHash: token }, state) }),
-    unsent: isUnsent(note, state),
+    unsent: isChanged(note, state),
     onlyBinned: !!note.onlyBinned && !isInConflict(state),
     deletedElsewhere: !!note.deletionHeld,
   };
@@ -107,11 +140,18 @@ export async function searchAsLocal(keys: SyncKeys, { search, deletion }: HeldSe
     state: 'live',
     token,
     chain: repairChain({ ...search, contentHash: token, acceptedToken: acceptedTokenOf({ ...search, contentHash: token }) }),
-    unsent: needsPush(search),
+    unsent: isChanged(search),
     onlyBinned: false,
     deletedElsewhere: false,
   };
 }
+
+/**
+ * Whether an item under the server's own token was also built on the same as there. Version 1 left
+ * devices with one hash and different chains, and the next change on each would carry that on.
+ */
+export const hasChainOf = ({ hashChain }: Pick<Note, 'hashChain'>, local: { chain: string[] }, { chain }: { chain: string[] }): boolean =>
+  [hashChain, local.chain].some(own => own?.join() === chain.join());
 
 /** What the server has, by the opened body alone */
 export function asRemote(body: NoteBody | SearchBody | DeletionBody): RemoteItem & { state: 'live' | 'gone' } {
@@ -130,6 +170,7 @@ export const asServers = (token: string, chain: string[]) => ({
   hashChain: chain,
   serverHash: token,
   needsSync: false,
+  lackedToken: undefined,
   syncedAt: new Date().toISOString(),
 }) satisfies Partial<Note & SavedSearch>;
 
@@ -137,6 +178,19 @@ export const asServers = (token: string, chain: string[]) => ({
 export const noteAsServers = (token: string, chain: string[]) => ({
   ...asServers(token, chain), onlyBinned: false, deletionHeld: undefined,
 }) satisfies Partial<Note>;
+
+/**
+ * The marks of a note that the server lacks as it is here, so that it goes up. That alone is no change
+ * of it: what was unchanged, or only put in the bin, still gives way to a deletion that comes first.
+ * @param accepted - What a server had of it last
+ */
+export function lackedByServer(
+  note: Pick<Note, 'lackedToken'>, token: string, accepted: string | null, { unsent, onlyBinned }: { unsent: boolean; onlyBinned: boolean }
+): Partial<Note> {
+  const isBinned = unsent && onlyBinned;
+  const before = isBinned ? note.lackedToken ?? accepted ?? undefined : undefined;
+  return { contentHash: token, needsSync: true, onlyBinned: isBinned, lackedToken: unsent ? before : token };
+}
 
 /** The sync state of a note that has no conflict */
 export const SETTLED = { errorMessage: undefined, conflictData: undefined } satisfies Partial<NoteSyncMetadata>;

@@ -8,6 +8,7 @@ import type { IDBPTransaction } from 'idb';
 import { getDB, STORES, writeTogether, type JotteryDB } from './db';
 import { isInConflict, needsPush, sentKey, standingAlone, syncRepository } from './syncRepository';
 import { NOTE_CHANGE_STORES, prepareChange, readAgain, recordChange, recordNoteDeletion } from './recordChange';
+import { deleteVersionsIn } from './versionRepository';
 import { NotFoundError } from '../errors';
 import { compareTimestamps } from '../utils/timestamps';
 
@@ -68,10 +69,12 @@ function hasUnsentChange(note: Note, syncState: NoteSyncMetadata | undefined): b
   if (isInConflict(syncState)) return true;
   if (!needsPush(note)) return false;
 
-  const onlyBinned = note.deleted && note.syncedAt != null
-    && note.contentHash !== undefined && note.contentHash === note.serverHash;
-  return !onlyBinned;
+  return !isOnlyBinned(note);
 }
+
+/** Whether putting it in the bin is the only unsent change of a note that has one, which until joining shows in its hashes */
+export const isOnlyBinned = (note: Note): boolean =>
+  note.deleted && note.syncedAt != null && note.contentHash !== undefined && note.contentHash === note.serverHash;
 
 /** Keep the hash the server holds, before a change that doesn't alter the hash marks the note */
 function rememberServerHash(note: Note): void {
@@ -470,8 +473,8 @@ class IndexedDBNoteRepository implements NoteRepository {
   /**
    * Permanently delete a note, with its history and sync state (records deletion for sync)
    */
-  async permanentDelete(id: string): Promise<void> {
-    await recordNoteDeletion(id);
+  async permanentDelete(id: string, { isPurge }: { isPurge?: boolean } = {}): Promise<boolean> {
+    return recordNoteDeletion(id, { isPurge });
   }
 
   /**
@@ -495,22 +498,17 @@ class IndexedDBNoteRepository implements NoteRepository {
       .map(d => ({ id: d.id, deletedAt: d.deletedAt }));
   }
 
-  /**
-   * Mark deletions as synced after successful push
-   */
+  /** Mark deletions as synced after successful push. What was pulled of the notes' history since goes too */
   async markDeletionsSynced(ids: string[]): Promise<void> {
-    const db = getDB();
-    const tx = db.transaction(STORES.DELETIONS, 'readwrite');
-
-    for (const id of ids) {
-      const deletion = await tx.store.get(id);
-      if (deletion) {
-        deletion.synced = true;
-        await tx.store.put(deletion);
+    await writeTogether([STORES.DELETIONS, STORES.NOTES, STORES.NOTE_VERSIONS, STORES.SEALED_SYNC], async tx => {
+      for (const id of ids) {
+        const deletion = await tx.objectStore(STORES.DELETIONS).get(id);
+        // Without one, the note was made again meanwhile, and its history is its own
+        if (!deletion) continue;
+        await tx.objectStore(STORES.DELETIONS).put({ ...deletion, synced: true });
+        if (await tx.objectStore(STORES.NOTES).getKey(id) === undefined) await deleteVersionsIn(tx, id);
       }
-    }
-
-    await tx.done;
+    });
   }
 
   /**

@@ -10,9 +10,11 @@ import { closeDB, getDB, STORES } from './db';
 import { keyManager } from './keyManager';
 import { getVault, SealedSyncError, type SealedSyncReason } from './sealedClient';
 import { legacyToken } from './sealedFormat';
-import { checkVault, putRecords, startRun, stopFor, storeIn, SyncStopped, type SealedRun } from './sealedRun';
+import { putRecords, startRun, stopFor, storeIn, SyncStopped, type SealedRun } from './sealedRun';
 import { asRemote, change, markVersionsUnsent, noteAsLocal, noteIn, putNote, removeNote, searchAsLocal, searchIn } from './sealedState';
+import { checkVault } from './sealedVault';
 import { sentKey, syncRepository } from './syncRepository';
+import { joinAtOnce } from '../../test/joinAtOnce';
 
 let vault: JoinedVault;
 let run: SealedRun;
@@ -50,7 +52,7 @@ describe('the vault of the server', () => {
     ['nothing', { state: 'empty', generation: 3 }, 'serverEmpty'],
     ['nothing, of an earlier copy', { state: 'empty', generation: 0 }, 'lowerGeneration'],
   ])('with %s stops the sync', async (_what, has, reason) => {
-    await syncRepository.join(SYNC_KEY, 3, vault.account.keyId);
+    await joinAtOnce(SYNC_KEY, 3, vault.account.keyId);
     run = await startRun(vault.account);
     Object.assign(vault.server.vaultOf(vault.account), { generation: 3 }, has);
     expect(await reasonOf(checkVault(run))).toBe(reason);
@@ -85,7 +87,7 @@ describe('storing', () => {
 
   it.each<[string, () => Promise<unknown>]>([
     ['left the account', () => syncRepository.leave()],
-    ['joined it again', () => syncRepository.join(SYNC_KEY, 1, vault.account.keyId)],
+    ['joined it again', () => joinAtOnce(SYNC_KEY, 1, vault.account.keyId)],
     ['connected to another', () => syncRepository.updateMetadata({ userId: ID(999) })],
     ['forgot all about its sync', () => syncRepository.clearAll()],
     ['switched sync off', () => syncRepository.updateMetadata({ syncEnabled: false })],

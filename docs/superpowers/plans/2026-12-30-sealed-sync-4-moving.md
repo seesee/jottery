@@ -42,14 +42,15 @@
 | `serverEmpty` | `empty`, and this device has synced this account | Ask "Upload this device's notes?" |
 | `newAccount` | `empty`, and it hasn't | If `sealedSync`: a first key, without a question. Otherwise today's sync |
 
-The highest generation seen is stored per account (user id) in a place of its own. Disconnecting doesn't clear it; today `leave` deletes the only row that has a generation. `serverEmpty` with `sealedSync: false` and generation 0 is today's sync.
+The highest generation seen is stored per account (user id) in a place of its own. Disconnecting doesn't clear it; today `leave` deletes the only row that has a generation. It is raised to a number only by what the device can check: a wrapped key that opened, or its own accepted write. A bare `ready` reply raises it to 1 at most, "has been sealed". `serverEmpty` with `sealedSync: false` and generation 0 is today's sync.
 
 A move by another device (`move.mine` false) doesn't stop a sync. It is shown where the upgrade is offered, and can be taken over after 15 minutes without activity.
 
 ### Keys
 
 - Wrapped as in the design: always with this client's own iteration count and a new random salt.
-- **Change of password**, joined: the sync key is wrapped again with `replace: true`. If that fails or the device is offline, a mark is stored that it is owed. It is sent, with `If-Match` where the vault's key time is known, at the next sync while the password is still in memory, otherwise at the next unlock with a password. Until then the interface says that other devices still need the old password.
+- **Change of password**, joined: the sync key is wrapped with the new password at once, and that text is stored with the new local envelope, until the server has it. The password itself isn't kept. It is sent with `If-Match` where the vault's key time is known, now or with the next sync. If another device changed the password meanwhile, that device's stays and the user is told.
+- **Our own key id in the vault proves the key, not the password.** A device that finds it there after a lost reply tries the password at hand. If the wrapped text is one that it made itself and doesn't open, it wraps the key again; if it is another device's, it asks for that password.
 - **Repair:** the vault is `ready` under this device's key, but its wrapped key doesn't open with the password just typed to unlock. It is wrapped again only if the user confirms, as another device may have changed the password.
 
 ### Joining
@@ -178,11 +179,11 @@ The clients' tasks follow, each client on its own branch, in the order 2, 3, 4, 
 
 **Files:** Create `scripts/sealed-together/` (a script with a README, outside the suites). Fixes go into the clients.
 
-- [ ] **Step 1:** On the real server, an account made by the released 1.3.1 clients, with everything in it. Each of the three converts a copy of it, and the other two join and are compared item by item. Then each replaces a key. Interrupted at ten points each.
+- [ ] **Step 1:** On the real server, an account made by released clients, with everything in it: once by 1.6.2, the latest, and once by 1.3.1, whose vaults are still about. Each of the three converts a copy of it, and the other two join and are compared item by item. Then each replaces a key. Interrupted at ten points each.
 - [ ] **Step 2:** The same account with unsent edits on all three devices before the upgrade.
 - [ ] **Step 3:** "Delete server notes" and "Upload", started from each.
 - [ ] **Step 4:** Fix what this finds in its client, with a test. Commit each.
 
 ### Task 7: Documents
 
-- [ ] `docs/ARCHITECTURE.md`, `docs/sync-protocol.md` (what clients do), `docs/backup-format.md` (what is left out), the READMEs, `TESTING.md`, the roadmap's state column. Expected: links and anchors resolve, and every suite passes on `main`.
+- [ ] `docs/ARCHITECTURE.md`, `SECURITY.md` ("Sealed Sync", and what no client could do yet), `docs/sync-protocol.md` (what clients do), `docs/backup-format.md` (what is left out), the READMEs, `TESTING.md`, the roadmap's state column. Expected: links and anchors resolve, and every suite passes on `main`.

@@ -18,8 +18,8 @@
     showPassword = !showPassword;
   }
 
-  export function focus() {
-    inputElement?.focus();
+  export function focus(options?: FocusOptions) {
+    inputElement?.focus(options);
   }
 </script>
 

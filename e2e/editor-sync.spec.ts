@@ -288,18 +288,24 @@ test.describe('The open editor and a pull', () => {
       expect((await storedNote(page, made.id)).text).toBe(whole);
     }
 
-    test('what was typed while it came goes into a new note', async ({ page }) => {
-      const version = await unreadableVersion(page);
-      pull.notes = [version];
+    test('what was typed while it came stays in its note, as does what is typed after, and the person is told', async ({ page }) => {
+      pull.notes = [await unreadableVersion(page)];
       pull.meanwhile = async () => {
         pull.meanwhile = undefined;
         await type(page);
       };
       await syncNow(page);
 
-      await savedAsNew(page);
-      await expectBoth(page, version.content);
-      await expect(app.noteListItem(/typed here/)).toHaveCount(1);
+      await page.keyboard.type(' and more');
+      await expect(app.editorContent).toContainText(`${whole} and more`);
+      await expect.poll(async () => (await storedNote(page, local.noteId)).text, { timeout: 5000 }).toBe(`${whole} and more`);
+      await expect(app.noteListItems).toHaveCount(1);
+      await expect(page.getByText('saved as a new note')).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /resolve/i })).toHaveCount(0);
+
+      await app.openSettings();
+      await app.dialog.first().getByText('Sync', { exact: true }).first().click();
+      await expect(page.getByTestId('account-card-outOfStep')).toContainText('Synced, but not everything is in step');
     });
 
     test('typing goes on in the new note after an autosave', async ({ page }) => {

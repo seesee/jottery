@@ -1,8 +1,11 @@
 /** A vault that has joined an account of the fake server, and another device of it that sends whatever a test wants */
 import { vi } from 'vitest';
+import { createBatchedBackup, restoreFromBackup } from '../lib/services/backupService';
 import { cryptoService } from '../lib/services/crypto';
-import { closeDB, initDB } from '../lib/services/db';
+import { clearAllStores, closeDB, initDB } from '../lib/services/db';
+import { encryptionRepository } from '../lib/services/encryptionRepository';
 import { keyManager, requireMasterKey } from '../lib/services/keyManager';
+import { noteService } from '../lib/services/noteService';
 import type { Body, NoteBody, SearchBody, VersionBody } from '../lib/services/sealedBody';
 import { openSealed, sealBody, sealDeletion } from '../lib/services/sealedItems';
 import { startRun, type SealedOutcome } from '../lib/services/sealedRun';
@@ -14,8 +17,10 @@ import { arrayBufferToBase64, base64ToArrayBuffer } from '../lib/utils/base64';
 import { cleanupTestDB } from './db-utils';
 import { FakeSealedServer } from './fakeSealedServer';
 import type { TestAccount, WireItem } from './sealedAcceptance';
+import { LOCAL_KEY, SYNC_KEY } from './secrets';
+import { joinAtOnce } from './joinAtOnce';
 
-export const SYNC_KEY = Uint8Array.from({ length: 32 }, (_, index) => index * 7 + 1);
+export { SYNC_KEY };
 export const NOW = '2026-12-01T10:00:00.000Z';
 export const EARLIER = '2026-11-01T10:00:00.000Z';
 export const DAY = 24 * 60 * 60 * 1000;
@@ -34,17 +39,31 @@ export interface JoinedVault {
 /** Only the date is faked, as the client's time limits have to go on */
 export async function joinedVault(): Promise<JoinedVault> {
   vi.useFakeTimers({ toFake: ['Date'], now: new Date(NOW) });
-  const key = await crypto.subtle.importKey('raw', new Uint8Array(32).fill(7), 'AES-GCM', true, ['encrypt', 'decrypt']);
-  keyManager.setMasterKey({ key, keyBytes: new Uint8Array(32).fill(7), derivedAt: Date.now() });
+  const key = await crypto.subtle.importKey('raw', LOCAL_KEY, 'AES-GCM', true, ['encrypt', 'decrypt']);
+  keyManager.setMasterKey({ key, keyBytes: LOCAL_KEY.slice(), derivedAt: Date.now() });
   await initDB();
   const server = new FakeSealedServer();
   const account = server.account();
+  await joinAccount(account);
+  vi.stubGlobal('fetch', server.fetch);
+  return { server, account, keys: await deriveSyncKeys(SYNC_KEY) };
+}
+
+export async function joinAccount(account: TestAccount): Promise<void> {
   await syncRepository.updateMetadata({
     syncEnabled: true, syncEndpoint: account.endpoint, userId: ID(900), clientId: ID(901), apiKey: await encrypt(account.apiKey),
   });
-  await syncRepository.join(SYNC_KEY, account.generation, account.keyId);
-  vi.stubGlobal('fetch', server.fetch);
-  return { server, account, keys: await deriveSyncKeys(SYNC_KEY) };
+  await joinAtOnce(SYNC_KEY, account.generation, account.keyId);
+}
+
+/** Put a backup of the vault in the place of the vault, and join this account with it */
+export async function restoredInto(account: TestAccount): Promise<void> {
+  await encryptionRepository.setMetadata({ createdAt: EARLIER, algorithm: 'AES-256-GCM', envelopeVersion: 1, deviceSalt: btoa('salt'), localWrappedMaster: btoa('7') });
+  const backup = await createBatchedBackup();
+  const { keyBytes } = keyManager.getMasterKey()!;
+  await clearAllStores();
+  await restoreFromBackup(backup, keyBytes);
+  await joinAccount(account);
 }
 
 export async function closeVault(): Promise<void> {
@@ -73,6 +92,19 @@ export async function serverBody<Kind extends Body['type'] = 'note'>(
   const opened = await openSealed({ ...item, kind, data: new Uint8Array(base64ToArrayBuffer(item.data)) }, keys);
   if (!opened.ok) throw new Error(`doesn't open: ${opened.refusal.reason}`);
   return opened.body as Extract<Body, { type: Kind }>;
+}
+
+/** What the versions of a note say that the server has */
+export async function textsOnServer(vault: JoinedVault, noteId: string): Promise<string[]> {
+  const versions = [...vault.server.vaultOf(vault.account).items.values()].filter(({ item }) => item.kind === 'version' && item.noteId === noteId);
+  return Promise.all(versions.map(async ({ item }) => (await serverBody<'version'>(vault, 'version', item.id))!.content));
+}
+
+/** Save a note twice, with a version between that has the older text */
+export async function saveTwice(id: string): Promise<void> {
+  await noteService.updateNote(id, { content: 'older' });
+  await noteService.keepClosingVersion(id);
+  await noteService.updateNote(id, { content: 'newer' });
 }
 
 /** The pushes that arrived, each as the names of its items */

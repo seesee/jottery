@@ -7,17 +7,42 @@
  * for as long as another tab's hangs. So whoever can't go now is told, and may ask again.
  */
 
-const LOCK_NAME = 'jottery-sealed-sync';
+import { getCurrentNotebook } from '../utils/notebookPath';
+
+/** Notebooks of one site are vaults of their own, and one's sync is nothing to another */
+const lockName = () => `jottery-sealed-sync:${getCurrentNotebook().dbName}`;
+/** Keeps nobody from anything: it only tells the other windows, for which a move looks like any sync otherwise */
+const moveName = () => `jottery-sealed-move:${getCurrentNotebook().dbName}`;
 
 let isAlone = false;
 /** Calls of version 1 under way in this tab, those included that were given up as stuck */
 let beside = 0;
 
+let movingHere = 0;
+
+/** Run a move, or give one up, and let the other windows see it */
+export async function whileMoving<Result>(run: () => Promise<Result>): Promise<Result> {
+  movingHere++;
+  try {
+    if (typeof navigator === 'undefined' || !navigator.locks) return await run();
+    return await navigator.locks.request(moveName(), { mode: 'shared', ifAvailable: true }, run);
+  } finally {
+    movingHere--;
+  }
+}
+
+/** Whether another window moves the account of this vault, or gives that up */
+export async function isMovedElsewhere(): Promise<boolean> {
+  if (movingHere > 0 || typeof navigator === 'undefined' || !navigator.locks) return false;
+  const { held = [] } = await navigator.locks.query();
+  return held.some(({ name }) => name === moveName());
+}
+
 /** The browser lets go of the lock if the tab closes or crashes */
 async function inTurn<Result>(mode: LockMode, run: () => Promise<Result>): Promise<Result | 'taken'> {
   // Every browser that the app supports has it, but not outside a secure context
   if (typeof navigator === 'undefined' || !navigator.locks) return await run();
-  return await navigator.locks.request(LOCK_NAME, { mode, ifAvailable: true }, async lock => lock ? run() : 'taken' as const);
+  return await navigator.locks.request(lockName(), { mode, ifAvailable: true }, async lock => lock ? run() : 'taken' as const);
 }
 
 /**

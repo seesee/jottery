@@ -1,6 +1,7 @@
 /**
- * The routes of version 2 of the sync protocol that syncing needs (docs/sync-protocol.md): the
- * vault, push, pull, one item, and files.
+ * The routes of version 2 of the sync protocol (docs/sync-protocol.md): the vault, push, pull, one
+ * item, files, and moving an account. And the three of version 1 that a move reads an account from
+ * before sealed sync with.
  *
  * A server isn't trusted. Every reply is read up to a limit and checked field by field before
  * any of it is given on, and whether an item is genuine shows only when it is opened
@@ -51,6 +52,18 @@ export const MAX_ITEMS_REPLY_BYTES = 64 * MB;
  */
 const MAX_JSON_VALUES = 1_000_000;
 const MAX_JSON_DEPTH = 32;
+/** What `absent` takes at most: a thousand names of 200 bytes, all of which JSON may escape */
+const MAX_REFUSAL_BYTES = 1 * MB;
+/** A page of the list of a move: two thousand names */
+const MAX_LIST_REPLY_BYTES = 2 * MB;
+const MAX_LIST_ENTRIES = 2000;
+/**
+ * A page of version 1 has 16 MiB of files, and one note with all of its own, whatever they take. They
+ * aren't asked for where their ids are known, so this is for a vault that is not
+ */
+const MAX_OLD_PAGE_BYTES = 256 * MB;
+/** A file of version 1 is as large as a request could be, and base64 */
+const MAX_OLD_FILE_BYTES = 150 * MB;
 /** What a server takes for one request by default, and so for one file */
 export const MAX_FILE_BYTES = 100 * MB;
 
@@ -96,20 +109,39 @@ export type SealedSyncReason =
   | 'reply_too_large' // more than this client reads. What was sent may have been stored
   | 'cannot_ask' // nothing was sent: a key that no header can hold, or an id that no address can
   | 'unexpected' // an answer that the protocol doesn't have
-  | 'locked'; // the app is, or was during the request
+  | 'locked' // the app is, or was during the request
+  | 'cancelled'; // the person stopped it. What was sent may have been stored
+
+/** A kind and an id, as a server names what it holds. One from before sealed sync can have any text */
+export interface HeldName {
+  kind: string;
+  id: string;
+}
+
+/** What a refusal says besides its reason */
+export interface RefusalDetails {
+  /** For `move_in_progress`: the device that moves the account, if it still has a name */
+  device?: string | null;
+  lastActivity?: string;
+  /** For `copy_incomplete`: some of what the vault holds and the copy lacks */
+  absent?: { items: HeldName[]; blobs: string[] };
+}
 
 export class SealedSyncError extends AppError {
   readonly reason: SealedSyncReason;
   readonly status?: number;
   readonly retryAfterSeconds?: number;
+  /** Not in the message, as it has names in it */
+  readonly details: RefusalDetails;
 
   // No cause: what JSON.parse and Headers throw quotes what they were given
-  constructor(reason: SealedSyncReason, { status, retryAfterSeconds }: { status?: number; retryAfterSeconds?: number } = {}) {
+  constructor(reason: SealedSyncReason, { status, retryAfterSeconds, details = {} }: { status?: number; retryAfterSeconds?: number; details?: RefusalDetails } = {}) {
     super(`Sealed sync failed: ${reason}`);
     this.name = 'SealedSyncError';
     this.reason = reason;
     this.status = status;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.details = details;
   }
 }
 
@@ -131,6 +163,10 @@ const unreadable = () => new SealedSyncError('unreadable_reply');
 export interface SealedServer {
   endpoint: string;
   apiKey: string;
+  /** Ends the request under way, and every later one */
+  signal?: AbortSignal;
+  /** This device has no vault yet that could be locked */
+  isConnecting?: true;
 }
 
 /** What every request but the first names, so that the server can refuse one that is out of date */
@@ -140,10 +176,13 @@ export interface VaultRef {
 }
 
 interface Call {
-  method: 'GET' | 'POST' | 'PUT';
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE';
   path: string;
   body?: Uint8Array;
   bodyType?: string;
+  ifMatch?: string;
+  /** Of version 1, and read by a client that knows version 2 */
+  isOld?: true;
   /** For a reply with a 200 or a 201. Any other is a refusal */
   maxBytes: number;
   answerMs: number;
@@ -185,25 +224,30 @@ async function readUpTo(body: ReadableStream<Uint8Array> | null, limit: number, 
 }
 
 /** One request and its whole reply, within its time and only while the app is unlocked */
-async function send({ endpoint, apiKey }: SealedServer, call: Call): Promise<Reply> {
-  if (keyManager.isLocked()) throw new SealedSyncError('locked');
+async function send({ endpoint, apiKey, signal, isConnecting }: SealedServer, call: Call): Promise<Reply> {
+  if (!isConnecting && keyManager.isLocked()) throw new SealedSyncError('locked');
+  if (signal?.aborted) throw new SealedSyncError('cancelled');
 
   let request: { url: string; headers: Headers };
   try {
     const headers = new Headers({ Authorization: `Bearer ${apiKey}` });
     if (call.bodyType) headers.set('Content-Type', call.bodyType);
+    if (call.ifMatch !== undefined) headers.set('If-Match', call.ifMatch);
+    if (call.isOld) headers.set('Jottery-Format', '2');
     request = { url: `${normalizeEndpoint(endpoint)}${call.path}`, headers };
   } catch {
     throw new SealedSyncError('cannot_ask');
   }
 
   const controller = new AbortController();
-  let cut: 'locked' | 'timed_out' | undefined;
-  const end = (why: 'locked' | 'timed_out') => {
+  let cut: 'locked' | 'timed_out' | 'cancelled' | undefined;
+  const end = (why: 'locked' | 'timed_out' | 'cancelled') => {
     cut ??= why;
     controller.abort();
   };
   const unsubscribe = keyManager.onLock(() => end('locked'));
+  const cancel = () => end('cancelled');
+  signal?.addEventListener('abort', cancel);
   let timer = setTimeout(end, call.answerMs, 'timed_out');
   let wholeReply: ReturnType<typeof setTimeout> | undefined;
   const stillComing = () => {
@@ -220,7 +264,7 @@ async function send({ endpoint, apiKey }: SealedServer, call: Call): Promise<Rep
     });
     stillComing();
     wholeReply = setTimeout(end, MAX_REPLY_MS, 'timed_out');
-    const limit = response.status === 200 || response.status === 201 ? call.maxBytes : MAX_SMALL_REPLY_BYTES;
+    const limit = response.status === 200 || response.status === 201 ? call.maxBytes : MAX_REFUSAL_BYTES;
     const bytes = await readUpTo(response.body, limit, stillComing);
     if (cut) throw new SealedSyncError(cut);
     return { status: response.status, retryAfterSeconds: retryAfterSeconds(response), bytes };
@@ -230,6 +274,7 @@ async function send({ endpoint, apiKey }: SealedServer, call: Call): Promise<Rep
     clearTimeout(timer);
     clearTimeout(wholeReply);
     unsubscribe();
+    signal?.removeEventListener('abort', cancel);
   }
 }
 
@@ -241,11 +286,23 @@ function bytesOf({ status, bytes }: Reply): Uint8Array {
 
 /** What a refusal means: by its code if it has one that this client knows, or else by its status */
 function refusalOf({ status, retryAfterSeconds, bytes }: Reply): SealedSyncError {
-  const code = asObject(parse(bytes))?.code;
+  const said = asObject(parse(bytes)) ?? {};
+  const { code } = said;
   const reason = CODES.has(code)
     ? code as SealedSyncReason
     : STATUSES.get(status) ?? (status >= 500 ? 'server_error' : 'unexpected');
-  return new SealedSyncError(reason, { status, retryAfterSeconds });
+  return new SealedSyncError(reason, { status, retryAfterSeconds, details: detailsOf(said) });
+}
+
+function detailsOf({ code, device, lastActivity, absent }: Fields): RefusalDetails {
+  if (code === 'move_in_progress') {
+    return { ...((device === null || typeof device === 'string') && { device }), ...(isPlainText(lastActivity) && { lastActivity }) };
+  }
+  const { items, blobs } = asObject(absent) ?? {};
+  // One that can't be read is as good as none: what the copy lacks is then looked for again
+  return code === 'copy_incomplete' && isListOf(items, isHeldName) && isListOf(blobs, isText) && items.length + blobs.length > 0
+    ? { absent: { items: items.map(({ kind, id }) => ({ kind, id })), blobs } }
+    : {};
 }
 
 /**
@@ -274,10 +331,10 @@ async function ask(server: SealedServer, call: Call, expected: number[]): Promis
   throw refusalOf(reply);
 }
 
-const postJson = (path: string, value: unknown): Call => {
+const jsonCall = (method: 'POST' | 'PUT', path: string, value: unknown): Call => {
   const body = new TextEncoder().encode(JSON.stringify(value));
   return {
-    method: 'POST', path, body, bodyType: 'application/json', maxBytes: MAX_ITEMS_REPLY_BYTES, answerMs: bulkAnswerMs(body.length),
+    method, path, body, bodyType: 'application/json', maxBytes: MAX_ITEMS_REPLY_BYTES, answerMs: bulkAnswerMs(body.length),
   };
 };
 
@@ -341,6 +398,8 @@ const utf8Length = (text: string) => new TextEncoder().encode(text).length;
 /** Without control characters, and with nothing that UTF-8 can't hold. Its length comes first, as a reply can be one long text */
 const isPlainText = (value: unknown, maxLength = 200): value is string =>
   typeof value === 'string' && value.length <= maxLength && /^[^\p{Cc}\p{Cs}]+$/u.test(value);
+/** A time that is given back as it came, so it has to fit in a header */
+const isKeyTime = (value: unknown): value is string => isPlainText(value) && /^[!-~]([ -~]*[!-~])?$/.test(value);
 const isId = (value: unknown): value is string => isPlainText(value, MAX_ID_BYTES) && utf8Length(value) <= MAX_ID_BYTES;
 const isKind = (value: unknown): value is string => typeof value === 'string' && /^[a-z]{1,20}$/.test(value);
 /** The form of a rev, and of a key's id */
@@ -359,6 +418,12 @@ function fromStrictBase64(text: string): Uint8Array | undefined {
     return undefined;
   }
 }
+
+const isText = (value: unknown): value is string => typeof value === 'string';
+const isHeldName = (value: unknown): value is HeldName => {
+  const { kind, id } = asObject(value) ?? {};
+  return isKind(kind) && isText(id);
+};
 
 /** An item that has every field, each of its type. What it says may still be untrue */
 function readItem(value: unknown): SealedItem | undefined {
@@ -403,7 +468,7 @@ function readVault(value: unknown): Vault | undefined {
   const move = givenMove === null ? null : readMove(givenMove);
   if (!isCount(generation) || move === undefined || typeof sealedSync !== 'boolean') return undefined;
   if (state === 'ready') {
-    return generation > 0 && isTag(keyId) && isPlainText(keyUpdatedAt)
+    return generation > 0 && isTag(keyId) && isKeyTime(keyUpdatedAt)
       && typeof wrappedKey === 'string' && wrappedKey !== '' && utf8Length(wrappedKey) <= MAX_WRAPPED_KEY_BYTES
       ? { state, generation, keyId, wrappedKey, keyUpdatedAt, move, sealedSync }
       : undefined;
@@ -420,6 +485,26 @@ export async function getVault(server: SealedServer): Promise<Vault> {
   const vault = readVault(parse(bytesOf(reply)));
   if (!vault) throw unreadable();
   return vault;
+}
+
+/**
+ * What a write of the wrapped key may replace: nothing, as there is no key yet, any wrapping of
+ * this very key, or only the one that had this time.
+ */
+export type KeyCondition = { replace: boolean } | { ifUpdatedAt: string };
+
+/** Store the account's first key, or another wrapping of the key that it has. A reply that is lost can be told from the vault */
+export async function putVaultKey(
+  server: SealedServer, { generation, keyId, wrappedKey }: VaultRef & { wrappedKey: string }, condition: KeyCondition
+): Promise<{ generation: number; keyUpdatedAt: string }> {
+  const ifMatch = 'ifUpdatedAt' in condition ? condition.ifUpdatedAt : undefined;
+  const reply = await ask(server, {
+    ...jsonCall('PUT', '/api/v2/vault/key', { generation, keyId, wrappedKey, ...('replace' in condition && { replace: condition.replace }) }),
+    ifMatch, maxBytes: MAX_SMALL_REPLY_BYTES, answerMs: SMALL_ANSWER_MS,
+  }, [200]);
+  const { generation: stored, keyUpdatedAt } = asObject(parse(bytesOf(reply))) ?? {};
+  if (stored !== generation || !isKeyTime(keyUpdatedAt)) throw unreadable();
+  return { generation, keyUpdatedAt };
 }
 
 // ---------------------------------------------------------------- Push
@@ -580,7 +665,7 @@ export async function* pushItems(server: SealedServer, vault: VaultRef, items: S
       const sent = batch.map(({ kind, id, noteId, rev, ancestors, blobs, gone, data }) => ({
         kind, id, noteId, rev, ancestors, blobs, gone, data: arrayBufferToBase64(data),
       }));
-      const reply = await ask(server, postJson('/api/v2/sync/push', { generation, keyId, items: sent }), [200]);
+      const reply = await ask(server, jsonCall('POST', '/api/v2/sync/push', { generation, keyId, items: sent }), [200]);
       const outcome = readPushReply(parse(bytesOf(reply)), batch);
       if (!outcome) throw unreadable();
       yield outcome;
@@ -643,7 +728,7 @@ export async function pullItems(
   cursor: string,
   limit = SYNC_PULL_BATCH_SIZE
 ): Promise<SealedPage> {
-  const reply = await ask(server, postJson('/api/v2/sync/pull', { generation, keyId, cursor, limit }), [200]);
+  const reply = await ask(server, jsonCall('POST', '/api/v2/sync/pull', { generation, keyId, cursor, limit }), [200]);
   const page = readPage(parse(bytesOf(reply)), cursor, limit);
   if (!page) throw unreadable();
   return page;
@@ -681,4 +766,186 @@ export async function getBlob(server: SealedServer, vault: VaultRef, id: string)
   const bytes = bytesOf(reply);
   if (bytes.length < MIN_SEALED_BYTES) throw unreadable();
   return bytes;
+}
+
+// ---------------------------------------------------------------- Moving an account
+
+export interface StartedMove {
+  moveId: string;
+  /** That the new copy will have, and that its key is wrapped for */
+  generation: number;
+}
+
+function readStarted({ moveId, generation }: Fields): StartedMove | undefined {
+  return isPlainText(moveId) && isCount(generation) && generation > 0 ? { moveId, generation } : undefined;
+}
+
+/**
+ * Start a move, or get the one again that this device has.
+ * @param takeOver - End another device's, if nothing has been heard of it for a quarter of an hour
+ */
+export async function startMove(server: SealedServer, takeOver: boolean): Promise<StartedMove> {
+  const reply = await ask(server, { ...jsonCall('POST', '/api/v2/vault/next', { takeOver }), maxBytes: MAX_SMALL_REPLY_BYTES }, [201]);
+  const started = readStarted(asObject(parse(bytesOf(reply))) ?? {});
+  if (!started) throw unreadable();
+  return started;
+}
+
+export interface MoveList extends StartedMove {
+  items: { kind: string; id: string; rev: string }[];
+  blobs: string[];
+  /** For the next page. Null on the last */
+  after: string | null;
+}
+
+const isListed = (value: unknown): value is MoveList['items'][number] => {
+  const { kind, id, rev } = asObject(value) ?? {};
+  return isKind(kind) && isId(id) && isTag(rev);
+};
+
+/** A page of what has arrived in the new copy, or null if this device has no move */
+export async function listMove(server: SealedServer, after?: string): Promise<MoveList | null> {
+  const reply = await ask(server, {
+    method: 'GET', path: `/api/v2/vault/next${after === undefined ? '' : `?after=${encodeURIComponent(after)}`}`,
+    maxBytes: MAX_LIST_REPLY_BYTES, answerMs: BULK_ANSWER_MS,
+  }, [200, 404]);
+  if (reply.status === 404) return null;
+  const said = asObject(parse(bytesOf(reply))) ?? {};
+  const started = readStarted(said);
+  const { items, blobs, after: next } = said;
+  if (!started || !isListOf(items, isListed) || !isListOf(blobs, isId) || items.length + blobs.length > MAX_LIST_ENTRIES) throw unreadable();
+  if (next === null) return { ...started, items, blobs, after: null };
+  // It would be read for ever
+  if (!isPlainText(next, MAX_CURSOR_LENGTH) || next === after || items.length + blobs.length === 0) throw unreadable();
+  return { ...started, items, blobs, after: next };
+}
+
+/**
+ * Send items to the new copy, in as many requests as that takes. Each replaces what is there.
+ * @param onTaken - Told after each request what the server has taken
+ * @returns Those that it doesn't take even by themselves
+ */
+export async function putMoveItems(
+  server: SealedServer, moveId: string, items: SealedItem[], onTaken: (items: SealedItem[]) => void = () => {}
+): Promise<RefusedItem[]> {
+  const refused: RefusedItem[] = [];
+  const groups = groupByNote(items);
+  /** The next one last */
+  const halves: SealedItem[][] = [];
+  while (halves.length > 0 || groups.length > 0) {
+    const batch = halves.pop() ?? takeBatch(groups, SYNC_PUSH_MAX_BYTES);
+    const sent = batch.map(({ data, ...item }) => ({ ...item, data: arrayBufferToBase64(data) }));
+    try {
+      await ask(server, { ...jsonCall('PUT', '/api/v2/vault/next/items', { moveId, items: sent }), maxBytes: MAX_SMALL_REPLY_BYTES }, [204]);
+      onTaken(batch);
+    } catch (error) {
+      const reason = error instanceof SealedSyncError ? error.reason : undefined;
+      if (reason !== 'too_large' && reason !== 'bad_request') throw error;
+      const middle = Math.ceil(batch.length / 2);
+      if (batch.length === 1) refused.push({ item: batch[0], reason });
+      else halves.push(batch.slice(middle), batch.slice(0, middle));
+    }
+  }
+  return refused;
+}
+
+/** Send a file to the new copy. One that has it already keeps that */
+export async function putMoveBlob(server: SealedServer, moveId: string, id: string, sealed: Uint8Array): Promise<void> {
+  if (!isId(id) || id === '.' || id === '..') throw new SealedSyncError('cannot_ask');
+  await ask(server, {
+    method: 'PUT', path: `/api/v2/vault/next/blobs/${encodeURIComponent(id)}?moveId=${encodeURIComponent(moveId)}`, body: sealed,
+    bodyType: 'application/octet-stream', maxBytes: MAX_SMALL_REPLY_BYTES, answerMs: bulkAnswerMs(sealed.length),
+  }, [200, 201]);
+}
+
+export interface MoveCommit {
+  moveId: string;
+  keyId: string;
+  wrappedKey: string;
+  /** The time of the wrapped key that is replaced, or null if the account has none */
+  keyUpdatedAt: string | null;
+  /** How many the new copy holds */
+  items: number;
+  blobs: number;
+  readUpTo: string;
+  leftBehind: { items: HeldName[]; blobs: string[] };
+}
+
+/** Switch the account to the new copy. Sent again after it was, it says the same */
+export async function commitMove(server: SealedServer, commit: MoveCommit): Promise<{ generation: number; keyUpdatedAt: string }> {
+  const call = jsonCall('POST', '/api/v2/vault/next/commit', commit);
+  const reply = await ask(server, { ...call, maxBytes: MAX_SMALL_REPLY_BYTES }, [200]);
+  const { generation, keyUpdatedAt } = asObject(parse(bytesOf(reply))) ?? {};
+  if (!isCount(generation) || !isKeyTime(keyUpdatedAt)) throw unreadable();
+  return { generation, keyUpdatedAt };
+}
+
+/** End a move, and delete its copy */
+export async function endMove(server: SealedServer, moveId: string): Promise<void> {
+  await ask(server, {
+    method: 'DELETE', path: `/api/v2/vault/next?moveId=${encodeURIComponent(moveId)}`, maxBytes: MAX_SMALL_REPLY_BYTES, answerMs: BULK_ANSWER_MS,
+  }, [204]);
+}
+
+// ---------------------------------------------------------------- An account from before sealed sync
+
+/** The account's key as version 1 has it */
+export interface OldWrappedKey {
+  blob: string;
+  kdfVersion: number;
+  kdfIterations: number;
+  updatedAt: string;
+}
+
+/** Null if the account has none */
+export async function getOldWrappedKey(server: SealedServer): Promise<OldWrappedKey | null> {
+  const reply = await ask(server, {
+    method: 'GET', path: '/api/v1/auth/wrapped-key', isOld: true, maxBytes: MAX_SMALL_REPLY_BYTES, answerMs: SMALL_ANSWER_MS,
+  }, [200, 404]);
+  if (reply.status === 404) return null;
+  const { blob, kdfVersion, kdfIterations, updatedAt } = asObject(parse(bytesOf(reply))) ?? {};
+  if (typeof blob !== 'string' || typeof kdfVersion !== 'number' || typeof kdfIterations !== 'number' || !isPlainText(updatedAt)) throw unreadable();
+  return { blob, kdfVersion, kdfIterations, updatedAt };
+}
+
+/** A page of changes of every kind, each entry as the server sent it */
+export interface OldPage {
+  notes: unknown[];
+  versions: unknown[];
+  savedSearches: unknown[];
+  deletions: unknown[];
+  nextCursor: string;
+  hasMore: boolean;
+  /** How many notes there are from where this page starts. Of the rest the server doesn't say */
+  totalCount?: number;
+}
+
+/**
+ * One page of what changed after a cursor, which is empty for everything.
+ * @param knownFiles - Ids of files that the page needn't bring. They are all asked for one by one,
+ * so those that it brings are for nothing
+ */
+export async function pullOldPage(server: SealedServer, cursor: string, knownFiles: string[], limit = SYNC_PULL_BATCH_SIZE): Promise<OldPage> {
+  const call = jsonCall('POST', '/api/v1/sync/pull', { cursor, limit, knownNoteIds: [], knownAttachmentIds: knownFiles });
+  const reply = await ask(server, { ...call, isOld: true, maxBytes: MAX_OLD_PAGE_BYTES }, [200]);
+  const { notes, versions, savedSearches, deletions, nextCursor, hasMore, totalCount } = asObject(parse(bytesOf(reply))) ?? {};
+  if (!Array.isArray(notes) || !Array.isArray(versions) || !Array.isArray(savedSearches) || !Array.isArray(deletions)) throw unreadable();
+  if (!isPlainText(nextCursor, MAX_CURSOR_LENGTH) || typeof hasMore !== 'boolean' || (hasMore && nextCursor === cursor)) throw unreadable();
+  return { notes, versions, savedSearches, deletions, nextCursor, hasMore, ...(isCount(totalCount) && { totalCount }) };
+}
+
+/** A file as version 1 has it: encrypted, as text in JSON. Null if the server has none */
+export async function getOldBlob(server: SealedServer, id: string): Promise<Uint8Array | null> {
+  if (!isId(id) || id === '.' || id === '..') throw new SealedSyncError('cannot_ask');
+  const reply = await ask(server, {
+    method: 'GET', path: `/api/v1/sync/attachments/${encodeURIComponent(id)}`, isOld: true, maxBytes: MAX_OLD_FILE_BYTES, answerMs: BULK_ANSWER_MS,
+  }, [200, 404]);
+  if (reply.status === 404) return null;
+  const { data } = asObject(parse(bytesOf(reply))) ?? {};
+  if (typeof data !== 'string') throw unreadable();
+  try {
+    return base64ToUint8Array(data);
+  } catch {
+    throw unreadable();
+  }
 }

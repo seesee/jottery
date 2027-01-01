@@ -43,6 +43,7 @@ import { sessionStorageService } from './sessionStorageService';
 import { toast } from '../utils/toast.svelte';
 import { closeDB, deleteDB, getDB, initDB, STORES } from './db';
 import { createTestNote } from '../../test/db-utils';
+import { quickPasswords } from '../../test/movingVault';
 import { AccountKeyExistsError, AccountKeyUnreadableError, LocalNotesOrphanedError, ValidationError } from '../errors';
 import { arrayBufferToBase64, base64ToUint8Array } from '../utils/base64';
 import { CRYPTO_PBKDF2_ITERATIONS } from '../constants';
@@ -132,6 +133,7 @@ async function becomeSecondDevice(): Promise<void> {
 
 describe('server-wrapped master key', () => {
   beforeEach(async () => {
+    quickPasswords();
     await freshDatabase();
     serverBlob = null;
     writes = [];

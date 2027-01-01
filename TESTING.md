@@ -43,6 +43,13 @@ npx playwright test --headed
 
 The suite starts the web client's dev server on 5173 and the dashboard's on 5174 itself (move them with `E2E_WEB_PORT` and `E2E_ADMIN_PORT`). It needs no sync server: the specs that sync mock the server's responses. CI runs Chromium only, split over six jobs (`--shard`); set `FULL_MATRIX=1` locally to add Firefox and WebKit.
 
+`e2e/sealed-sync.spec.ts` is the exception: it upgrades an account, joins it from a second browser, replaces its key and empties it against a real sync server, which it starts itself on a free port with a database of its own. It also covers the wiring that no unit test reaches: connecting and deleting the server's notes in the settings, and the lock. It is skipped unless `E2E_SYNC_SERVER` names the server's binary. CI runs it in a job of its own, which builds the server:
+
+```bash
+(cd server && SQLX_OFFLINE=true cargo build)
+E2E_SYNC_SERVER=server/target/debug/jottery-server npx playwright test e2e/sealed-sync.spec.ts
+```
+
 `drawing.spec.ts` draws with the mouse and checks what is stored (ids, strokes, history), not pixels.
 
 **Known limitation.** fake-indexeddb can't query an index on a boolean, so one test in `noteRepository.test.ts` (`getNotesNeedingSync()`) is skipped. Real IndexedDB works.
@@ -98,11 +105,11 @@ The Markdown preview, calc and outliner pages that iOS and Android show in web v
 [Sealed sync](docs/ARCHITECTURE.md#two-ways-to-sync) isn't switched on, so these tests are the only thing that runs it. They sync against a server made for the tests, which follows [docs/sync-protocol.md](docs/sync-protocol.md#version-2-not-yet-in-use), and need no real one. All of them are part of the ordinary suites. Two kinds are worth knowing:
 
 - **A hostile server.** The test server lies in one way at a time, always to the same vault: it swaps items, goes back in time, leaves things out, answers a push with nonsense, sends pages without end, changes a byte. After each, nothing of the user's may be lost, nothing may be sent that nobody wrote, and the sync must have ended and named what it couldn't verify. Then the server turns honest, and both sides have to agree again.
-- **Random devices.** Two or three devices of one account do anything the app offers, with syncs that lose their connection, are cut off, or have somebody at work in the middle. In the end all must hold the same and no text may be lost, but for what the test names and counts, such as a text that was typed over, one that was only on a device that got lost, one that wasn't saved when the app was closed, or some old versions of a note that was deleted and came back. Each run comes from a number, its **seed**; one that fails prints what was done, in order. Every run of the suite takes the same 200 seeds.
+- **Random devices.** Two or three devices of one account do anything the app offers, with syncs that lose their connection, are cut off, or have somebody at work in the middle. In the end all must hold the same and no text may be lost, but for what the test names and counts, such as a text that was typed over, one that was only on a device that got lost, one that wasn't saved when the app was closed, or some old versions of a note that was deleted and came back. Each run comes from a number, its **seed**; one that fails prints what was done, in order. Every run of the suite takes the same seeds, which the table names.
 
 | | Hostile server | Random devices |
 |---|---|---|
-| Web | `src/lib/services/sealedSync.hostile.test.ts`, 138 tests | `src/lib/services/sealedSync.devices.test.ts`, seeds 201 to 400 |
+| Web | `src/lib/services/sealedSync.hostile.test.ts`, 138 tests | `src/lib/services/sealedSync.devices.test.ts`, seeds 201 to 205 of each of its four kinds, and in CI 201 to 400 in a job of its own. Run some hundreds of others after a change to sync |
 | iOS | `JotteryTests/SealedSyncHostileTests.swift`, 18 tests, most with a table of cases | `JotteryTests/SealedSyncDevicesTests.swift`, seeds 1 to 200 |
 | TUI | `tui/src/sealed_sync_tests/hostile/`, 15 tests, most with a table of cases | `tui/src/sealed_sync_tests/random/`, seeds 0 to 199 |
 
@@ -147,7 +154,7 @@ All workflows are in `.github/workflows/` and can be started by hand.
 
 | Workflow | Runs on pull requests to `main` | What it runs |
 |---|---|---|
-| `test.yml` | every one | web unit tests; end-to-end tests (Chromium, in six jobs); a production build, checked and smoke-tested; type check |
+| `test.yml` | every one | web unit tests; 200 random lives of each kind ([sealed sync](#sealed-sync)); end-to-end tests (Chromium, in six jobs, and a seventh against a real sync server); a production build, checked and smoke-tested; type check |
 | `repo-checks.yml` | every one | no tracked databases, secrets or large files; settings documentation matches the code; one Rust compiler and one Node version across the tests and the image; the image's entrypoint script |
 | `codeql.yml` | every one, plus pushes to `main`, `v*` tags and weekly | CodeQL |
 | `rust-caches.yml` | none: pushes to `main` that change the Rust dependencies, and twice a week | The TUI and server workflows, to save the compiled dependencies that pull requests start from. Pull requests don't save any |

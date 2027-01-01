@@ -4,6 +4,7 @@
  * in a sealed one.
  */
 import { IDBFactory } from 'fake-indexeddb';
+import { addMessages, locale } from 'svelte-i18n';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeSealedServer } from '../../test/fakeSealedServer';
 import type { TestAccount } from '../../test/sealedAcceptance';
@@ -22,6 +23,7 @@ import { syncSealed } from './sealedSync';
 import { syncRepository } from './syncRepository';
 import { syncService } from './syncService';
 import { versionRepository } from './versionRepository';
+import { joinAtOnce } from '../../test/joinAtOnce';
 
 const NOTE = ID(1);
 const START = Date.parse('2026-12-01T10:00:00.000Z');
@@ -89,6 +91,8 @@ describe.each([
     for (const level of ['log', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation(() => {});
     vi.useFakeTimers({ toFake: ['Date'], now: START });
     key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+    addMessages('en-GB', {});
+    await locale.set('en-GB');
     settings.set({ ...DEFAULT_SETTINGS, syncEnabled: true });
     today = new FakeServer();
     const sealed = new FakeSealedServer();
@@ -103,7 +107,7 @@ describe.each([
         syncEnabled: true, syncEndpoint: isJoined ? endpoint : today.endpoint, userId: ID(900), clientId: ID(name === 'here' ? 901 : 902),
         apiKey: JSON.stringify(await cryptoService.encryptText(apiKey, key)),
       });
-      if (isJoined) await syncRepository.join(SYNC_KEY, generation, keyId);
+      if (isJoined) await joinAtOnce(SYNC_KEY, generation, keyId);
     }
   });
 

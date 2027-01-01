@@ -122,6 +122,19 @@ describe('account', () => {
     expect(seen).toEqual(['Bearer s1']);
   });
 
+  it('names the generation of a sealed account as it deletes, and nothing for any other', async () => {
+    const seen: [string | null, string][] = [];
+    server.use(http.delete(api('/user/notes'), async ({ request }) => {
+      seen.push([request.headers.get('Content-Type'), await request.text()]);
+      return new HttpResponse(null, { status: 204 });
+    }));
+
+    await userAccountService.deleteAllNotes(ENDPOINT, 's1');
+    await userAccountService.deleteAllNotes(ENDPOINT, 's1', 4);
+
+    expect(seen).toEqual([[null, ''], ['application/json', '{"atLeastGeneration":4}']]);
+  });
+
   it('says so when the delete is refused', async () => {
     server.use(http.delete(api('/user/notes'), () => HttpResponse.json({ error: 'Session expired' }, { status: 401 })));
 

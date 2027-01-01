@@ -5,6 +5,7 @@
   import OutlinerEditor from '../OutlinerEditor.svelte';
   import DrawingNoteEditor from '../DrawingNoteEditor.svelte';
   import WysiwygToolbar from './WysiwygToolbar.svelte';
+  import UnsentNotice from '../account/UnsentNotice.svelte';
   import TagInput from '../TagInput.svelte';
   import { buildSandboxedPreview } from '../../utils/markdownPreview';
   import { coveredBy } from '../../stores/appStore';
@@ -174,6 +175,8 @@
     {/if}
   </div>
 {/if}
+
+<UnsentNotice {noteId} />
 
 <!-- Tags Input -->
 <div class="border-b border-gray-200 dark:border-gray-700 p-2">

@@ -4,36 +4,29 @@
  */
 
 import type { Attachment, Note, NoteSyncMetadata, NoteVersion, SavedSearch, SealedKind, UnverifiedItem } from '../types';
-import { cryptoService } from './crypto';
+import { filesIn } from '../utils/storedAttachments';
 import { getDB, STORES } from './db';
-import { requireMasterKey } from './keyManager';
 import { changeAnyway, ownTokenOf, revise } from './recordChange';
-import type { SealedServer } from './sealedClient';
 import { fetchFile } from './sealedFiles';
 import { pullOne } from './sealedPull';
 import { isAboutPush } from './sealedRecords';
-import { checkVault, putRecords, startRun, storeIn, type RunTransaction, type SealedOutcome, type SealedRun } from './sealedRun';
+import { putRecords, startRun, storeIn, SyncStopped, type RunTransaction, type SealedOutcome, type SealedRun } from './sealedRun';
 import { change, noteIn, putNote, putSearch, searchIn, type Change } from './sealedState';
 import { runToEnd } from './sealedSync';
+import { checkVault, ownConnection } from './sealedVault';
 import { alone } from './syncLock';
-import { heldKey, isInConflict, syncRepository, unverifiedKey } from './syncRepository';
+import { heldKey, isInConflict, unverifiedKey } from './syncRepository';
 import type { RepairResult } from './vaultHealthService';
-
-/** The device's own credentials for its server */
-async function serverOf(): Promise<SealedServer | undefined> {
-  const metadata = await syncRepository.getMetadata();
-  if (!metadata?.syncEnabled || !metadata.apiKey || !metadata.syncEndpoint) return undefined;
-  return { endpoint: metadata.syncEndpoint, apiKey: await cryptoService.decryptText(JSON.parse(metadata.apiKey), requireMasterKey()) };
-}
 
 /** Take a step in the turn of a sync. What came of it is stored like a sync's, for the caller to show */
 async function step(act: (run: SealedRun) => Promise<RepairResult>): Promise<{ result: RepairResult; outcome?: SealedOutcome }> {
-  const server = await serverOf().catch(() => undefined);
-  if (!server) return { result: 'failed' };
+  const own = await ownConnection().catch(() => undefined);
+  if (!own) return { result: 'failed' };
   let result: RepairResult = 'failed';
-  const outcome = await alone(() => runToEnd(server, async run => {
+  const outcome = await alone(() => runToEnd(own.server, async run => {
     await checkVault(run);
-    result = await act(run);
+    // What is here from before is still to be held against the account, by rules that are only for that
+    if (!run.isJoining) result = await act(run);
   }));
   return outcome === 'taken' || outcome.stopped ? { result: 'failed' } : { result, outcome };
 }
@@ -44,7 +37,7 @@ async function attachmentsByNote(): Promise<{ noteId: string; attachment: Attach
   const notes: Note[] = await db.getAll(STORES.NOTES);
   const versions: NoteVersion[] = await db.getAll(STORES.NOTE_VERSIONS);
   const states = await db.getAll(STORES.SYNC_METADATA) as NoteSyncMetadata[];
-  const of = (noteId: string, attachments: unknown) => ((attachments ?? []) as Attachment[]).map(attachment => ({ noteId, attachment }));
+  const of = (noteId: string, attachments: unknown) => filesIn(attachments).map(attachment => ({ noteId, attachment }));
   return [
     ...notes.flatMap(note => of(note.id, note.attachments)),
     ...versions.flatMap(version => of(version.noteId, version.attachments)),
@@ -88,9 +81,12 @@ export const canReplace = ({ kind, rev }: UnverifiedItem): boolean => (kind === 
 export async function replaceWithOwn(item: UnverifiedItem): Promise<boolean> {
   const { kind, id } = item;
   if (!canReplace(item)) return false;
-  const server = await serverOf();
-  if (!server) return false;
-  const run = await startRun(server);
+  const own = await ownConnection().catch((error: unknown) => {
+    if (error instanceof SyncStopped) return undefined;
+    throw error;
+  });
+  if (!own) return false;
+  const run = await startRun(own.server);
   let isDone = false;
 
   /** With the copy, and so that the next push of it names the bad one */

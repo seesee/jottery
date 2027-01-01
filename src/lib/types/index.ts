@@ -56,12 +56,18 @@ export type {
   NoteSyncMetadata,
   DeletionRecord,
   SealedDevice,
+  OwedKey,
+  SeenAccount,
+  MoveRecord,
+  MoveItem,
+  MoveTrouble,
   SealedItem,
   SealedKind,
   SealedSyncRecord,
   SentKind,
   UnverifiedItem,
   HeldBackItem,
+  LostState,
   LostUploads,
   SyncStatus,
   SyncPushRequest,
@@ -82,6 +88,8 @@ export type {
   AuthRegisterResponse,
   ConflictData,
   InboxItem,
+  AccountNotes,
+  PasswordCase,
 } from './sync';
 
 // Editor types (component refs and third-party library interfaces)

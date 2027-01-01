@@ -6,9 +6,8 @@
  * Everything here is pure. The random part, a new token, is an argument: make it with
  * `newToken()` in sealedFormat.ts.
  *
- * Only called once this device has joined a sealed account.
- * Nothing does that until sealed sync is switched on
- * (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
+ * Only called once this device has joined a sealed account, which takes a server that is run with
+ * `SEALED_SYNC`, and as an account is moved to one.
  */
 
 import { MAX_HASH_CHAIN_LENGTH } from './crypto';
@@ -27,6 +26,10 @@ export interface Revision {
   hashChain: string[];
 }
 
+/** A chain as it is stored, without what is no token in it. An old or damaged row can hold anything there, and one that is no list is none */
+export const storedTokens = (chain: unknown): string[] =>
+  Array.isArray(chain) ? chain.filter((entry): entry is string => typeof entry === 'string' && entry !== '') : [];
+
 /** An empty token is none */
 const token = (value: string | null | undefined): string | null => value || null;
 
@@ -41,7 +44,7 @@ function cut(chain: string[], accepted: string | null): string[] {
 export function repairChain(item: ChainItem): string[] {
   const own = token(item.contentHash);
   const accepted = token(item.acceptedToken);
-  const rest = (item.hashChain ?? []).filter(entry => entry && entry !== own);
+  const rest = storedTokens(item.hashChain).filter(entry => entry !== own);
   const lacking = [accepted, token(item.parentHash)].filter(entry => entry && !rest.includes(entry));
   const first = [own, ...lacking].filter(entry => entry !== null);
   return cut([...new Set(first), ...rest], accepted);

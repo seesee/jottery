@@ -20,6 +20,8 @@ export interface ModalOptions {
   trapFocus?: boolean;
   /** Whether to restore focus on close (default: true) */
   restoreFocus?: boolean;
+  /** What has the focus first (default: the first element that can). It isn't scrolled to */
+  initialFocus?: () => HTMLElement | null;
 }
 
 /**
@@ -36,6 +38,7 @@ export function modal(node: HTMLElement, options: ModalOptions = {}) {
     lockScroll = true,
     trapFocus = true,
     restoreFocus = true,
+    initialFocus,
   } = options;
 
   // Store the previously focused element to restore later
@@ -73,7 +76,9 @@ export function modal(node: HTMLElement, options: ModalOptions = {}) {
 
   // Initial focus
   requestAnimationFrame(() => {
-    focusFirstElement();
+    const first = initialFocus?.();
+    if (first) first.focus({ preventScroll: true });
+    else focusFirstElement();
   });
 
   // Handle keydown events

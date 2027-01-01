@@ -5,6 +5,7 @@
 
 import type { NoteVersion } from '../types';
 import { flushBeforeSync } from '../utils/pendingSave';
+import { filesIn } from '../utils/storedAttachments';
 import { getDB, STORES } from './db';
 import { getBlob, putBlob, SealedSyncError } from './sealedClient';
 import { SealedDataError } from './sealedFormat';
@@ -185,7 +186,7 @@ export async function fetchFile(run: SealedRun, id: string, key: string, noteIds
     // The person may have removed it meanwhile
     const attachments = await Promise.all(noteIds.map(async noteId => {
       const versions: NoteVersion[] = await tx.objectStore(STORES.NOTE_VERSIONS).index('noteId').getAll(noteId);
-      return [...filesOf(await noteIn(noteId)(tx)), ...versions.flatMap(version => version.attachments ?? [])];
+      return [...filesOf(await noteIn(noteId)(tx)), ...versions.flatMap(version => filesIn(version.attachments))];
     }));
     if (!attachments.flat().some(attachment => attachment.id === id)) return;
     await tx.objectStore(STORES.ATTACHMENTS).put(file, key);
@@ -238,7 +239,7 @@ export async function removeFreed(run: SealedRun): Promise<void> {
     const inUse = new Set<string>();
     for (const id of new Set([...changed, ...added])) {
       const versions = await tx.objectStore(STORES.NOTE_VERSIONS).index('noteId').getAll(id);
-      for (const { id: file } of [...filesOf(await noteIn(id)(tx)), ...versions.flatMap(({ attachments }) => attachments ?? [])]) inUse.add(file);
+      for (const { id: file } of [...filesOf(await noteIn(id)(tx)), ...versions.flatMap(({ attachments }) => filesIn(attachments))]) inUse.add(file);
     }
     for (const id of free) {
       if (inUse.has(id)) continue;
