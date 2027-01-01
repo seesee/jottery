@@ -173,12 +173,12 @@
   >
     <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
     <div
-      class="bg-white dark:bg-gray-800 rounded-lg shadow-xl w-full max-w-6xl max-h-[90vh] flex flex-col mx-4 overflow-hidden"
+      class="bg-white dark:bg-gray-800 rounded-lg shadow-xl w-full max-w-6xl max-h-[90vh] flex flex-col mx-4 overflow-y-auto tablet:overflow-hidden"
       on:click|stopPropagation
       role="document"
     >
       <!-- Header -->
-      <div class="flex items-center justify-between px-6 py-4 border-b border-gray-200 dark:border-gray-700">
+      <div class="flex items-center justify-between px-4 tablet:px-6 py-4 border-b border-gray-200 dark:border-gray-700">
         <div>
           <h2 class="text-xl font-semibold text-gray-900 dark:text-gray-100">
             {$_('conflict.title')}
@@ -201,7 +201,8 @@
       </div>
 
       <!-- Content -->
-      <div class="flex-1 overflow-hidden p-6 flex flex-col min-h-0">
+      <!-- In a small window there is no room for both sides between a title and buttons that stay: all of it scrolls -->
+      <div class="flex-none tablet:flex-1 tablet:overflow-hidden p-4 tablet:p-6 flex flex-col min-h-0">
         {#if loading}
           <div class="flex items-center justify-center h-full">
             <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
@@ -215,7 +216,7 @@
               </svg>
               <span class="text-sm font-medium">{$_('conflict.description')}</span>
             </div>
-            <div class="mt-2 grid grid-cols-2 gap-4 text-sm">
+            <div class="mt-2 grid tablet:grid-cols-2 gap-2 tablet:gap-4 text-sm">
               <div>
                 <span class="text-gray-600 dark:text-gray-400">{$_('conflict.yourVersion')}:</span>
                 <span class="font-medium text-gray-900 dark:text-gray-100 ml-1">
@@ -257,7 +258,7 @@
           {/if}
 
           <!-- Side-by-side comparison -->
-          <div class="grid grid-cols-2 gap-4 flex-1 min-h-0">
+          <div class="grid tablet:grid-cols-2 gap-4 flex-1 min-h-0">
             <!-- Local version -->
             <div class="flex flex-col border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden min-h-0">
               <div class="bg-blue-50 dark:bg-blue-900/20 px-4 py-2 border-b border-gray-200 dark:border-gray-700">
@@ -270,7 +271,7 @@
                   </div>
                 {/if}
               </div>
-              <div class="flex-1 overflow-auto p-4 font-mono text-sm whitespace-pre-wrap text-gray-700 dark:text-gray-300">
+              <div class="flex-1 max-h-[50vh] tablet:max-h-none overflow-auto p-4 font-mono text-sm whitespace-pre-wrap text-gray-700 dark:text-gray-300">
                 {localContent}
               </div>
             </div>
@@ -288,15 +289,15 @@
                 {/if}
               </div>
               {#if isDeletion}
-                <div class="flex-1 overflow-auto p-4 text-sm text-gray-700 dark:text-gray-300" data-testid="conflict-server-deleted">
+                <div class="flex-1 max-h-[50vh] tablet:max-h-none overflow-auto p-4 text-sm text-gray-700 dark:text-gray-300" data-testid="conflict-server-deleted">
                   {$_('accountSync.conflict.deleted')}
                 </div>
               {:else if serverReadable}
-                <div class="flex-1 overflow-auto p-4 font-mono text-sm whitespace-pre-wrap text-gray-700 dark:text-gray-300">
+                <div class="flex-1 max-h-[50vh] tablet:max-h-none overflow-auto p-4 font-mono text-sm whitespace-pre-wrap text-gray-700 dark:text-gray-300">
                   {conflictInfo.serverContent}
                 </div>
               {:else}
-                <div class="flex-1 overflow-auto p-4 text-sm text-red-700 dark:text-red-300" data-testid="conflict-server-unreadable">
+                <div class="flex-1 max-h-[50vh] tablet:max-h-none overflow-auto p-4 text-sm text-red-700 dark:text-red-300" data-testid="conflict-server-unreadable">
                   {$_('conflict.serverUnreadable')}
                 </div>
               {/if}
@@ -310,7 +311,7 @@
       </div>
 
       <!-- Footer with actions -->
-      <div class="px-6 py-4 border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50">
+      <div class="px-4 tablet:px-6 py-4 border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50">
         <div class="flex flex-wrap items-center justify-between gap-4">
           <div class="text-sm text-gray-600 dark:text-gray-400">
             <p>{$_('conflict.chooseAction')}</p>

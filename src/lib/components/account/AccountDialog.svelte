@@ -44,11 +44,11 @@
   use:modal={{ onEscape: close, initialFocus }}
 >
   <!-- All of it scrolls: with large text, a title and buttons that stay would leave no room between them -->
-  <div bind:this={frame} class="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-lg w-full max-h-full overflow-y-auto" data-testid="account-dialog">
+  <div bind:this={frame} class="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-lg w-full max-h-full overflow-y-auto [overflow-wrap:anywhere]" data-testid="account-dialog">
     <div class="border-b border-gray-200 dark:border-gray-700 p-4">
-      <h2 {id} bind:this={heading} tabindex="-1" class="text-xl font-bold text-gray-900 dark:text-white focus:outline-none break-words">{title}</h2>
+      <h2 {id} bind:this={heading} tabindex="-1" class="text-xl font-bold text-gray-900 dark:text-white focus:outline-none">{title}</h2>
     </div>
-    <div class="p-4 tablet:p-6 space-y-4 text-gray-700 dark:text-gray-300 break-words">
+    <div class="p-4 tablet:p-6 space-y-4 text-gray-700 dark:text-gray-300">
       <slot />
     </div>
     <div class="border-t border-gray-200 dark:border-gray-700 p-4 flex flex-wrap justify-end gap-3">

@@ -86,7 +86,8 @@
     <PasswordField label={$_('accountSync.replace.current')} bind:value={password} disabled={isBusy} onEnter={check} problem={problem && $_(problem)} />
     {#if stop}<StopMessage reason={stop} />{/if}
   {:else}
-    <fieldset class="space-y-3" disabled={isBusy}>
+    <!-- A fieldset is never narrower than its longest word unless it is told so -->
+    <fieldset class="space-y-3 min-w-0" disabled={isBusy}>
       <legend class="font-medium mb-2">{$_('accountSync.replace.choose')}</legend>
       {#each [['change', 'changeHint'], ['keep', 'keepHint']] as [value, hint]}
         <label class="flex items-start gap-3 p-3 rounded-lg border cursor-pointer {choice === value ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20' : 'border-gray-300 dark:border-gray-600'}">
