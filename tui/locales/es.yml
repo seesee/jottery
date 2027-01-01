@@ -41,6 +41,16 @@ password:
   same_as_account_warning: "La contraseña de tu cuenta es la misma que la de tus notas, así que el servidor podría leerlas. Cambia la contraseña de las notas en Ajustes."
   no_file_encryption: "Esta compilación no cifra el archivo de la base de datos. Las notas y etiquetas siguen cifradas, pero tu correo, la dirección del servidor, los nombres de los adjuntos y las fechas no."
   change_keeps_key: "Esto no cambia tu clave de cifrado: las copias de seguridad antiguas se siguen abriendo con la contraseña antigua."
+  enter_other: "Introducir la contraseña nueva"
+  change_cut_off: "Un cambio de contraseña se interrumpió. Esta contraseña abre el archivo del almacén, pero las notas ya tienen la nueva. Introduce la contraseña nueva para terminar el cambio."
+  change_cut_off_wrong: "Esa contraseña no abre tus notas. Introduce la nueva, la que elegiste en el cambio que se interrumpió. Si seguro que es correcta, la clave del almacén está dañada: restaura entonces una copia de seguridad."
+  change_unfinished: "La contraseña es correcta, pero no se pudo terminar el cambio. %{reason} Cuando esté resuelto, introdúcela de nuevo."
+  change_no_space: "No hay suficiente espacio libre en el disco: se necesitan unos %{size} MB."
+  change_in_use: "Otro programa está usando el almacén."
+  change_disk_error: "El disco dio un error con el archivo del almacén."
+  wrong_or_cut_off: "Esa contraseña no abre el almacén. Si se interrumpió un cambio de contraseña, prueba con la otra, la antigua o la nueva."
+  change_cut_off_command: "Un cambio de contraseña se interrumpió: esta contraseña abre el archivo del almacén, pero las notas ya tienen la nueva. Para terminar el cambio, inicia jottery sin ningún comando e introduce esta contraseña y después la nueva."
+  change_finished: "Cambio de contraseña terminado: ahora vale la contraseña nueva."
 menu:
   notes: Notas
 note:

@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
-use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
-use std::path::Path;
+use rusqlite::{Connection, ErrorCode, OpenFlags, Transaction, TransactionBehavior};
+use rust_i18n::t;
+use std::path::{Path, PathBuf};
 use tracing::{debug, info};
 
 /// Make the database file readable by this user alone, creating it if needed.
@@ -286,12 +287,66 @@ impl Database {
         &self.conn
     }
 
-    /// Change the SQLCipher database password
-    pub fn change_password(&self, new_password: &str) -> anyhow::Result<()> {
-        // SQLCipher rekey changes the encryption key for the database
-        let quoted = new_password.replace('\'', "''");
-        self.conn.execute_batch(&format!("PRAGMA rekey = '{}';", quoted))?;
+    /// Change the vault's password: the file's, if this build encrypts it, and in the same
+    /// transaction whatever `write` stores for it.
+    ///
+    /// One commit, so there's no moment at which the program can end with the two apart, and
+    /// the vault open with neither password. `PRAGMA rekey` rewrites every page in the
+    /// transaction that it finds open, and commits it. It doesn't say if that failed, as it
+    /// does while another copy of the program is reading. Then the transaction is still open,
+    /// and the commit after it does say so.
+    ///
+    /// A rekey that failed leaves the connection writing pages with the new key into a file
+    /// that has the old one, so that connection is closed and the file opened again. There is
+    /// no database if that can't be done now, and what to do is the caller's to decide.
+    pub fn change_password(
+        self,
+        current: &str,
+        new: &str,
+        write: impl FnOnce(&Connection) -> Result<()>,
+    ) -> (Option<Self>, Result<()>) {
+        let mut is_rekeying = false;
+        let changed = self.store_password(new, write, &mut is_rekeying);
+        let path = self.conn.path().filter(|path| !path.is_empty()).map(PathBuf::from);
+        let Err(error) = changed else {
+            return (Some(self), Ok(()));
+        };
+        let db = match &path {
+            Some(path) if is_rekeying => {
+                drop(self);
+                Self::connect(path, current).or_else(|_| Self::connect(path, new)).ok()
+            }
+            _ => Some(self),
+        };
+        // The journal is gone by now, and what it took of the disk is free again
+        (db, Err(PasswordNotChanged::explain(error, path.as_deref())))
+    }
+
+    fn store_password(
+        &self,
+        new: &str,
+        write: impl FnOnce(&Connection) -> Result<()>,
+        is_rekeying: &mut bool,
+    ) -> Result<()> {
+        let transaction = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        write(&transaction)?;
+        // What was just written goes to the file now, with the old key. In a vault larger than
+        // the page cache, the rekey could otherwise make room by writing it with the new key,
+        // and then fail to read it with the old one
+        transaction.cache_flush()?;
+
+        // Plain SQLite doesn't know this pragma, and ignores it
+        *is_rekeying = true;
+        transaction.pragma_update(None, "rekey", new)?;
+        transaction.commit()?;
         Ok(())
+    }
+
+    /// Whether the password that opened this database is the one that its file is encrypted
+    /// with. Plain SQLite opens its files with any, and so proves nothing.
+    pub fn is_file_password_proven(conn: &Connection) -> bool {
+        conn.path().is_some_and(|path| !path.is_empty())
+            && conn.query_row("PRAGMA cipher_version", [], |row| row.get::<_, String>(0)).is_ok()
     }
 
     /// Count total notes (excluding deleted)
@@ -311,6 +366,88 @@ impl Database {
         Ok(count)
     }
 
+}
+
+/// Why a vault couldn't be given another password, or be opened, for the person to read.
+#[derive(Debug, thiserror::Error)]
+pub enum PasswordNotChanged {
+    /// With about how much is needed, in megabytes
+    #[error("{}", t!("password.change_no_space", size = .0))]
+    NoSpace(u64),
+    #[error("{}", t!("password.change_in_use"))]
+    InUse,
+    #[error("{}", t!("password.change_disk_error"))]
+    DiskError,
+}
+
+impl PasswordNotChanged {
+    /// Put the reason in front of an error, if it's the database's.
+    fn explain(error: anyhow::Error, path: Option<&Path>) -> anyhow::Error {
+        if !error.chain().any(|cause| cause.is::<rusqlite::Error>()) {
+            return error;
+        }
+        // SQLCipher doesn't say what made a rekey fail
+        let reason = Self::given_by(&error, path).unwrap_or_else(|| {
+            let needed = Self::space_needed(path);
+            if path.and_then(free_space).is_some_and(|free| free < needed) { Self::no_space(needed) } else { Self::DiskError }
+        });
+        error.context(reason)
+    }
+
+    /// The reason that an error of the database at `path` gives itself, if it's one of these.
+    pub fn given_by(error: &anyhow::Error, path: Option<&Path>) -> Option<Self> {
+        let error = error.chain().find_map(|cause| cause.downcast_ref::<rusqlite::Error>())?;
+        match error.sqlite_error_code()? {
+            ErrorCode::DiskFull => Some(Self::no_space(Self::space_needed(path))),
+            ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked => Some(Self::InUse),
+            ErrorCode::SystemIoFailure => Some(Self::DiskError),
+            _ => None,
+        }
+    }
+
+    /// The whole file goes into the journal when it's to be encrypted again.
+    fn space_needed(path: Option<&Path>) -> u64 {
+        path.filter(|_| Database::encrypts_files())
+            .and_then(|path| std::fs::metadata(path).ok())
+            .map_or(0, |file| file.len() + file.len() / 100)
+    }
+
+    fn no_space(needed: u64) -> Self {
+        Self::NoSpace(needed.div_ceil(1_000_000).max(1))
+    }
+}
+
+/// How many bytes there's room for where this file is, if the system says.
+fn free_space(path: &Path) -> Option<u64> {
+    #[cfg(test)]
+    if let Some(free) = FREE_SPACE.get() {
+        return Some(free);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mut disk = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        if unsafe { libc::statvfs(path.as_ptr(), disk.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        let disk = unsafe { disk.assume_init() };
+        // How wide these are differs between systems
+        #[allow(clippy::unnecessary_cast)]
+        Some(disk.f_bavail as u64 * disk.f_frsize as u64)
+    }
+    // Only the macOS release encrypts the file
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a test has the disk of this thread say of its free space
+    pub static FREE_SPACE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]

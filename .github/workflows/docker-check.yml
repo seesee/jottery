@@ -2,7 +2,8 @@ name: Docker Image Check
 
 # Builds the image and starts it, without pushing anything. The release only
 # builds the image on a tag, so this is what tests a Dockerfile change beforehand.
-# amd64 only: the arm builds run under emulation and take far longer.
+# The arm images are built as the release builds them, on amd64 with a cross compiler,
+# and started under emulation for a few requests. amd64 gets the full set of checks.
 #
 # The paths are the image's own files and then what the Dockerfile's builds read
 # apart from source code: manifests, lock files, build configuration and compiler
@@ -45,6 +46,11 @@ on:
 
 permissions:
   contents: read
+
+# A push to a pull request ends the run for the commit before it
+concurrency:
+  group: docker-check-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   docker-check:
@@ -205,3 +211,53 @@ jobs:
           docker logs jottery-upgrade || true
           docker logs jottery-allowlist || true
           docker logs jottery-readonly || true
+
+  docker-check-arm:
+    name: Build and Start Image (${{ matrix.platform }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux/arm64, linux/arm/v7]
+    env:
+      PLATFORM: ${{ matrix.platform }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # To run the image. Nothing is compiled under it
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: ${{ matrix.platform }}
+          load: true
+          tags: jottery:check
+
+      # The server, its database, the dashboard's files and Caddy
+      - name: Start image and check what it serves
+        run: |
+          docker run --detach --name jottery-check --platform "$PLATFORM" --publish 8088:8088 jottery:check
+          for attempt in $(seq 1 60); do
+            curl --fail --silent --output /dev/null http://localhost:8088/health && break
+            sleep 2
+          done
+          test "$(curl --fail --silent --show-error http://localhost:8088/health)" = OK
+          curl --fail --silent --show-error --output /dev/null http://localhost:8088/admin/
+          curl --fail --silent --show-error --output /dev/null http://localhost:8088/
+          docker exec --user jottery jottery-check jottery-admin stats
+          test "$(docker inspect --format '{{.State.Running}}' jottery-check)" = true
+
+      - name: Show container logs
+        if: failure()
+        run: docker logs jottery-check || true

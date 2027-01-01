@@ -114,32 +114,15 @@ pub fn handle_change_password_confirm_key(app: &mut App, key: KeyEvent) -> Resul
                         return Ok(());
                     }
                 };
-                // Re-wrap the master key first. If that fails nothing has changed,
-                // whereas changing the database password first could leave the two
-                // disagreeing, with no password that opens both.
                 if let Err(e) = operations::envelope::change_password(app, &current_password, &new_password, &master_key) {
-                    app.error = Some(format!("{}: {}", t!("password.change_failed"), e));
                     app.state = *previous;
                     app.input_mode = InputMode::Normal;
-                    return Ok(());
-                }
-                // Change SQLCipher database password
-                if let Some(db) = &app.db {
-                    if let Err(e) = db.change_password(&new_password) {
-                        // Put the wrapped key back, so the old password opens both
-                        if let Err(undo) = operations::envelope::change_password(app, &new_password, &current_password, &master_key) {
-                            app.debug_log(&format!("Could not restore the wrapped key: {}", undo));
-                        }
-                        app.error = Some(format!("{}: {}", t!("password.change_failed"), e));
-                        app.state = *previous;
-                        app.input_mode = InputMode::Normal;
-                        return Ok(());
+                    if app.db.is_none() {
+                        // The vault couldn't be opened again after the failure
+                        app.lock();
                     }
-                }
-                app.unlock_password = Some(new_password.clone());
-                // Update stored password if remember is enabled
-                if app.settings.remember_password {
-                    let _ = operations::auth::store_password_for_autounlock(app, &new_password);
+                    app.error = Some(format!("{}: {}", t!("password.change_failed"), e));
+                    return Ok(());
                 }
                 app.sync_status = Some(t!("password.change_success").to_string());
                 app.sync_status_set_at = Some(std::time::Instant::now());

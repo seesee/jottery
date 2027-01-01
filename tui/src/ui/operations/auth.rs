@@ -6,7 +6,8 @@ use std::time::Instant;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
-    db::Database,
+    db::{Database, PasswordNotChanged},
+    password_storage::RetrieveResult,
     repository::{NoteRepository, SettingsRepository, sync::SyncRepository},
     vault,
 };
@@ -24,7 +25,15 @@ pub fn unlock(app: &mut App) -> Result<()> {
         .context("Failed to open database")?;
 
     // Checks the password, and creates the vault if there isn't one yet
-    let key = vault::unlock(db.connection(), &app.crypto, &app.password_input)?;
+    let key = match vault::unlock(db.connection(), &app.crypto, &app.password_input) {
+        Err(e) if e.is::<vault::PasswordChangeCutOff>() => {
+            // From now on the lock screen asks for the other password
+            app.file_password = Some(Zeroizing::new(app.password_input.clone()));
+            return Err(e);
+        }
+        key => key?,
+    };
+    app.file_password = None;
 
     app.key_manager.set_master_key(key);
     app.key = Some(key);
@@ -256,6 +265,73 @@ pub fn unlock(app: &mut App) -> Result<()> {
     app.trigger_sync();
 
     Ok(())
+}
+
+/// Finish a change of password that was cut off, and unlock: give the file, which
+/// `app.file_password` opens, the password in `app.password_input`, if the key in it has that.
+pub fn finish_password_change(app: &mut App) -> Result<()> {
+    let file_password = app.file_password.clone().context("No password change to finish")?;
+    let db = match Database::open(&app.db_path, &file_password) {
+        // Another copy of the program has finished it meanwhile
+        Err(e) if vault::is_wrong_password(&e) => {
+            app.file_password = None;
+            return unlock(app);
+        }
+        db => db.context("Failed to open database")?,
+    };
+    let other = Zeroizing::new(app.password_input.clone());
+    let key = Zeroizing::new(vault::key_from_envelope(db.connection(), &app.crypto, &other)?);
+
+    app.db = Some(db);
+    let finished = super::envelope::change_local_password(app, &file_password, &other, &key);
+    // Unlocking opens it again, and has to if this failed
+    app.db = None;
+    finished?;
+
+    unlock(app)?;
+    renew_stored_password(app, &other);
+    app.notify(t!("password.change_finished").to_string());
+    Ok(())
+}
+
+/// Say why the vault didn't open, on the lock screen.
+pub fn show_unlock_error(app: &mut App, error: &anyhow::Error) {
+    let is_wrong = vault::is_wrong_password(error);
+    app.error = Some(match &app.file_password {
+        // The password had opened the envelope by then
+        Some(_) if error.is::<PasswordNotChanged>() => t!("password.change_unfinished", reason = error.to_string()),
+        Some(_) if error.is::<vault::PasswordChangeCutOff>() => t!("password.change_cut_off"),
+        Some(_) if is_wrong => t!("password.change_cut_off_wrong"),
+        // Somebody whose change was cut off can't know which password opens the file. It's said
+        // after every wrong one, so it gives nothing away
+        None if is_wrong && app.database_encrypted => t!("password.wrong_or_cut_off"),
+        _ => {
+            let reason = PasswordNotChanged::given_by(error, Some(&app.db_path));
+            t!("password.unlock_failed", error = reason.map_or_else(|| error.to_string(), |reason| reason.to_string()))
+        }
+    }.to_string());
+}
+
+/// Put the password that opens the vault from now on where the last one was stored for
+/// auto-unlock, if it was. One that can't be replaced goes, as it opens nothing any more.
+pub fn renew_stored_password(app: &mut App, password: &str) {
+    let is_stored = match app.password_storage.retrieve() {
+        RetrieveResult::Found(mut stored) => {
+            stored.zeroize();
+            true
+        }
+        _ => false,
+    };
+    if !is_stored && !app.settings.remember_password {
+        return;
+    }
+    if let Err(e) = store_password_for_autounlock(app, password) {
+        app.debug_log(&format!("Could not store the new password: {e}"));
+        if let Err(e) = forget_stored_password(app) {
+            app.debug_log(&format!("Could not forget the old password: {e}"));
+        }
+        app.error = Some(t!("password.remember_disabled").to_string());
+    }
 }
 
 /// Store password for auto-unlock (call after successful unlock when user confirms)

@@ -53,15 +53,14 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/docker-check.yml
 
-  # docker-check builds for amd64 only. A rehearsal also builds the image for every
-  # platform a release is pushed for, without pushing, so that a Dockerfile change
-  # that only breaks an arm build is found before the tag. Without the registry's
-  # build cache it compiles the server twice under emulation, which is slow.
+  # docker-check builds one platform at a time. A rehearsal also builds the image for
+  # all of them at once, as a release does, without pushing and without the
+  # registry's build cache.
   docker-rehearsal:
     name: Build Multi-Arch Docker Image (Rehearsal)
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-26.04
-    timeout-minutes: 240
+    timeout-minutes: 60
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -348,9 +347,8 @@ jobs:
       - webview-bundles
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-26.04
-    # Half an hour with the build cache. Without it, three architectures of Rust
-    # compile under emulation.
-    timeout-minutes: 240
+    # Rust is cross-compiled. Only the runtime image's few commands are emulated.
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write

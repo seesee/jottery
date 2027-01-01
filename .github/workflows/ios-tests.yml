@@ -18,13 +18,38 @@ on:
 permissions:
   contents: read
 
+# A push to a pull request ends the run for the commit before it
+concurrency:
+  group: ios-tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   ios-tests:
-    name: iOS Tests
+    name: iOS Tests (${{ matrix.part }})
     # The iPhone Duo code uses iOS 27.1 APIs, so it needs Xcode 27.1 or later.
     # Named rather than macos-latest so the SDK can't change unannounced.
     runs-on: xcode-27
     timeout-minutes: 45
+    # In one job the suite had grown to the length of the time limit: 33 minutes of
+    # tests after 9 of building and starting the simulator. Each part builds for
+    # itself. "The rest" skips what the other parts name, so a new suite, or one that
+    # was renamed, always runs there. Move suites when a part takes much longer than
+    # the others.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [drawings, editors and previews, sync, the rest]
+    env:
+      DRAWINGS: DrawingPresentationTests DrawingPreviewRefreshTests
+      EDITORS: >-
+        DrawingCanvasBridgeTests PreviewFeatureTests NoteEditorStaleStateTests
+        MarkdownPreviewSecurityTests WebEditorHardeningTests NoteGoneWhileTypingTests
+        VersionHistoryViewTests DrawingPageCanvasTests NoteLockedWhileTypingTests
+      SYNC: >-
+        SealedSyncHostileTests SealedSyncDevicesTests SealedSyncStopTests
+        SealedSyncGoesOnTests SealedSyncKeepsTests SealedSyncPushTests
+        SealedSyncRandomTests SealedSyncPullTests SealedSyncConflictTests
+        SealedStateTests SyncProtocolTests EnvelopeServiceTests
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,20 +66,34 @@ jobs:
       # copes with the parallel run; the runner doesn't.
       - name: Run tests
         working-directory: ios-native/Jottery
+        env:
+          PART: ${{ matrix.part }}
         run: |
+          case "$PART" in
+            drawings) which=only; suites=$DRAWINGS ;;
+            'editors and previews') which=only; suites=$EDITORS ;;
+            sync) which=only; suites=$SYNC ;;
+            'the rest') which=skip; suites="$DRAWINGS $EDITORS $SYNC" ;;
+            *) echo "No such part: $PART" >&2; exit 1 ;;
+          esac
+          chosen=()
+          # Unquoted on purpose: several names
+          # shellcheck disable=SC2086
+          for suite in $suites; do chosen+=("-$which-testing:JotteryTests/$suite"); done
           xcodebuild test \
             -project Jottery.xcodeproj \
             -scheme Jottery \
             -destination 'platform=iOS Simulator,name=iPhone 17' \
             -disableAutomaticPackageResolution \
             -parallel-testing-enabled NO \
+            "${chosen[@]}" \
             -resultBundlePath TestResults.xcresult
 
       - name: Upload test results
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: ios-test-results
+          name: ios-test-results-${{ strategy.job-index }}
           path: ios-native/Jottery/TestResults.xcresult
           retention-days: 7
 

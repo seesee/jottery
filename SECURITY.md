@@ -184,6 +184,8 @@ The server-side SQLite database is **not encrypted at rest**. While all sensitiv
 
 The macOS release of the TUI uses SQLCipher for its local database, which provides transparent AES-256 encryption at rest. The database password is derived from the user's vault password.
 
+So on that build the notes password opens two things: the file, and the wrapped master key in it. A password change gives both the new password in one database transaction, and asks the server only after that. Releases up to 1.6.2 did it in two steps with the server in between, and a program that ended there left a vault that no password opened. Later releases recognise such a vault and finish the change (see the TUI's README).
+
 The Linux and Windows releases use plain SQLite, so the database file itself isn't encrypted. Notes and tags inside it still are, but your email, server address, attachment names and dates are not. The TUI says so on its unlock screen. On Linux and macOS the file can only be read by your own user. For anything stronger, use full-disk encryption.
 
 ### Remember Password Feature (TUI)

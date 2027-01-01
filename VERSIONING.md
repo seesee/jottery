@@ -97,7 +97,7 @@ Pushing the tag starts `.github/workflows/build-multiarch.yml`. Every test suite
 
 A tag with a hyphen, such as `v1.0.0-rc.1`, publishes a prerelease. It gets its own image tag, and `:latest` and the `/releases/latest` download links stay where they are.
 
-To rehearse a release, run the workflow by hand from the Actions tab. It runs the tests, builds the binaries, builds and starts the Docker image for amd64 (`docker-check.yml`), and builds the image for every release platform (amd64, arm64 and arm/v7, which under emulation can take hours), but publishes nothing.
+To rehearse a release, run the workflow by hand from the Actions tab. It runs the tests, builds the binaries, builds and starts the Docker image for each platform (`docker-check.yml`), and builds it for all of them at once as a release does (amd64, arm64 and arm/v7), but publishes nothing.
 
 ### Before Tagging
 
