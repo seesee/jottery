@@ -663,6 +663,28 @@ fn a_sync_that_leaves_a_file_behind_fails() {
     assert!(seen.lock().unwrap().iter().any(|(line, _)| line.contains("/sync/pull")), "the pull still went ahead");
 }
 
+/// By the sync itself, by a note that is added, and by a change to one
+#[test]
+fn a_command_whose_sync_fails_says_why_in_one_sentence() {
+    let (dir, db) = create_test_env();
+    let (endpoint, _) = stub_server(|line, body| match server_that_loses_files(line, body) {
+        _ if line.contains("/sync/") => ("500 Internal Server Error", "{}".to_string()),
+        answer => answer,
+    });
+    let password = uuid::Uuid::new_v4().to_string();
+    let account_password = uuid::Uuid::new_v4().to_string();
+    let id = vault_with_note(&db, &password, "A note");
+    let file = dir.path().join("plan.txt");
+    fs::write(&file, "the plan").unwrap();
+    run_on(&db, &["register-device", "-s", &endpoint, "-e", "someone@example.com", "-p", &account_password, "-k", &password]);
+
+    for (args, input) in [(vec!["sync"], ""), (vec!["note"], "Another"), (vec!["attach", &id, file.to_str().unwrap()], "")] {
+        let (_, _, stderr) = run_with_input(&db, &[&args[..], &["-p", &password]].concat(), input);
+        let said = stderr.lines().find(|line| line.contains("Sync failed")).unwrap_or_else(|| panic!("{args:?}: {stderr}"));
+        assert!(!said.contains(": :") && !said.trim_end().ends_with(':'), "{args:?}: {said}");
+    }
+}
+
 #[test]
 fn account_info_shows_what_the_server_holds() {
     let (_dir, db) = create_test_env();

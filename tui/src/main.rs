@@ -1218,7 +1218,7 @@ fn sync_if_connected(app: &mut App) {
             Ok(outcome) => {
                 report_sync(app, &outcome);
             }
-            Err(e) => errln!("⚠ {}: {}", t!("sync.failed", error = ""), e),
+            Err(e) => errln!("⚠ {}", t!("sync.failed", error = e)),
         }
     }
 }
@@ -1451,7 +1451,7 @@ fn run() -> Result<()> {
                             report_sync(&app, &outcome);
                         }
                         Err(e) => {
-                            errln!("⚠ {}: {}", t!("sync.failed", error = ""), e);
+                            errln!("⚠ {}", t!("sync.failed", error = e));
                             errln!("  {}", t!("sync.request_failed"));
                         }
                     }
@@ -1869,7 +1869,7 @@ fn run() -> Result<()> {
                     let is_done = match &outcome {
                         Ok(outcome) => report_sync(&app, outcome),
                         Err(e) => {
-                            errln!("✗ {}: {}", t!("sync.failed", error = ""), e);
+                            errln!("✗ {}", t!("sync.failed", error = e));
                             false
                         }
                     };
