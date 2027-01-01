@@ -87,7 +87,8 @@ const STATEMENTS: &[(&str, &str, usize)] = &[
     ("repository/joining.rs", "forget_brought", 2),
     ("repository/joining.rs", "drop_old_deletion", 1),
     ("repository/joining.rs", "finish_joining", 1),
-    ("repository/joining.rs", "mark_only_missing", 1),
+    ("repository/joining.rs", "forget_only_missing", 1),
+    ("repository/sealed_state.rs", "mark_only_missing", 1),
     ("repository/joining.rs", "leave_in_bin", 1),
 ];
 

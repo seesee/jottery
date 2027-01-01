@@ -89,12 +89,14 @@ fn push(run: &mut Run<'_>, held: HeldSearch, token: &str, is_answer: bool) -> Re
         return Ok(());
     }
     run.has_more_to_push = true;
+    let (id, is_unchanged) = (held.row.id.clone(), !held.is_unsent || held.is_only_missing);
     run.searches().put(&StoredSearch {
         content_hash: Some(held.token),
         sync_hash: Some(token.to_string()),
         needs_sync: true,
         ..held.row
-    })
+    })?;
+    if is_unchanged { run.searches().mark_only_missing(&id) } else { Ok(()) }
 }
 
 /// This device's own goes on, on top of the server's side.

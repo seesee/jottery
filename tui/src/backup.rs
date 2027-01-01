@@ -17,6 +17,7 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
+use crate::repository::sealed::{ItemKind, SealedSyncRepository};
 use crate::{
     crypto::{update_hash_chain, CryptoService, EncryptedData},
     db::Database,
@@ -193,6 +194,9 @@ struct BackupNote {
     /// written, and only sometimes the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     server_hash: Option<String>,
+    /// It's unsent only because the server lacks the state with this token. Nobody has changed it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lacked_token: Option<String>,
     /// `deletedElsewhere`, by the name the web app has always written
     #[serde(default, rename = "deletionHeld", skip_serializing_if = "std::ops::Not::not")]
     deleted_elsewhere: bool,
@@ -253,6 +257,9 @@ struct BackupSearchState {
     /// `sync_hash` here, by the web app's name for it
     #[serde(default, skip_serializing_if = "Option::is_none")]
     server_hash: Option<String>,
+    /// As in a note
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lacked_token: Option<String>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     extra: Value,
 }
@@ -438,7 +445,7 @@ fn attachments_for_backup(
 
 /// `in_conflict` is for a conflict that isn't settled. A backup leaves the conflict out, so
 /// all it can say of this side is that it's unsent.
-fn note_for_backup(crypto: &CryptoService, note: &Note, in_conflict: bool, key: &[u8; 32]) -> Result<Value> {
+fn note_for_backup(crypto: &CryptoService, note: &Note, in_conflict: bool, lacked_token: Option<&String>, key: &[u8; 32]) -> Result<Value> {
     Ok(serde_json::to_value(BackupNote {
         id: note.id.clone(),
         created_at: note.created_at.to_rfc3339(),
@@ -466,6 +473,7 @@ fn note_for_backup(crypto: &CryptoService, note: &Note, in_conflict: bool, key: 
         needs_sync: Some(note.needs_sync || in_conflict),
         only_binned: note.only_binned,
         server_hash: note.accepted_token.clone(),
+        lacked_token: lacked_token.filter(|_| !in_conflict).cloned(),
         deleted_elsewhere: note.deleted_elsewhere,
         extra: extra_for_backup(crypto, Some(&note.extra.fields), key)?,
     })?)
@@ -558,6 +566,7 @@ fn saved_search_for_backup(
     crypto: &CryptoService,
     search: &SyncSavedSearch,
     state: SearchSyncState,
+    lacked_token: Option<&String>,
     key: &[u8; 32],
 ) -> Result<Value> {
     let mut item = serde_json::to_value(search)?;
@@ -566,6 +575,7 @@ fn saved_search_for_backup(
         parent_hash: state.parent_hash,
         hash_chain: state.hash_chain,
         server_hash: state.sync_hash,
+        lacked_token: lacked_token.cloned(),
         extra: extra_for_backup(crypto, Some(&state.extra.fields), key)?,
     })?;
     if let (Some(item), Value::Object(state)) = (item.as_object_mut(), state) {
@@ -646,10 +656,13 @@ pub fn create_backup(
     let notes = listed.notes;
     let in_conflict: HashSet<String> = SyncRepository::new(db.connection()).get_conflict_note_ids()?.into_iter().collect();
 
+    let sealed = SealedSyncRepository::new(db.connection());
+    let lacked = sealed.lacked_tokens(ItemKind::Note)?;
+
     let mut note_items = Vec::with_capacity(notes.len());
     let mut version_items = Vec::new();
     for (i, note) in notes.iter().enumerate() {
-        note_items.push(note_for_backup(&crypto, note, in_conflict.contains(&note.id), key)?);
+        note_items.push(note_for_backup(&crypto, note, in_conflict.contains(&note.id), lacked.get(&note.id), key)?);
         let mut versions = version_repo.get_versions_for_note(&note.id, key)?;
         versions.retain(|version| !version.is_device_only());
         for (version, number) in versions.iter().zip(numbers_for_backup(&versions, note.version)) {
@@ -684,11 +697,12 @@ pub fn create_backup(
     add_batches(&mut batches, "versions", &version_items, VERSION_BATCH_SIZE, key)?;
 
     let saved_search_repo = SavedSearchRepository::new(db.connection());
+    let lacked = sealed.lacked_tokens(ItemKind::Search)?;
     let saved_search_items = saved_search_repo.list_stored()?
         .iter()
         .map(|search| {
             let state = saved_search_repo.sync_state(&search.id, key)?.unwrap_or_default();
-            saved_search_for_backup(&crypto, search, state, key)
+            saved_search_for_backup(&crypto, search, state, lacked.get(&search.id), key)
         })
         .collect::<Result<Vec<_>>>()?;
     add_batches(&mut batches, "saved_searches", &saved_search_items, SAVED_SEARCH_BATCH_SIZE, key)?;
@@ -1078,16 +1092,18 @@ fn read_saved_search(crypto: &CryptoService, item: Value, keys: &RestoreKeys) ->
     Ok(search)
 }
 
-/// What a backup says of a saved search's sync. One that's restored is unsent, unless this
-/// device has joined a sealed account (`SavedSearchRepository::restore_joined`).
+/// What a backup says of a saved search's sync, and as unsent whether it had been changed. One that's
+/// restored is unsent in any case, unless this device has joined a sealed account
+/// (`SavedSearchRepository::restore_joined`).
 fn read_search_state(crypto: &CryptoService, item: &Value, key: &[u8; 32]) -> SearchSyncState {
     let state = BackupSearchState::deserialize(item).unwrap_or_default();
+    let is_only_missing = is_only_missing(state.lacked_token.as_ref(), state.content_hash.as_ref());
     SearchSyncState {
         content_hash: state.content_hash,
         parent_hash: state.parent_hash,
         hash_chain: state.hash_chain,
         sync_hash: state.server_hash,
-        needs_sync: true,
+        needs_sync: !is_only_missing,
         extra: UnknownFields { fields: read_extra(crypto, &state.extra, key), ..Default::default() },
     }
 }
@@ -1128,8 +1144,20 @@ fn accepted_token(note: &BackupNote) -> Option<String> {
     hash.filter(|hash| note.content_hash.as_ref() == Some(hash)).cloned()
 }
 
+/// Whether an item was unsent only because the server lacked it: until somebody changes it, it has
+/// the token that it was marked under.
+fn is_only_missing(lacked_token: Option<&String>, token: Option<&String>) -> bool {
+    lacked_token.is_some() && lacked_token == token
+}
+
 fn read_note(crypto: &CryptoService, item: Value, key: &[u8; 32]) -> Result<(Note, usize)> {
-    let note: BackupNote = serde_json::from_value(item)?;
+    let mut note: BackupNote = serde_json::from_value(item)?;
+    // What nobody had changed is restored like any note that was sent. If the server still lacks it,
+    // the pull that follows finds that out again
+    if is_only_missing(note.lacked_token.as_ref(), note.content_hash.as_ref()) {
+        note.needs_sync = Some(false);
+        note.server_hash = None;
+    }
 
     let content = read_content(crypto, &note.content, key)?;
     let (tags, lost_tags) = read_tags(crypto, &note.tags, key);
@@ -1437,6 +1465,7 @@ pub fn restore_backup(
             },
             Ok(search) => match saved_search_repo.apply_stored(&search, true, None).and_then(|stored| {
                 if stored {
+                    let state = SearchSyncState { needs_sync: true, ..state };
                     saved_search_repo.set_sync_state(&search.id, &state, &keys.vault_key)?;
                 }
                 Ok(stored)
@@ -2688,7 +2717,7 @@ mod tests {
         let backup = create_backup(&db, &key, None).unwrap();
 
         for item in ["notes", "versions", "saved_searches"].iter().flat_map(|kind| items_of(&backup, kind, &key)) {
-            for field in ["extra", "onlyBinned", "deletionHeld"] {
+            for field in ["extra", "onlyBinned", "deletionHeld", "lackedToken"] {
                 assert!(item.get(field).is_none(), "{field}");
             }
         }

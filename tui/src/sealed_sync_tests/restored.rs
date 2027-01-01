@@ -4,11 +4,13 @@
 use std::collections::BTreeSet;
 
 use super::device::{id, long_ago, version_body, Account, Device};
+use super::joining::vault::{join, old_device};
 use crate::backup::{create_backup, restore_backup, BackupData, RestoreKeys};
 use crate::change_tests::vault::{token, Choice, Vault};
 use crate::crypto::CryptoService;
 use crate::models::Note;
 use crate::repository::note_version::VersionReason;
+use crate::repository::sealed::ItemKind;
 use crate::repository::SavedSearchRepository;
 
 struct Saved {
@@ -101,6 +103,52 @@ fn a_restored_change_meets_what_happened_on_the_server_as_any_change_does() {
     assert_eq!(account.note(&id(2)).unwrap().content, "As backed up", "a change outlives a deletion");
     assert!(device.note(&id(3)).deleted_elsewhere, "what isn't one doesn't");
     assert!(account.is_gone("note", &id(3)));
+}
+
+/// Nor if the note and the search were only waiting to go up because the server lacked them, as the
+/// backup was made. Another device had uploaded them since, and deleted them.
+#[test]
+fn what_only_went_up_as_the_server_lacked_it_is_no_change_in_a_backup_either() {
+    for (is_edited, is_binned, joins_later) in [(false, false, false), (true, false, false), (false, true, false), (false, false, true), (false, true, true)] {
+        let (account, device) = with_notes(1);
+        let search = device.save_search("As backed up");
+        device.sync();
+        let (of_note, of_search) = (device.token(&id(1)), device.searches().held(&search, &device.key).unwrap().unwrap().token);
+        // A pull from the beginning finds that nobody has them, and then the connection ends
+        device.conn().execute("UPDATE notes SET accepted_token = NULL", []).unwrap();
+        device.conn().execute("UPDATE saved_searches SET sync_hash = NULL", []).unwrap();
+        account.server.vault(&account.on_server, |vault| {
+            vault.lose("note", &id(1));
+            vault.lose("search", &search);
+        });
+        account.server.before(|seen| seen.is("POST sync/push").then(crate::sealed_sync_tests::server::Answer::lost));
+        device.start(|start| crate::sealed_sync::sync_sealed(crate::sealed_sync::run::Start { is_full: true, ..start }, &mut |_, _| {}));
+        account.server.behave();
+        assert!(device.is_unsent(&id(1)));
+        if is_edited {
+            device.edit(&id(1), "Edited");
+            device.searches().put_forward(&search, &device.key).unwrap();
+        }
+        if is_binned {
+            device.bin(&id(1));
+        }
+        let of_notes = device.sealed().lacked_tokens(ItemKind::Note).unwrap();
+        assert_eq!(of_notes.get(&id(1)), (!is_edited).then_some(&of_note), "binned: {is_binned}");
+        let saved = back_up(&device);
+
+        account.put_deletion(ItemKind::Note, &id(1), &[&token("gone"), &of_note]);
+        account.put_deletion(ItemKind::Search, &search, &[&token("gone"), &of_search]);
+        let other = if joins_later { old_device(&account) } else { account.device() };
+        restore(&other, &saved);
+        if joins_later {
+            other.conn().execute("UPDATE saved_searches SET needs_sync = 0, synced_at = modified_at", []).unwrap();
+            join(&account, &other);
+        }
+        other.sync();
+        let is_gone = (account.is_gone("note", &id(1)), account.is_gone("search", &search));
+        assert_eq!(is_gone, (!is_edited, !is_edited), "edited: {is_edited}, binned: {is_binned}, joins later: {joins_later}");
+        assert_eq!(other.note(&id(1)).deleted, !is_edited);
+    }
 }
 
 #[test]

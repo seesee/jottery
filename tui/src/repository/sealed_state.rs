@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension};
 
 use super::change::Standing;
-use super::joining::ONLY_MISSING;
+use super::joining::{IS_UNCHANGED, LACKED_NOTE, ONLY_MISSING};
 use super::saved_search::StoredSearch;
 use super::sealed::{ItemKind, SealedSyncRepository, StoredDeletion};
 use super::sync::SyncRepository;
@@ -46,6 +46,9 @@ pub struct HeldNote {
     pub is_unsent: bool,
     /// But not edited: it goes up because the server lacks it
     pub is_only_missing: bool,
+    /// The state that the server lacked as it was marked to go up, if nobody has changed it since but
+    /// by putting it in the bin. What the server had before that says nothing of this one
+    pub lacked: Option<String>,
     pub is_deleted_elsewhere: bool,
     /// The chain of another device's deletion, about which the user is to be asked
     pub waiting_deletion: Vec<String>,
@@ -58,9 +61,8 @@ pub struct HeldNote {
 }
 
 impl HeldNote {
-    /// Or not even that, as it only goes up because the server lacks it
     pub fn is_only_binned(&self) -> bool {
-        self.is_only_missing || self.row.as_ref().is_some_and(|row| row.only_binned)
+        self.row.as_ref().is_some_and(|row| row.only_binned)
     }
 
     pub fn local(&self) -> LocalItem {
@@ -68,7 +70,7 @@ impl HeldNote {
             LocalItem::Live {
                 token: Some(self.token.clone()),
                 chain: self.chain.clone(),
-                unsent: self.is_unsent,
+                unsent: self.is_unsent && !self.is_only_missing,
                 only_binned: self.is_only_binned(),
                 deleted_elsewhere: self.is_deleted_elsewhere,
             }
@@ -97,8 +99,8 @@ impl HeldSearch {
         LocalItem::Live {
             token: Some(self.token.clone()),
             chain: self.chain.clone(),
-            unsent: self.is_unsent,
-            only_binned: self.is_only_missing,
+            unsent: self.is_unsent && !self.is_only_missing,
+            only_binned: false,
             deleted_elsewhere: false,
         }
     }
@@ -165,6 +167,7 @@ impl NoteRepository<'_> {
             accepted: standing.accepted_token,
             is_unsent: self.is_unsent(id)?,
             is_only_missing: self.is_only_missing(id)?,
+            lacked: self.lacked_token(id)?,
             is_deleted_elsewhere: self.is_deleted_elsewhere(id)?,
             waiting_deletion: self.waiting_deletion(id)?,
             is_in_conflict: conflict.is_some(),
@@ -206,6 +209,12 @@ impl NoteRepository<'_> {
         )?)
     }
 
+    fn lacked_token(&self, id: &str) -> Result<Option<String>> {
+        Ok(self.conn
+            .query_row(&format!("SELECT missing_hash FROM notes WHERE id = ?1 AND {LACKED_NOTE}"), params![id], |row| row.get(0))
+            .optional()?)
+    }
+
     pub fn is_in_conflict(&self, id: &str) -> Result<bool> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM note_sync_metadata WHERE note_id = ?1 AND last_sync_status = 'conflict')",
@@ -243,7 +252,12 @@ impl NoteRepository<'_> {
     /// without this revision may not have the note's versions either.
     pub fn mark_unsent(&self, id: &str, token: &str, accepted: Option<&str>) -> Result<()> {
         self.conn.execute(
-            "UPDATE notes SET content_hash = ?1, accepted_token = ?2, needs_sync = 1, only_binned = 0 WHERE id = ?3",
+            &format!(
+                "UPDATE notes SET content_hash = ?1, accepted_token = ?2, needs_sync = 1,
+                    only_binned = CASE WHEN needs_sync = 1 THEN only_binned ELSE 0 END,
+                    missing_hash = CASE WHEN {IS_UNCHANGED} THEN ?1 END
+                 WHERE id = ?3"
+            ),
             params![token, accepted, id],
         )?;
         self.send_versions_again(id)
@@ -265,10 +279,16 @@ impl NoteRepository<'_> {
             &format!("UPDATE note_versions SET pushed = 0 WHERE note_id IN (SELECT id FROM notes WHERE {NEVER_ACCEPTED})"),
             [],
         )?;
-        let notes = self.conn.execute(&format!("UPDATE notes SET needs_sync = 1 WHERE {NEVER_ACCEPTED}"), [])?;
+        let notes = self.conn.execute(
+            &format!("UPDATE notes SET needs_sync = 1, missing_hash = CASE WHEN {IS_UNCHANGED} THEN content_hash END WHERE {NEVER_ACCEPTED}"),
+            [],
+        )?;
         let searches = self.conn.execute(
-            "UPDATE saved_searches SET needs_sync = 1 WHERE needs_sync = 0 AND sync_hash IS NULL
-                AND id NOT IN (SELECT id FROM unverified_items WHERE kind = 'search')",
+            &format!(
+                "UPDATE saved_searches SET needs_sync = 1, missing_hash = CASE WHEN {IS_UNCHANGED} THEN content_hash END
+                 WHERE needs_sync = 0 AND sync_hash IS NULL
+                    AND id NOT IN (SELECT id FROM unverified_items WHERE kind = 'search')"
+            ),
             [],
         )?;
         Ok(notes + searches > 0)
@@ -297,7 +317,7 @@ impl NoteRepository<'_> {
     /// Have the user choose between a note and the server's side. Its own side stays unsent.
     pub fn put_in_conflict(&self, id: &str, token: &str, accepted: Option<&str>, theirs: &ConflictData) -> Result<()> {
         self.conn.execute(
-            "UPDATE notes SET content_hash = ?1, accepted_token = ?2, needs_sync = 1 WHERE id = ?3",
+            "UPDATE notes SET content_hash = ?1, accepted_token = ?2, needs_sync = 1, missing_hash = NULL WHERE id = ?3",
             params![token, accepted, id],
         )?;
         if !theirs.is_deletion() {
@@ -585,6 +605,12 @@ impl SavedSearchRepository<'_> {
             "UPDATE saved_searches SET content_hash = ?1, sync_hash = ?1 WHERE id = ?2 AND needs_sync = 0 AND sync_hash IS NULL",
             params![token, id],
         )?;
+        Ok(())
+    }
+
+    /// One goes up as it is, which is no edit
+    pub fn mark_only_missing(&self, id: &str) -> Result<()> {
+        self.conn.execute("UPDATE saved_searches SET missing_hash = content_hash WHERE id = ?1", params![id])?;
         Ok(())
     }
 

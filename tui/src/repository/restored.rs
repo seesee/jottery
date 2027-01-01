@@ -125,7 +125,8 @@ impl SavedSearchRepository<'_> {
     /// whether it was stored.
     pub fn restore_joined(&self, backed_up: &SyncSavedSearch, state: &SearchSyncState, key: &[u8; 32]) -> Result<bool> {
         let held = self.held(&backed_up.id, key)?;
-        let is_settled = state.sync_hash.is_some() && state.sync_hash == state.content_hash;
+        // As the server had it, or had had it, but for what it lacked
+        let is_settled = !state.needs_sync || (state.sync_hash.is_some() && state.sync_hash == state.content_hash);
         let mut state = SearchSyncState { sync_hash: None, needs_sync: !is_settled, ..state.clone() };
         let mut synced_at = is_settled.then_some(*backed_up.modified_at);
         if let Some(held) = &held {

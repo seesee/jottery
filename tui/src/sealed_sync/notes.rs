@@ -186,7 +186,7 @@ impl Meeting<'_, '_> {
             return Trace::Known;
         };
         let is_built_on = |token: &String| self.chain.contains(token);
-        if (unsent && !only_binned) || is_built_on(&self.held.token) || self.held.accepted.as_ref().is_some_and(is_built_on) {
+        if (unsent && !only_binned) || is_built_on(&self.held.token) || self.held.lacked.as_ref().or(self.held.accepted.as_ref()).is_some_and(is_built_on) {
             Trace::Known
         } else if is_cut_before(&self.chain, &self.held.chain) {
             Trace::TooFarBack
@@ -197,9 +197,10 @@ impl Meeting<'_, '_> {
 
     /// Only what a server is known to have accepted. That isn't known of a state from a backup,
     /// though it counts as accepted for as long as nothing is unsent. What another server had says
-    /// nothing of this one, and a deletion from before doesn't name what it deleted.
+    /// nothing of this one, and a deletion from before doesn't name what it deleted. Nor does a server
+    /// lose what it lacked already.
     fn name_as_lost(&mut self) {
-        if !self.run.is_joining && self.held.row.as_ref().is_some_and(|row| row.accepted_token.is_some()) {
+        if !self.run.is_joining && self.held.lacked.is_none() && self.held.row.as_ref().is_some_and(|row| row.accepted_token.is_some()) {
             self.run.outcome.lost_by_server.insert(self.id.to_string());
         }
     }

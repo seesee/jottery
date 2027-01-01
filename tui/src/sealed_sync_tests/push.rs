@@ -13,6 +13,7 @@ use crate::repository::sealed::{ItemKind, SealedSyncRepository};
 use crate::repository::{SavedSearchRepository, VersionReason};
 use crate::sealed_body::Body;
 use crate::sealed_sync::run::{Point, StopReason};
+use crate::ui::operations::sync::NoteAsOpened;
 
 fn new() -> (Account, Device) {
     let account = Account::new();
@@ -26,6 +27,107 @@ fn shared(text: &str) -> (Account, Device, String) {
     device.sync();
     account.server.seen();
     (account, device, id(1))
+}
+
+/// A server that was put back to an older state, or lacks a note that nobody has touched since. That it goes
+/// up again is no edit: another device's deletion that comes first takes it, unless it was edited.
+#[test]
+fn what_goes_up_again_unchanged_gives_way_to_a_deletion() {
+    for (is_behind, is_edited) in [(true, false), (true, true), (false, false), (false, true)] {
+        let (account, device, note) = shared("First");
+        let search = device.save_search("Search");
+        device.sync();
+        let earlier = [account.head("note", &note).unwrap(), account.head("search", &search).unwrap()];
+        let tokens = |device: &Device| [device.token(&note), device.searches().held(&search, &device.key).unwrap().unwrap().token];
+        let first = tokens(&device);
+        device.edit(&note, "Second");
+        device.searches().put_forward(&search, &device.key).unwrap();
+        device.sync();
+
+        account.server.vault(&account.on_server, |vault| {
+            vault.lose("note", &note);
+            vault.lose("search", &search);
+        });
+        if is_behind {
+            earlier.into_iter().for_each(|item| account.plant(item));
+        } else {
+            // It finds that out as it sends a version
+            keep_version(&device, &note);
+        }
+        // The connection ends as the note itself is to go up
+        let has_note = |seen: &Seen| seen.json()["items"].as_array().is_some_and(|items| items.iter().any(|item| item["kind"] == "note"));
+        account.server.before(move |seen| (seen.is("POST sync/push") && has_note(seen)).then(Answer::lost));
+        device.try_sync();
+        account.server.behave();
+        assert!(device.is_unsent(&note), "behind: {is_behind}");
+        if is_edited {
+            device.edit(&note, "Third");
+            device.searches().put_forward(&search, &device.key).unwrap();
+        }
+        account.put_deletion(ItemKind::Note, &note, &[&token("gone"), &first[0]]);
+        account.put_deletion(ItemKind::Search, &search, &[&token("gone"), &first[1]]);
+        device.sync();
+        assert_eq!(account.is_gone("note", &note), !is_edited, "behind: {is_behind}");
+        assert_eq!(device.note(&note).deleted, !is_edited, "behind: {is_behind}");
+        if is_behind {
+            assert_eq!(account.is_gone("search", &search), !is_edited);
+        }
+    }
+}
+
+/// It was open in the editor as another device's state came, so the user is to choose. From then on it
+/// waits for that, whatever else comes: a deletion doesn't take it away.
+#[test]
+fn what_goes_up_again_unchanged_waits_for_the_user_like_any_other_in_a_conflict() {
+    let (account, device, note) = shared("First");
+    account.server.vault(&account.on_server, |vault| vault.lose("note", &note));
+    keep_version(&device, &note);
+    account.server.before(|seen| (seen.is("POST sync/push") && seen.json()["items"][0]["kind"] == "note").then(Answer::lost));
+    device.try_sync();
+    account.server.behave();
+    assert!(device.is_unsent(&note));
+    device.link.gate.set_open_note(Some(NoteAsOpened::new(&note, None)));
+    account.put_note(note_body(&note, "Theirs", &[&token("theirs")]));
+    device.sync();
+    assert_eq!(device.conflict_text(&note).as_deref(), Some("Theirs"));
+    device.link.gate.set_open_note(None);
+    account.put_deletion(ItemKind::Note, &note, &[&token("gone"), &token("theirs")]);
+    device.sync();
+    assert!(device.conflict(&note).is_some() && !device.note(&note).deleted, "the user is still to choose");
+    assert_eq!(device.text(&note), "First");
+}
+
+/// The server was put back to an older state, and another device edited that one before this device's
+/// went up. Nobody has edited it here, so theirs is taken, and the text that only this device has is kept.
+#[test]
+fn what_goes_up_again_unchanged_is_kept_when_another_takes_its_place() {
+    for is_binned in [false, true] {
+        let (account, device, note) = shared("First");
+        let earlier = account.head("note", &note).unwrap();
+        device.edit(&note, "Second");
+        device.sync();
+        account.server.vault(&account.on_server, |vault| vault.lose("note", &note));
+        account.plant(earlier);
+        account.server.before(|seen| seen.is("POST sync/push").then(Answer::lost));
+        device.try_sync();
+        account.server.behave();
+        assert!(device.is_unsent(&note));
+        if is_binned {
+            device.bin(&note);
+        }
+        account.change_there(&note, |body| body.content = "Third".to_string());
+        let outcome = device.sync();
+        if is_binned {
+            // That is something the user did, as with any other note in the bin
+            assert_eq!(device.conflict_text(&note).as_deref(), Some("Third"));
+            assert_eq!(device.text(&note), "Second");
+            continue;
+        }
+        assert!(outcome.conflicts.is_empty());
+        assert_eq!(device.text(&note), "Third");
+        assert!(device.history_texts(&note).contains("Second"));
+        assert!(account.version_texts().contains("Second"));
+    }
 }
 
 fn keep_version(device: &Device, id: &str) {

@@ -253,6 +253,8 @@ impl<'a> SealedSyncRepository<'a> {
                 return Ok(());
             }
             self.forget_problems()?;
+            // With version 1 an edit can leave the token as it is, so that says nothing any more
+            self.forget_only_missing()?;
             // What the server had is a record of that server. The rest is still to be sent
             self.conn.execute("DELETE FROM note_deletions WHERE synced = 1", [])?;
             self.forget_what_was_sent()

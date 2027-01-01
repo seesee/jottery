@@ -2,7 +2,7 @@
 //! transactions of the joining's use this: the one that stores the key, each that stores a part of
 //! the pull, and the one that stores its end. `crate::sealed_join_rules` decides.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -22,6 +22,13 @@ const PULLING: &str = "pull";
 
 /// An item that goes up only because the server lacks it. An edit gives it another token.
 pub(super) const ONLY_MISSING: &str = "needs_sync = 1 AND missing_hash IS NOT NULL AND missing_hash = content_hash";
+
+/// The same of a note, also if it was then put in the bin
+pub(super) const LACKED_NOTE: &str = "needs_sync = 1 AND missing_hash IS NOT NULL
+    AND (missing_hash = content_hash OR (only_binned = 1 AND missing_hash = parent_hash))";
+
+/// Or wasn't to go up at all, before it's marked as unsent
+pub(super) const IS_UNCHANGED: &str = "((needs_sync = 0 AND synced_at IS NOT NULL) OR (needs_sync = 1 AND missing_hash IS NOT NULL AND missing_hash = content_hash))";
 
 /// A deletion that waited to be sent when this device joined
 pub struct OldDeletionRow {
@@ -93,6 +100,22 @@ impl OldRow {
 }
 
 impl SealedSyncRepository<'_> {
+    pub(super) fn forget_only_missing(&self) -> Result<()> {
+        for table in ["notes", "saved_searches"] {
+            self.conn.execute(&format!("UPDATE {table} SET missing_hash = NULL WHERE missing_hash IS NOT NULL"), [])?;
+        }
+        Ok(())
+    }
+
+    /// The notes or searches that go up only because the server lacks them, or as the user then put
+    /// them in the bin, each with the token that the server lacked
+    pub fn lacked_tokens(&self, kind: ItemKind) -> Result<HashMap<String, String>> {
+        let (table, which) = if kind == ItemKind::Search { ("saved_searches", ONLY_MISSING) } else { ("notes", LACKED_NOTE) };
+        let mut stmt = self.conn.prepare(&format!("SELECT id, missing_hash FROM {table} WHERE {which}"))?;
+        let tokens = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(tokens)
+    }
+
     /// Whether this device has the account's key, and hasn't compared everything from before yet
     pub fn is_joining(&self) -> Result<bool> {
         Ok(self.conn.query_row("SELECT EXISTS (SELECT 1 FROM sealed_sync WHERE joining IS NOT NULL)", [], |row| row.get(0))?)
@@ -255,9 +278,6 @@ impl SealedSyncRepository<'_> {
                     goes_up = true;
                     let token = notes.standing(&id, key)?.content_hash.context("Every note has a token by now")?;
                     notes.mark_unsent(&id, &token, None)?;
-                    if !unsent {
-                        notes.mark_only_missing(&id)?;
-                    }
                 }
                 // It's in the bin here too, which is all that the other device's deletion asks for
                 AfterPull::Leave if unsent => notes.leave_in_bin(&id, now)?,
@@ -266,9 +286,10 @@ impl SealedSyncRepository<'_> {
         }
         goes_up |= self.conn.execute(
             // One that is deleted, and was known to be, says nothing to a server that has no trace of it
-            "UPDATE saved_searches SET needs_sync = 1, sync_hash = NULL,
-                missing_hash = CASE WHEN needs_sync = 0 AND synced_at IS NOT NULL THEN content_hash END
-             WHERE brought = 0 AND (deleted = 0 OR needs_sync = 1)",
+            &format!(
+                "UPDATE saved_searches SET needs_sync = 1, sync_hash = NULL, missing_hash = CASE WHEN {IS_UNCHANGED} THEN content_hash END
+                 WHERE brought = 0 AND (deleted = 0 OR needs_sync = 1)"
+            ),
             [],
         )? > 0;
         self.forget_brought()?;
@@ -278,14 +299,6 @@ impl SealedSyncRepository<'_> {
 }
 
 impl NoteRepository<'_> {
-    /// A note goes up only as the server lacks it: nobody has changed it since another server had it.
-    /// If another device uploads it first and then deletes it, that deletion counts, as it does for
-    /// one that only went to the bin.
-    fn mark_only_missing(&self, id: &str) -> Result<()> {
-        self.conn.execute("UPDATE notes SET missing_hash = content_hash WHERE id = ?1", params![id])?;
-        Ok(())
-    }
-
     fn leave_in_bin(&self, id: &str, now: DateTime<Utc>) -> Result<()> {
         self.conn.execute(
             "UPDATE notes SET needs_sync = 0, only_binned = 0, synced_at = ?1 WHERE id = ?2",

@@ -353,6 +353,22 @@ fn what_was_only_missing_there_stays_that_through_another_key_and_the_bin() {
 
 // ---------------------------------------------------------------- The account changes meanwhile
 
+/// Without an account, an edit can leave the token as it is.
+#[test]
+fn what_was_only_missing_there_is_unsent_like_any_other_once_this_device_has_left() {
+    let old = old();
+    old.note(1, &["a"]);
+    old.search("Clean");
+    old.account.server.before(|seen| seen.is("POST sync/push").then(Answer::lost));
+    try_to_join(&old.account, &old.device);
+    old.account.server.behave();
+    let marked = || ["notes", "saved_searches"].map(|table| old.device.count(&format!("{table} WHERE missing_hash IS NOT NULL")));
+    assert_eq!(marked(), [1, 1]);
+    old.device.sealed().leave().unwrap();
+    assert_eq!(marked(), [0, 0]);
+    assert!(old.device.is_unsent(&id(1)));
+}
+
 /// Another device gives the account another key. Without that this one sends nothing any more, and with it,
 /// it begins again with whatever it had pulled by then.
 #[test]
