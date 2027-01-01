@@ -15,6 +15,8 @@ import {
 import { PASSWORD_TEXTS, stopText, type AnyStop } from './syncTexts';
 import { outOfStep } from './vaultHealthService';
 import type { PasswordCase } from '../types';
+import { toast } from '../utils/toast.svelte';
+import { translate } from '../utils/translate';
 
 // ---------------------------------------------------------------- Dialogues
 
@@ -184,7 +186,16 @@ export const settingsCards: Readable<Card[]> = derived(state, now => cardsOf(now
 
 // ---------------------------------------------------------------- What the buttons do
 
+/** An answer that can't be stored is told as an error, and the question stays, for the person to answer it again */
 export async function act(deed: Deed): Promise<void> {
+  try {
+    await done(deed);
+  } catch (error) {
+    toast.error(translate(stopText(stopOf(error)).title));
+  }
+}
+
+async function done(deed: Deed): Promise<void> {
   switch (deed) {
     case 'later': return upgradeLater();
     case 'keepPaused': return keepPaused();

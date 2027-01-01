@@ -25,9 +25,14 @@
   let isBusy = false;
   let count: number | undefined;
   let devicesUrl: string | undefined;
+  // Each for itself: the link matters more than the number, which is left out if it can't be had
+  onMount(async () => { devicesUrl = await devicesPage(); });
   onMount(async () => {
-    count = (await noteService.getStats()).active;
-    devicesUrl = await devicesPage();
+    try {
+      count = (await noteService.getStats()).active;
+    } catch (error) {
+      console.error('[Account] Could not count the notes:', error);
+    }
   });
 
   $: isShort = newPassword !== '' && !isNotesPasswordLongEnough(newPassword);

@@ -2,6 +2,9 @@
 import 'fake-indexeddb/auto';
 import { get } from 'svelte/store';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../utils/toast.svelte', () => ({ toast: { error: vi.fn() } }));
+
 import { lookUpText } from '../../test/texts';
 import { isLocked, syncsEnded, syncStopped } from '../stores/appStore';
 import type { MoveView } from './accountMove';
@@ -9,9 +12,12 @@ import { moveView } from './accountMove';
 import {
   accountDialog, act, cardsOf, closeDialog, followSync, forgetScreens, groupsOf, openElsewhere, quarterOf, sayOf, settingsCards, topCard, type AccountState, type Card,
 } from './accountScreens';
+import { keyManager } from './keyManager';
 import type { LeftItem } from './sealedMove';
 import * as syncAccount from './syncAccount';
 import { accountNeed, forgetAccount, type AccountNeed, type UploadAnswer } from './syncAccount';
+import { syncRepository } from './syncRepository';
+import { toast } from '../utils/toast.svelte';
 
 const QUIET: AccountState = { move: null, need: { kind: 'none' }, stopped: null, isPasswordOwed: false, outOfStep: 0 };
 const upgrade = (isNew: boolean): AccountNeed => ({ kind: 'upgrade', isNew, neverSynced: false });
@@ -19,7 +25,7 @@ const password = (over: object = {}): AccountNeed => ({ kind: 'password', why: '
 const deeds = (cards: Card[]) => cards.map(({ id, deeds: all }) => [id, ...all.map(({ deed }) => deed)].join(' '));
 const wordsOf = (cards: Card[]) => cards.flatMap(({ title, body, deeds: all }) => [title, ...body, ...all.map(({ label }) => ({ key: label, values: undefined }))]);
 
-afterEach(() => { forgetScreens(); forgetAccount(); moveView.set(null); isLocked.set(true); vi.restoreAllMocks(); });
+afterEach(() => { forgetScreens(); forgetAccount(); moveView.set(null); isLocked.set(true); vi.restoreAllMocks(); vi.clearAllMocks(); });
 
 const CASES: [string, Partial<AccountState>, string[], string[]][] = [
   ['nothing to say', {}, [], []],
@@ -101,6 +107,21 @@ describe('the buttons', () => {
     expect(get(topCard)).toBeUndefined();
     syncStopped.set({ reason: 'overQuota' });
     expect(get(topCard)?.id).toBe('stopped');
+  });
+
+  it.each<[string, 'later' | 'keepPaused', AccountNeed, string]>([
+    ['"Later"', 'later', upgrade(true), 'need later upgrade'],
+    ['"Keep sync paused"', 'keepPaused', { kind: 'emptied', isPaused: false }, 'need keepPaused upload'],
+  ])('%s that the device can\'t store is told as an error, and the question stays', async (_name, deed, need, asked) => {
+    vi.spyOn(keyManager, 'isLocked').mockReturnValue(false);
+    vi.spyOn(syncRepository, 'getMetadata').mockRejectedValue(new Error('the storage is closed'));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    accountNeed.set(need);
+    await act(deed);
+    expect(toast.error).toHaveBeenCalledOnce();
+    expect(toast.error).toHaveBeenCalledWith(lookUpText('accountSync.stop.failed.title'));
+    expect(log).toHaveBeenCalledOnce();
+    expect(deeds([get(topCard)!])).toEqual([asked]);
   });
 
   it('send to the settings and to Vault Health', async () => {

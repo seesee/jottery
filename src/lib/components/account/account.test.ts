@@ -16,6 +16,7 @@ import { discardMove } from '../../services/sealedMoveRecord';
 import { forgetMove, moveView, whenIdle, type MoveView } from '../../services/accountMove';
 import { forgetScreens } from '../../services/accountScreens';
 import * as initService from '../../services/initService';
+import { noteService } from '../../services/noteService';
 import { forgetAccount, lookAtAccount, setWait } from '../../services/syncAccount';
 import * as syncAccount from '../../services/syncAccount';
 import { syncRepository } from '../../services/syncRepository';
@@ -394,6 +395,14 @@ describe('a new encryption key', () => {
     press('Replace key');
     await shows('Your encryption key is replaced');
     expect(vault.server.vaultOf(vault.account).generation).toBe(2);
+  });
+
+  it('has the link to the devices though the notes can\'t be counted', async () => {
+    await sealedWorld();
+    await lookAtAccount(PASSWORD);
+    vi.spyOn(noteService, 'getStats').mockRejectedValue(new Error('storage'));
+    press('Replace encryption key', document.body);
+    await vi.waitFor(() => { flushSync(); expect(dialog()!.querySelector('a')?.href).toMatch(/\/user$/); });
   });
 
   it('takes a new password by the rules of changing it', async () => {
