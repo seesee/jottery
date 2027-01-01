@@ -131,8 +131,9 @@ final class SyncedAccount {
     /// For a dialogue that is shown again while it runs.
     @ObservationIgnored private(set) var joiningNow: Task<AccountSaid, Never>?
     @ObservationIgnored private var asking: Task<SealedJoinAnswer, Never>?
-    /// iOS has wanted the time back, and the app isn't on the screen again yet.
+    /// The app isn't on the screen.
     @ObservationIgnored private var isAway = false
+    @ObservationIgnored private var timesAway = 0
     @ObservationIgnored private var untilBack: [CheckedContinuation<Void, Never>] = []
 
     init(app: AppState) { owner = app }
@@ -204,17 +205,19 @@ final class SyncedAccount {
 
     /// Go on for as long as iOS lets it once the app has left the screen, then `interrupt` it, and do it again when the
     /// app is back. What has been done by then isn't done twice: the engine goes on from what is stored.
+    ///
+    /// The same if the connection was lost and iOS gave no warning. Each time again takes another time away, so without
+    /// one a connection that stays lost ends it.
     func heldInBackground<Result>(
         interrupt: @escaping @MainActor () -> Void, isCutOff: (Result) -> Bool, goesOn: @MainActor () -> Void = {},
         _ work: () async -> Result
     ) async -> Result {
         let begun = session
         while true {
-            var isInterrupted = false
+            let (wasAway, before) = (isAway, timesAway)
             var release: (@MainActor () -> Void)?
             release = holdBackgroundTime { [weak self, pause] in
-                isInterrupted = true
-                self?.isAway = true
+                self?.wentAway()
                 interrupt()
                 // If that takes longer, it is suspended where it is, which is no worse than a connection that is lost
                 Task { @MainActor in
@@ -224,11 +227,17 @@ final class SyncedAccount {
             }
             let result = await work()
             release?()
-            guard isInterrupted, session == begun, isCutOff(result) else { return result }
+            guard wasAway || timesAway != before, session == begun, isCutOff(result) else { return result }
             if isAway { await withCheckedContinuation { untilBack.append($0) } }
             guard session == begun else { return result }
             goesOn()
         }
+    }
+
+    /// The app has left the screen.
+    func wentAway() {
+        isAway = true
+        timesAway += 1
     }
 
     /// The app is on the screen again.

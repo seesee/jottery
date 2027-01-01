@@ -260,6 +260,64 @@ struct SyncedAccountMoveTests {
         try await app.device.hasMoved(from: old)
     }
 
+    /// What happens to an upgrade that iOS gives no warning.
+    enum Away: CaseIterable { case cutOffAway, cutOffOnceBack, staysOffline, neverAway, stoppedByHand, refused }
+
+    @Test("An upgrade that lost its connection while the app was away waits to be started by hand, or one that ended otherwise starts again", arguments: Away.allCases)
+    func awayWithoutAWarning(_ away: Away) async throws {
+        enum Answers { case cutOff, offline, refused, fine }
+        let app = try await upgrading()
+        let answers = OSAllocatedUnfairLock(initialState: Answers.cutOff)
+        let gate = AsyncGate()
+        app.device.around.state.withLock {
+            $0.whileWaiting = {
+                await gate.wait()
+                // The next try is the one that gets through
+                if away == .cutOffOnceBack, await app.account.moveSaid.hasSuffix("paused") { answers.withLock { $0 = .fine } }
+            }
+        }
+        app.device.server.change {
+            $0.before = { request in
+                guard request.isItems else { return nil }
+                return switch answers.withLock({ $0 }) {
+                case .cutOff: .failure(.networkConnectionLost)
+                case .offline: .failure(.notConnectedToInternet)
+                case .refused: FakeSealedServer.refuse(403)
+                case .fine: nil
+                }
+            }
+        }
+        _ = await app.account.startMove(.upgrade, password: Quick.password)
+        await waitUntil { await gate.waitingCount > 0 }
+
+        if away != .neverAway { app.state.handleScenePhaseChange(.background) }
+        if away == .cutOffOnceBack { app.state.handleScenePhaseChange(.active) }
+        answers.withLock { $0 = away == .refused ? .refused : .offline }
+        if away == .stoppedByHand { app.account.stopMove() }
+        await gate.open()
+        switch away {
+        case .cutOffAway, .staysOffline:
+            // Not before it's back, when there is a connection again at the earliest
+            await waitUntil { app.background.held.isEmpty }
+            #expect(app.account.moveSaid == "running")
+            if away == .cutOffAway { answers.withLock { $0 = .fine } }
+            app.state.handleScenePhaseChange(.active)
+        default: break
+        }
+        await app.isIdle()
+        if [.stoppedByHand, .refused].contains(away) {
+            app.state.handleScenePhaseChange(.active)
+            await app.isIdle()
+        }
+        switch away {
+        case .cutOffAway, .cutOffOnceBack: #expect(app.account.moveSaid == "done")
+        case .staysOffline, .neverAway: #expect(app.account.moveSaid == "stopped: offline, isKept")
+        case .stoppedByHand: #expect(app.account.moveSaid == "stopped: cancelled, isKept")
+        case .refused: #expect(app.account.moveSaid.hasPrefix("stopped: ") && !app.account.moveSaid.contains("offline"), "\(app.account.moveSaid)")
+        }
+        #expect(app.background.held.isEmpty)
+    }
+
     @Test("Another device that upgrades is named, and can be taken over from once it has gone quiet") func elsewhere() async throws {
         let server = FakeSealedServer()
         let first = try SealedDevice.toUpgrade(on: server)

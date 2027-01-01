@@ -2625,6 +2625,7 @@ final class AppState {
             // Genuinely backgrounded — stop SSE and record timestamp for auto-lock.
             noteEnteredBackground()
             isInBackground = true
+            if !isLocked { account.wentAway() }
             saveBeforeSuspension()
             Task { await syncService?.stopSSE() }
         case .inactive:
