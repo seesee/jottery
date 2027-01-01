@@ -1,6 +1,6 @@
 /** The window that settles a conflict, with a server's side that changes while it is open */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { mount, tick, unmount } from 'svelte';
+import { flushSync, mount, tick, unmount } from 'svelte';
 import { addMessages, locale } from 'svelte-i18n';
 
 vi.mock('uuid', () => ({ v4: () => crypto.randomUUID() }));
@@ -139,6 +139,7 @@ it('takes no second tap, nor a key that is held down, for an answer', async () =
   await open();
   const mine = button('Keep mine');
   mine.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+  flushSync(); // an answer under way disables the buttons
   expect(mine.disabled).toBe(false);
   // Without this the browser makes a click of every repeat
   const held = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });

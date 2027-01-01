@@ -117,6 +117,9 @@ describe('the upgrade', () => {
     expect(dialog()!.querySelector('input')).toBeNull();
     // Enter presses nothing, least of all the risky one
     await vi.waitFor(() => expect(document.activeElement).toBe(dialog()!.querySelector('h2')));
+    named(dialog(), 'Go ahead')!.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 })); // a second tap on the notice's button
+    flushSync();
+    expect(dialog()!.querySelector('input')).toBeNull();
     press('Go ahead');
     type(PASSWORD);
     press('Upgrade');
