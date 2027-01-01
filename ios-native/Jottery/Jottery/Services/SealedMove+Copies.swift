@@ -42,7 +42,7 @@ extension SealedMove {
         for (note, versions) in candidates {
             let hasAll = versions.allSatisfy { $0["copied_to"] == note.copiedTo }
             let isCopied = note.copiedTo != nil && note.copiedFrom == note.entry && hasAll
-            let state = "\(note.entry ?? "")\n\(versions.map { "\($0)" }.joined(separator: "\n"))"
+            let state = ([note.entry ?? ""] + versions.map { "\($0["id"] as String) \($0["rev"] ?? $0["entry"] ?? "")" }).joined(separator: "\n")
             if !isCopied, copied[note.id] != state { wanted.insert(note.id) }
             copied[note.id] = state
         }
@@ -89,8 +89,10 @@ extension SealedMove {
                 let present = try NoteRecord.fetchOne(db, key: body.id)
                 // Somebody has touched it just now
                 if isBehind, present.map(Self.mark) != row.copiedAs { return false }
-                let isNew = try present == nil && !isCurrent
-                    && DeletionRecord.fetchOne(db, key: ["kind": NoteRecord.kind, "id": body.id]) == nil
+                // The person has deleted this very copy for good, here or on another device that had it from the server
+                let isGone = try DeletionRecord.fetchOne(db, key: ["kind": NoteRecord.kind, "id": body.id]) != nil
+                    || SyncRepository.moveItem(ItemKey(kind: NoteRecord.kind, id: body.id), in: db)?.gone == true
+                let isNew = present == nil && !isCurrent && !isGone
                 if isNew {
                     try made.insert(db)
                 } else if isBehind {

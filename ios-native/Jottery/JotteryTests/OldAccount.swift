@@ -52,6 +52,16 @@ struct OldAccount: Sendable {
         deletions[deletion.id] = Held(value: deletion, seq: next())
     }
     mutating func forgetKey() { key = nil }
+    /// What no device hears of: its disk fails, say.
+    mutating func damage(_ noteId: String) {
+        guard let held = notes[noteId] else { return }
+        let note = held.value
+        notes[noteId] = Held(value: SyncNote(
+            id: note.id, createdAt: note.createdAt, modifiedAt: note.modifiedAt, content: "{}", tags: note.tags, attachments: note.attachments,
+            pinned: note.pinned, archived: note.archived, deleted: note.deleted, version: note.version, contentHash: note.contentHash,
+            parentHash: note.parentHash, hashChain: note.hashChain
+        ), seq: held.seq)
+    }
 
     // MARK: - From older clients
 

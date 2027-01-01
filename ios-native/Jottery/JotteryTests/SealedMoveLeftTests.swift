@@ -1,0 +1,277 @@
+import Foundation
+import GRDB
+import os
+import Testing
+
+@testable import Jottery
+
+/// What can't be moved as it is: it's asked about, left behind only in the state that the person has seen, and kept as a
+/// copy if that's possible and wanted.
+@Suite(.lettingGo)
+struct SealedMoveLeftTests {
+    /// Everything of an old account, and one of each that can't be converted.
+    private static func make() throws -> SealedDevice {
+        let device = try SealedDevice.toUpgrade { old in
+            try old.plantMuch()
+            try old.plantBad()
+        }
+        // What is deleted here has a date of now
+        device.clock.set(Date())
+        return device
+    }
+
+    /// Everything that is asked about. The file that no note names only turns up as the move is committed.
+    private static func allShown(_ device: SealedDevice) async -> Set<MoveAgreement> {
+        let first = await device.upgrades().agreements
+        return await device.upgrades(agreed: first).agreements
+    }
+
+    private static func stored(_ device: SealedDevice) throws -> [NoteRecord] { try device.read { try NoteRecord.fetchAll($0) } }
+
+    private static func names(_ agreed: Set<MoveAgreement>) -> [String] { agreed.map { "\($0.item.kind):\($0.item.id)" }.sorted() }
+
+    @Test("Nothing is left behind before the person has seen exactly that") func itIsAskedFor() async throws {
+        let device = try Self.make()
+        let first = await device.upgrades()
+        func item(_ kind: String, _ id: String) throws -> LeftItem { try #require(first.asked(kind, id)) }
+        #expect(first.asked.count == 4 && first.asked.allSatisfy { !$0.isHeldHere && !$0.isGone && !$0.hasEarlier && !$0.entry.isEmpty })
+        let broken = try item("note", ID(60))
+        #expect(broken.reason == .unreadable && broken.field == "content" && broken.title == nil && broken.date != nil)
+        let undated = try item("note", ID(61))
+        #expect(undated.reason == .badDate && undated.field == "modifiedAt" && undated.title == "undated" && undated.date == nil)
+        let named = try item("note", "my-note")
+        #expect(named.reason == .badId && named.field == "id" && named.title == "Kept" && named.canCopy && !undated.canCopy)
+        let version = try item("version", "my-note:1")
+        #expect(version.reason == .badId && version.field == "noteId" && version.noteId == "my-note" && version.title == "text my-note at 1")
+        #expect(device.count(\.isCommit) == 0)
+        // A title is the person's own text
+        let rows = try device.everything()["sealed_move_items"] ?? []
+        #expect(rows.count > 15 && !["Kept", "undated", "Title"].contains { title in rows.contains { $0.contains(title) } })
+
+        let shown = first.agreements
+        #expect(await device.upgrades(agreed: Set(shown.dropFirst())).said == first.said)
+        let second = await device.upgrades(agreed: shown)
+        #expect(Self.names(second.agreements) == (Self.names(shown) + ["file:\(ID(62))"]).sorted())
+        #expect(device.server.vault(of: device.account).state == "legacy")
+
+        #expect(await device.upgrades(agreed: second.agreements).said == "done: joined, 5 left")
+        let sent = try #require(device.server.requests.last(where: \.isCommit)?.committed?.leftBehind)
+        #expect(sent.items?.count == 4 && sent.blobs == [ID(62)])
+        let moved = try await device.opened()
+        #expect(moved.items.keys.filter { !$0.contains("my-note") }.count == 12)
+        #expect(moved.items["version \(ID(60)):1"] != nil && moved.files["my-file"] == "mine")
+    }
+
+    enum Changed: CaseIterable, Sendable { case note, version, file }
+
+    @Test("Hours of work in a note aren't left behind because an earlier state of it was agreed to", arguments: Changed.allCases)
+    func whatHasChangedSinceIsAskedForAgain(_ what: Changed) async throws {
+        let device = try Self.make()
+        let agreed = await Self.allShown(device)
+        let edit: @Sendable () throws -> Void = {
+            try device.changeOld { old in
+                switch what {
+                case .note: try old.plantNote(ID(61), "hours of work \(UUID())", created: "then", modified: "some day")
+                case .version: try old.plantVersion(of: "my-note", 1, "another \(UUID())")
+                case .file: old.plantFile(ID(62), Data("another".utf8))
+                }
+            }
+        }
+        try edit()
+        let second = await device.upgrades(agreed: agreed).agreements
+        let name = switch what { case .note: "note:\(ID(61))"; case .version: "version:my-note:1"; case .file: "file:\(ID(62))" }
+        #expect(Self.names(second) == Self.names(agreed) && Self.names(second.subtracting(agreed)) == [name])
+        // A server of version 1 never has another file under the same name while it's asked
+        guard what != .file else { return }
+        device.once(before: \.isCommit) { try edit(); return nil }
+        let third = await device.upgrades(agreed: second).agreements
+        #expect(Self.names(third.subtracting(second)) == [name] && device.server.vault(of: device.account).state == "legacy")
+    }
+
+    @Test("More that can't be moved by then is asked about") func moreIsAskedFor() async throws {
+        let device = try Self.make()
+        let agreed = await device.upgrades().agreements
+        try device.changeOld { try $0.plantNote("another") }
+        #expect(Self.names(await device.upgrades(agreed: agreed).agreements) == (Self.names(agreed) + ["note:another"]).sorted())
+        #expect(device.count(\.isCommit) == 0)
+    }
+
+    @Test("The person is told that this device has a good one, which then goes up") func whatIsHeldHereIsSaid() async throws {
+        let device = try SealedDevice.toUpgrade { _ in }
+        let id = try device.note("good here")
+        _ = try await device.service.sync()
+        device.changeOld { $0.damage(id) }
+        let first = await device.upgrades()
+        #expect(first.asked("note", id)?.isHeldHere == true && first.asked("note", id)?.reason == .unreadable)
+        #expect(await device.agreeing { await device.upgrades(agreed: $0) }.outcome.said == "done: joined, 1 left")
+        #expect(try await device.opened().text(id) == "good here")
+    }
+
+    @Test("Nobody is asked about the history of a note that is deleted by then") func versionsOfADeletedNoteAreNoMatter() async throws {
+        let device = try Self.make()
+        let first = await device.upgrades()
+        try device.changeOld { try $0.plantVersion(of: ID(4), 9, content: "{}") }
+        #expect(await device.upgrades().asked("version", "\(ID(4)):9") != nil)
+        device.changeOld { $0.plantDeletion(ID(4)) }
+        #expect(await device.upgrades().agreements == first.agreements)
+    }
+
+    @Test("An account of which the only note is damaged says so, and not that it's somebody else's") func aDamagedNoteIsNoForeignKey() async throws {
+        let device = try SealedDevice.toUpgrade { old in
+            try old.plantNote(ID(1), content: "{}")
+            old.plantDeletion(ID(5))
+        }
+        #expect(await device.upgrades().said == "asks: note:\(ID(1))")
+    }
+
+    // MARK: - Copies
+
+    @Test("A note that no sealed account can have is kept as another, with its history and files") func aNoteIsKeptAsACopy() async throws {
+        let device = try Self.make()
+        let agreed = await Self.allShown(device)
+        #expect(try Self.stored(device).allSatisfy { $0.id == "my-note" || $0.id.hasSuffix("-1111-4111-8111-111111111111") })
+        let outcome = await device.upgrades(agreed: agreed, copying: true)
+        #expect(outcome.said == "done: joined, 5 left")
+        let id = try #require(outcome.copiedNoteIds.first)
+        let moved = try await device.opened()
+        let blobs = try #require(moved.items["note \(id)"]?.blobs)
+        let file = try #require(blobs.first { $0 != ID(40) })
+        #expect(outcome.copiedNoteIds.count == 1 && blobs.count == 2 && moved.files[file] == "mine")
+        #expect(moved.text(id) == "# Kept\n![f](attachment:\(file)) ![g](attachment:\(ID(40)))")
+        #expect(moved.history(id).filter { !$0.hasPrefix("# Kept") } == ["text my-note at 1"])
+        #expect(try device.text(id) == moved.text(id))
+    }
+
+    @Test("A note whose own id is good and that of a file isn't is kept as a copy too") func aNoteIsCopiedForAFile() async throws {
+        let device = try SealedDevice.toUpgrade { old in
+            try old.plantNote(ID(63), "see ![f](attachment:my-file)", files: [OldAccount.file("my-file")])
+            try old.plantVersion(of: ID(63), 1)
+            old.plantFile("my-file", try OldAccount.blob("mine"))
+        }
+        let asked = try #require(await device.upgrades().asked("note", ID(63)))
+        #expect(asked.reason == .badId && asked.field == "attachments" && asked.canCopy)
+        let (outcome, _, copied) = await device.agreeing { await device.upgrades(agreed: $0, copying: true) }
+        #expect(outcome.said == "done: joined, 1 left")
+        let (id, moved) = (try #require(copied.first), try await device.opened())
+        let file = try #require(moved.items["note \(id)"]?.blobs.first)
+        #expect(moved.text(id) == "see ![f](attachment:\(file))" && moved.files[file] == "mine")
+        #expect(moved.history(id).contains("text \(ID(63)) at 1") && moved.items["note \(ID(63))"] == nil)
+    }
+
+    /// A move that got as far as making the copy.
+    private static func halfway() async throws -> (device: SealedDevice, agreed: Set<MoveAgreement>, copy: String) {
+        let device = try make()
+        let agreed = await allShown(device)
+        device.once(before: \.isCommit) { FakeSealedServer.refuse(507, "storage_quota_exceeded") }
+        let outcome = await device.upgrades(agreed: agreed, copying: true)
+        #expect(outcome.said == "overQuota")
+        device.isHonest()
+        return (device, agreed, try #require(outcome.copiedNoteIds.first))
+    }
+
+    private static func goesOn(_ device: SealedDevice, _ agreed: Set<MoveAgreement>) async -> (outcome: MoveOutcome, agreed: Set<MoveAgreement>, copied: Set<String>) {
+        await device.agreeing(agreed) { await device.upgrades(agreed: $0, copying: true) }
+    }
+
+    private static let edits: @Sendable (SealedDevice) throws -> Void = { device in
+        try device.changeOld { old in
+            try old.plantNote("my-note", "# Kept\nEDITED", chain: [SealedDevice.hash("edited")])
+            try old.plantVersion(of: "my-note", 2, "IN BETWEEN")
+        }
+    }
+
+    @Test("A copy is made once, and what the person did to it stays") func aCopyIsMadeOnce() async throws {
+        let (device, agreed, copy) = try await Self.halfway()
+        #expect(try device.stored(copy)?.needsSync == true)
+        try device.edit(copy, "changed since")
+        #expect(await device.service.giveUpMove(try #require(try device.moveRecord).moveId).said == "gaveUp")
+        #expect(await device.upgrades(agreed: agreed, copying: true).said == "done: joined, 5 left")
+        #expect(try await device.opened().text(copy) == "changed since")
+        let kept = try Self.stored(device).filter { (try? ChangeVault.opened($0.content))?.hasPrefix("# Kept") == true }
+        #expect(kept.allSatisfy { $0.id == "my-note" }, "\(kept.map(\.id))")
+    }
+
+    /// Once it was at the server, that says so even after the move was given up.
+    @Test("A copy that the person has deleted for good isn't made again", arguments: [true, false]) func aDeletedCopyStaysDeleted(isGivenUp: Bool) async throws {
+        let (device, agreed, copy) = try await Self.halfway()
+        if isGivenUp {
+            _ = try await device.service.sync()
+            #expect(await device.service.giveUpMove(try #require(try device.moveRecord).moveId).said == "gaveUp")
+        }
+        try device.notes.permanentlyDelete(id: copy)
+        #expect(await device.upgrades(agreed: agreed, copying: true).said == "done: joined, 5 left")
+        #expect(try device.stored(copy) == nil)
+    }
+
+    @Test("What is written in a note after it was copied is in the copy") func aCopyFollowsItsNote() async throws {
+        let (device, agreed, copy) = try await Self.halfway()
+        try Self.edits(device)
+        #expect(await device.upgrades(agreed: agreed, copying: true).asked("note", "my-note")?.copiedTo == nil)
+        let (outcome, _, copied) = await Self.goesOn(device, agreed)
+        #expect(outcome.said == "done: joined, 6 left" && copied == [copy])
+        let moved = try await device.opened()
+        #expect(moved.text(copy) == "# Kept\nEDITED" && moved.history(copy).contains("IN BETWEEN") && moved.history(copy).contains("text my-note at 1"))
+        #expect(try device.text(copy) == "# Kept\nEDITED")
+    }
+
+    enum Touched: CaseIterable, Sendable { case typed, binned, pinned, deleted }
+
+    /// Whether long before, or between the copy's reading and its storing.
+    @Test("Neither the person's text in a copy is overwritten, nor what was written in its note", arguments: Touched.allCases, [false, true])
+    func aTouchedCopyStays(_ how: Touched, isJustBefore: Bool) async throws {
+        let (device, agreed, first) = try await Self.halfway()
+        let touch: @Sendable () throws -> Void = {
+            switch how {
+            case .typed: try device.edit(first, "mine")
+            case .binned: try device.notes.softDelete(id: first, key: SealedDevice.key)
+            case .pinned: try device.notes.togglePin(id: first, key: SealedDevice.key)
+            case .deleted: try device.notes.permanentlyDelete(id: first)
+            }
+        }
+        if !isJustBefore { try touch() }
+        try Self.edits(device)
+        // The same, once the new state has been shown
+        let shown = agreed.union(await device.upgrades(agreed: agreed, copying: true).agreements)
+        let isOver = OSAllocatedUnfairLock(initialState: false)
+        if isJustBefore {
+            device.around.state.withLock {
+                $0.passes = { moment in
+                    // The whole account is read for the copy once the new one is all there, and then it's stored
+                    let last = device.server.requests.suffix(2).map(\.step)
+                    guard moment == .beforeStoring, last == ["GET v2/vault/next", "POST v1/sync/pull"], !isOver.withLock({ $0 }) else { return }
+                    isOver.withLock { $0 = true }
+                    try touch()
+                }
+            }
+        }
+        let (outcome, _, copied) = await Self.goesOn(device, shown)
+        if isJustBefore { #expect(isOver.withLock { $0 }) }
+        #expect(outcome.said == "done: joined, 6 left")
+        let second = try #require(copied.first { $0 != first })
+        #expect(try device.text(second) == "# Kept\nEDITED")
+        let text = try device.text(first)
+        switch how {
+        case .typed: #expect(text == "mine")
+        case .binned: #expect(text?.hasPrefix("bin: # Kept\n!") == true)
+        case .pinned: #expect(text?.hasPrefix("# Kept\n!") == true)
+        case .deleted: #expect(text == nil)
+        }
+    }
+
+    @Test("A change of a note as the move is committed is asked about, and then in the copy") func aChangeAtTheCommitIsInTheCopy() async throws {
+        let (device, agreed, copy) = try await Self.halfway()
+        device.once(before: \.isCommit) { try Self.edits(device); return nil }
+        let (outcome, all, _) = await Self.goesOn(device, agreed)
+        #expect(outcome.said == "done: joined, 6 left" && all.count { $0.item.id == "my-note" } == 2)
+        #expect(try device.text(copy) == "# Kept\nEDITED")
+    }
+
+    @Test("A version that came later is in the copy, whatever the person wrote in that") func aLaterVersionIsInTheCopy() async throws {
+        let (device, agreed, copy) = try await Self.halfway()
+        try device.edit(copy, "mine")
+        try device.changeOld { try $0.plantVersion(of: "my-note", 2, "IN BETWEEN") }
+        #expect(await Self.goesOn(device, agreed).outcome.said == "done: joined, 6 left")
+        let moved = try await device.opened()
+        #expect(moved.text(copy) == "mine" && moved.history(copy).contains("IN BETWEEN"))
+    }
+}

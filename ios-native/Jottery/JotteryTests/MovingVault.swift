@@ -166,6 +166,24 @@ extension Request {
     var isSending: Bool { method != "GET" && !step.hasSuffix("sync/pull") }
 }
 
+extension String {
+    /// Without the types around a value.
+    fileprivate var said: String {
+        replacing("Jottery.SealedSyncStop.", with: "").replacing(/^sync\((.*)\)$/) { String($0.1) }
+    }
+}
+
+extension GiveUpResult {
+    var said: String {
+        switch self {
+        case .gaveUp: "gaveUp"
+        case .committed: "committed"
+        case .syncIsRunning: "syncIsRunning"
+        case .stopped(let stop): "stopped: \("\(stop)".said)"
+        }
+    }
+}
+
 extension MoveOutcome {
     /// In a word or two, to compare.
     var said: String {
@@ -175,7 +193,7 @@ extension MoveOutcome {
             case .joined(_, let passwordDiffers): passwordDiffers ? "joined, password differs" : "joined"
             case .needsPassword: "needsPassword"
             case .wrongPassword: "wrongPassword"
-            case .stopped(let stop, _, _): "\(stop)"
+            case .stopped(let stop, _, _): "\(stop)".said
             default: "\(join)"
             }
             return "done: \(isIn)" + (leftBehind > 0 ? ", \(leftBehind) left" : "") + (mayHold ? ", old copies" : "")
@@ -188,7 +206,7 @@ extension MoveOutcome {
         case .overQuota: return "overQuota"
         case .switchedOff: return "switchedOff"
         case .syncIsRunning: return "syncIsRunning"
-        case .stopped(let stop, let mayBeDone): return "stopped: \(stop)" + (mayBeDone ? ", may be done" : "")
+        case .stopped(let stop, let mayBeDone): return "stopped: \("\(stop)".said)" + (mayBeDone ? ", may be done" : "")
         }
     }
 
@@ -196,6 +214,16 @@ extension MoveOutcome {
     var agreements: Set<MoveAgreement> { Set(asked.map(\.agreement)) }
     /// What is asked about, by its name.
     func asked(_ kind: String, _ id: String) -> LeftItem? { asked.first { $0.key == ItemKey(kind: kind, id: id) } }
+}
+
+extension ScriptedServer.Reply {
+    /// The same, with some of what it says changed. Nil if it's a refusal.
+    func saying(_ change: (inout [String: Any]) -> Void) -> Self? {
+        guard FakeSealedServer.isSuccess(self), case .status(let status, let text, let headers) = self,
+              var body = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return nil }
+        change(&body)
+        return (try? JSONSerialization.data(withJSONObject: body)).map { .status(status, String(decoding: $0, as: UTF8.self), headers: headers) }
+    }
 }
 
 extension SealedDevice {
@@ -337,6 +365,24 @@ extension SealedDevice {
         }
     }
 
+    /// What is said to have been left out of a commit.
+    static func absent(_ items: [(String, String)] = [], files: [String] = []) -> FakeSealedServer.Reply {
+        struct Absent: Encodable { let items: [FakeSealedServer.CommitBody.Name], blobs: [String] }
+        struct Body: Encodable { let error = "no", code = "copy_incomplete", absent: Absent }
+        return FakeSealedServer.json(Body(absent: Absent(items: items.map { .init(kind: $0.0, id: $0.1) }, blobs: files)), status: 409)
+    }
+
+    /// Stopped just before the commit, with everything sent and remembered.
+    func stopsHalfway(_ go: () async -> MoveOutcome, at location: SourceLocation = #_sourceLocation) async throws {
+        once(before: \.isCommit) { FakeSealedServer.refuse(403) }
+        #expect(await go().said == "stopped: disabled", sourceLocation: location)
+        #expect(try moveRows() > 2, sourceLocation: location)
+        isHonest()
+    }
+
+    var moveRecord: MoveRecord? { get throws { try sync.moveRecord() } }
+    var pendingKeyId: String? { get throws { try read { try String.fetchOne($0, sql: "SELECT key_id FROM sealed_move") } } }
+
     /// The answers are its own again.
     func isHonest() { server.change { ($0.before, $0.after) = ({ _ in nil }, { _, _ in nil }) } }
 
@@ -352,7 +398,7 @@ extension SealedDevice {
             }
         }
         let outcome = await go()
-        #expect(outcome.said == "stopped: sync(Jottery.SealedSyncStop.offline), may be done", sourceLocation: location)
+        #expect(outcome.said == "stopped: offline, may be done", sourceLocation: location)
         isHonest()
     }
 
