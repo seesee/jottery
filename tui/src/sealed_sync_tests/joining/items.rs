@@ -14,6 +14,7 @@ use crate::sealed_body::{AttachmentBody, Body, NoteBody};
 use crate::sealed_sync::{run::Start, sync_sealed};
 use crate::sealed_sync_tests::device::{file_body, id, long_ago, note_body, version_body, LONG_AGO};
 use crate::sealed_sync_tests::server::{Seen, WireItem};
+use crate::ui::operations::sync::NoteAsOpened;
 
 /// Every item that went up since this was last asked
 fn pushed(old: &Old) -> Vec<String> {
@@ -87,6 +88,46 @@ fn another_chain_under_the_same_hash_is_taken_whenever_it_turns_up() {
     old.device.start(|start| sync_sealed(Start { is_full: true, ..start }, &mut |_, _| {}));
     is_there_as_here(2);
     assert!(pushed(&old).is_empty());
+}
+
+/// Such a note says the same on both sides, so it's no question for a user who has it open. What they
+/// type then goes up like anything else. Also in a later full pull, as after a restore.
+#[test]
+fn an_open_note_that_says_the_same_there_takes_its_dates_and_chain_without_a_question() {
+    type Change = fn(&mut NoteBody);
+    let changes: [(&str, Change); 3] = [
+        ("chain", |note| note.hash_chain = vec![token("b"), token("other"), token("a")]),
+        ("modified", |note| note.modified_at = LATER.parse().unwrap()),
+        ("created", |note| note.created_at = long_ago() - Duration::days(1)),
+    ];
+    for (what, change) in changes {
+        for is_joining in [true, false] {
+            let old = old();
+            old.note(1, &["b", "a"]);
+            let mut body = note_body(&id(1), "text 1", &[&token("b"), &token("a")]);
+            if !is_joining {
+                old.account.put_note(body.clone());
+                join(&old.account, &old.device);
+            }
+            change(&mut body);
+            old.account.put_note(body.clone());
+            old.device.link.gate.set_open_note(Some(NoteAsOpened::new(&id(1), Some(&old.device.note(&id(1))))));
+            let outcome = if is_joining {
+                join(&old.account, &old.device)
+            } else {
+                old.device.start(|start| sync_sealed(Start { is_full: true, ..start }, &mut |_, _| {}))
+            };
+            let about = format!("{what}, joining: {is_joining}");
+            assert!(outcome.conflicts.is_empty() && old.device.conflict(&id(1)).is_none(), "{about}");
+            assert!(!old.device.is_unsent(&id(1)) && old.device.history(&id(1)).is_empty(), "{about}");
+            let note = old.device.note(&id(1));
+            assert_eq!((note.hash_chain.as_ref(), note.modified_at, note.created_at), (Some(&body.hash_chain), body.modified_at, body.created_at), "{about}");
+
+            old.device.edit(&id(1), "typed");
+            old.device.sync();
+            assert_eq!((note_there(&old, 1).content.as_str(), old.device.is_unsent(&id(1))), ("typed", false), "{about}");
+        }
+    }
 }
 
 #[test]

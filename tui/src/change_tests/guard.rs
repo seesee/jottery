@@ -54,7 +54,7 @@ const STATEMENTS: &[(&str, &str, usize)] = &[
     ("repository/sync.rs", "clear_all", 1),
     // The same of a sealed account
     ("repository/sealed_state.rs", "set_number", 1),
-    ("repository/sealed_state.rs", "take_from_server", 1),
+    ("repository/sealed_state.rs", "take_from_server", 2),
     ("repository/sealed_state.rs", "mark_accepted", 1),
     ("repository/sealed_state.rs", "mark_earlier_accepted", 1),
     ("repository/sealed_state.rs", "mark_known", 2),
@@ -87,7 +87,7 @@ const STATEMENTS: &[(&str, &str, usize)] = &[
     ("repository/joining.rs", "forget_brought", 2),
     ("repository/joining.rs", "drop_old_deletion", 1),
     ("repository/joining.rs", "finish_joining", 1),
-    ("repository/joining.rs", "forget_only_missing", 1),
+    ("repository/joining.rs", "forget_only_missing", 2),
     ("repository/sealed_state.rs", "mark_only_missing", 1),
     ("repository/joining.rs", "leave_in_bin", 1),
 ];
@@ -126,7 +126,7 @@ const CALLS: &[(&str, &str, usize)] = &[
     ("sealed_sync/notes.rs", "push", 1),
     ("sealed_sync/notes.rs", "rebase", 3),
     ("sealed_sync/notes.rs", "resend_deletion", 1),
-    ("sealed_sync/notes.rs", "take", 3),
+    ("sealed_sync/notes.rs", "take_over", 3),
     ("sealed_sync/notes.rs", "with_same_state", 3),
     ("sealed_sync/pull.rs", "ask_for_skipped", 1),
     ("sealed_sync/push.rs", "deletion_accepted", 3),

@@ -141,12 +141,16 @@ impl Meeting<'_, '_> {
         };
         let now = self.run.now();
         if self.held.is_in_conflict {
-            // The server took this side, so the other one is over. It may hold something else under
-            // this token, but this side wasn't in step yet, so that waits until it is
+            // The server took this side, so the other one is over
             let is_same_side = self.held.conflict.as_ref().is_some_and(|conflict| conflict.server_content_hash.as_ref() == Some(&self.token));
             if !is_same_side {
                 self.keep_lost_side()?;
             }
+            if self.own_body().is_some_and(|own| has_same_contents(&own, body) && has_same_flags(&own, body)) {
+                return self.take_over(body);
+            }
+            // It holds something else under this token. This side wasn't in step yet, so that waits
+            // until it is
             return self.run.notes().mark_accepted(self.id, &self.token, &self.held.chain, now);
         }
         if action != PullAction::Take {
@@ -165,6 +169,8 @@ impl Meeting<'_, '_> {
                 self.run.notes().mark_known(self.id, &self.token)?;
                 self.let_versions_go()
             }
+            // It says the same. Nobody is to be asked about its dates and chain, also if it's open
+            Some(own) if has_same_contents(&own, body) && has_same_flags(&own, body) => self.take_over(body),
             _ => self.take(body, &Arrival::default()),
         }
     }
@@ -198,7 +204,7 @@ impl Meeting<'_, '_> {
     /// Only what a server is known to have accepted. That isn't known of a state from a backup,
     /// though it counts as accepted for as long as nothing is unsent. What another server had says
     /// nothing of this one, and a deletion from before doesn't name what it deleted. Nor does a server
-    /// lose what it lacked already.
+    /// lose what it lacked already, and sending that again makes up for it unless a deletion wins.
     fn name_as_lost(&mut self) {
         if !self.run.is_joining && self.held.lacked.is_none() && self.held.row.as_ref().is_some_and(|row| row.accepted_token.is_some()) {
             self.run.outcome.lost_by_server.insert(self.id.to_string());
@@ -254,6 +260,12 @@ impl Meeting<'_, '_> {
             return self.conflict(body, arrival);
         }
         self.keep_lost_side()?;
+        self.take_over(body)
+    }
+
+    /// Store the server's copy over this one, whatever is open. The other side of a conflict is to be in
+    /// the history by now.
+    fn take_over(mut self, body: &NoteBody) -> Result<()> {
         let now = self.run.now();
         let trace = self.trace();
         // One token is one state, so with another under it, this one is known to nobody
@@ -472,6 +484,10 @@ impl Meeting<'_, '_> {
         // One that waits for the user's yes is no news
         if !self.run.notes().holds_deletion(self.id, &self.token)? && self.trace() == Trace::Lost {
             self.name_as_lost();
+            // It had this very state. Who wins isn't changed by that, but nobody else has the text
+            if self.held.is_lacked_state_lost {
+                self.run.outcome.lost_by_server.insert(self.id.to_string());
+            }
         }
         self.keep_lost_side()?;
         self.run.sealed().take_waiting_versions(self.id)?;

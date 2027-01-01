@@ -49,6 +49,8 @@ pub struct HeldNote {
     /// The state that the server lacked as it was marked to go up, if nobody has changed it since but
     /// by putting it in the bin. What the server had before that says nothing of this one
     pub lacked: Option<String>,
+    /// Whether the server had accepted that very state, and so has lost it
+    pub is_lacked_state_lost: bool,
     pub is_deleted_elsewhere: bool,
     /// The chain of another device's deletion, about which the user is to be asked
     pub waiting_deletion: Vec<String>,
@@ -160,6 +162,7 @@ impl NoteRepository<'_> {
                 |row| row.get(0),
             )
             .optional()?;
+        let (lacked, is_lacked_state_lost) = self.lacked_state(id)?;
         Ok(HeldNote {
             note: self.get(id, key).ok().flatten(),
             chain: repair_chain(&standing.item()),
@@ -167,7 +170,8 @@ impl NoteRepository<'_> {
             accepted: standing.accepted_token,
             is_unsent: self.is_unsent(id)?,
             is_only_missing: self.is_only_missing(id)?,
-            lacked: self.lacked_token(id)?,
+            lacked,
+            is_lacked_state_lost,
             is_deleted_elsewhere: self.is_deleted_elsewhere(id)?,
             waiting_deletion: self.waiting_deletion(id)?,
             is_in_conflict: conflict.is_some(),
@@ -184,6 +188,7 @@ impl NoteRepository<'_> {
             SealedSyncRepository::new(self.conn).free_files_not_in(&taken.attachments, &row.attachments)?;
             self.store_as_given(taken, key)?;
             self.set_created_at(taken)?;
+            self.conn.execute("UPDATE notes SET missing_hash = NULL, lost_hash = NULL WHERE id = ?1", params![&taken.id])?;
         } else {
             self.create_as_given(taken, key)?;
         }
@@ -209,10 +214,16 @@ impl NoteRepository<'_> {
         )?)
     }
 
-    fn lacked_token(&self, id: &str) -> Result<Option<String>> {
-        Ok(self.conn
-            .query_row(&format!("SELECT missing_hash FROM notes WHERE id = ?1 AND {LACKED_NOTE}"), params![id], |row| row.get(0))
-            .optional()?)
+    /// The token of what the server lacks, and whether it had accepted that
+    fn lacked_state(&self, id: &str) -> Result<(Option<String>, bool)> {
+        let found = self.conn
+            .query_row(
+                &format!("SELECT missing_hash, lost_hash IS missing_hash FROM notes WHERE id = ?1 AND {LACKED_NOTE}"),
+                params![id],
+                |row| Ok((Some(row.get(0)?), row.get(1)?)),
+            )
+            .optional()?;
+        Ok(found.unwrap_or_default())
     }
 
     pub fn is_in_conflict(&self, id: &str) -> Result<bool> {
@@ -231,7 +242,7 @@ impl NoteRepository<'_> {
     pub fn mark_accepted(&self, id: &str, token: &str, chain: &[String], now: DateTime<Utc>) -> Result<()> {
         self.conn.execute(
             "UPDATE notes SET content_hash = ?1, hash_chain = ?2, accepted_token = ?1, synced_at = ?3,
-                needs_sync = 0, only_binned = 0, deleted_elsewhere = 0
+                needs_sync = 0, only_binned = 0, deleted_elsewhere = 0, missing_hash = NULL, lost_hash = NULL
              WHERE id = ?4",
             params![token, serde_json::to_string(chain)?, now.to_rfc3339(), id],
         )?;
@@ -242,7 +253,8 @@ impl NoteRepository<'_> {
     /// The server took a revision of a note that has changed since, and stays unsent.
     pub fn mark_earlier_accepted(&self, id: &str, token: &str, is_only_binned: bool, now: DateTime<Utc>) -> Result<()> {
         self.conn.execute(
-            "UPDATE notes SET accepted_token = ?1, only_binned = ?2, needs_sync = 1, synced_at = ?3 WHERE id = ?4",
+            "UPDATE notes SET accepted_token = ?1, only_binned = ?2, needs_sync = 1, synced_at = ?3, missing_hash = NULL, lost_hash = NULL
+             WHERE id = ?4",
             params![token, is_only_binned as i32, now.to_rfc3339(), id],
         )?;
         Ok(())
@@ -255,7 +267,8 @@ impl NoteRepository<'_> {
             &format!(
                 "UPDATE notes SET content_hash = ?1, accepted_token = ?2, needs_sync = 1,
                     only_binned = CASE WHEN needs_sync = 1 THEN only_binned ELSE 0 END,
-                    missing_hash = CASE WHEN {IS_UNCHANGED} THEN ?1 END
+                    missing_hash = CASE WHEN {IS_UNCHANGED} THEN ?1 END,
+                    lost_hash = CASE WHEN (needs_sync = 0 AND accepted_token = ?1) OR lost_hash = ?1 THEN ?1 END
                  WHERE id = ?3"
             ),
             params![token, accepted, id],
@@ -317,7 +330,7 @@ impl NoteRepository<'_> {
     /// Have the user choose between a note and the server's side. Its own side stays unsent.
     pub fn put_in_conflict(&self, id: &str, token: &str, accepted: Option<&str>, theirs: &ConflictData) -> Result<()> {
         self.conn.execute(
-            "UPDATE notes SET content_hash = ?1, accepted_token = ?2, needs_sync = 1, missing_hash = NULL WHERE id = ?3",
+            "UPDATE notes SET content_hash = ?1, accepted_token = ?2, needs_sync = 1, missing_hash = NULL, lost_hash = NULL WHERE id = ?3",
             params![token, accepted, id],
         )?;
         if !theirs.is_deletion() {
@@ -623,7 +636,7 @@ impl SavedSearchRepository<'_> {
                 needs_sync, content_hash, parent_hash, hash_chain, sync_hash, extra, brought, missing_hash
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
                 COALESCE((SELECT brought FROM saved_searches WHERE id = ?1), 0),
-                (SELECT missing_hash FROM saved_searches WHERE id = ?1))",
+                CASE WHEN ?11 = 1 THEN (SELECT missing_hash FROM saved_searches WHERE id = ?1) END)",
             params![
                 &search.id,
                 &search.name,

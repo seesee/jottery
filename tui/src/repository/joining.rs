@@ -101,9 +101,8 @@ impl OldRow {
 
 impl SealedSyncRepository<'_> {
     pub(super) fn forget_only_missing(&self) -> Result<()> {
-        for table in ["notes", "saved_searches"] {
-            self.conn.execute(&format!("UPDATE {table} SET missing_hash = NULL WHERE missing_hash IS NOT NULL"), [])?;
-        }
+        self.conn.execute("UPDATE notes SET missing_hash = NULL, lost_hash = NULL WHERE missing_hash IS NOT NULL OR lost_hash IS NOT NULL", [])?;
+        self.conn.execute("UPDATE saved_searches SET missing_hash = NULL WHERE missing_hash IS NOT NULL", [])?;
         Ok(())
     }
 
@@ -149,7 +148,7 @@ impl SealedSyncRepository<'_> {
         ))?;
         let mut update = self.conn.prepare(
             "UPDATE notes SET content_hash = ?1, parent_hash = ?2, hash_chain = ?3, accepted_token = ?4,
-                needs_sync = ?5, only_binned = ?6
+                needs_sync = ?5, only_binned = ?6, lost_hash = NULL
              WHERE id = ?7",
         )?;
         for row in old_rows(&mut stmt)? {

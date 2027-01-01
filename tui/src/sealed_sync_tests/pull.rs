@@ -314,6 +314,23 @@ fn a_conflict_is_over_if_the_server_has_this_side_after_all() {
     assert!(device.history_texts(&id).contains("Theirs"));
 }
 
+/// With the server's dates and chain at once, and without a question if the note is open
+#[test]
+fn a_conflict_that_is_over_leaves_this_side_as_the_server_has_it() {
+    for is_open in [false, true] {
+        let (account, device, id) = in_conflict();
+        let mut body = note_body(&id, "Mine", &[&device.token(&id), &token("other")]);
+        body.tags = device.note(&id).tags;
+        account.put_note(body.clone());
+        device.link.gate.set_open_note(is_open.then(|| NoteAsOpened::new(&id, None)));
+        device.sync();
+        let note = device.note(&id);
+        assert!(device.conflict(&id).is_none() && !device.is_unsent(&id));
+        assert_eq!((note.hash_chain, note.modified_at, note.created_at), (Some(body.hash_chain), body.modified_at, body.created_at), "open: {is_open}");
+        assert!(device.history_texts(&id).contains("Theirs") && !device.history_texts(&id).contains("Mine"));
+    }
+}
+
 #[test]
 fn a_conflict_is_over_if_the_server_went_on_from_this_side() {
     let (account, device, id) = in_conflict();

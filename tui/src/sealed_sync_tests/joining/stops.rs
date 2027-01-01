@@ -363,9 +363,18 @@ fn what_was_only_missing_there_is_unsent_like_any_other_once_this_device_has_lef
     try_to_join(&old.account, &old.device);
     old.account.server.behave();
     let marked = || ["notes", "saved_searches"].map(|table| old.device.count(&format!("{table} WHERE missing_hash IS NOT NULL")));
+    let lost = || old.device.count("notes WHERE lost_hash IS NOT NULL");
     assert_eq!(marked(), [1, 1]);
+    // Nor did this account lose what another had
+    old.set_note(1, json!({ "lost_hash": token("a") }));
+    old.account.server.before(|seen| seen.is("POST sync/push").then(Answer::lost));
+    let moved = Old::moved(&old.account);
+    try_to_join(&moved, &old.device);
+    old.account.server.behave();
+    assert_eq!((marked(), lost()), ([1, 1], 0));
+    old.set_note(1, json!({ "lost_hash": token("a") }));
     old.device.sealed().leave().unwrap();
-    assert_eq!(marked(), [0, 0]);
+    assert_eq!((marked(), lost()), ([0, 0], 0));
     assert!(old.device.is_unsent(&id(1)));
 }
 
