@@ -624,6 +624,54 @@ struct SealedJoinItemsTests {
         }
     }
 
+    /// What another device does while this one is disconnected.
+    enum WhileAway: CaseIterable, Sendable { case nothing, goesOnFromMine, deletesIt }
+
+    /// The other side can be nowhere else by then, and it's in no backup of this device either.
+    @Test("This device's text, or the other one's, is gone without a question once it was disconnected during a conflict and connected again", arguments: [
+        (true, false), (true, true), (false, false), (false, true),
+    ], WhileAway.allCases)
+    func disconnectedInAConflict(_ before: (isOneToken: Bool, wasIn: Bool), _ meanwhile: WhileAway) async throws {
+        var device = try SealedDevice.before()
+        let mine = [before.isOneToken ? "one" : "own", "zero"].map(SealedDevice.hash)
+        try device.old("my text", id: Self.id, chain: [before.isOneToken ? "one" : "own", "zero"]) { $0.needsSync = true }
+        let file = try device.file("theirs")
+        try device.oldConflict(Self.id, with: "theirs", hash: "one", files: [file])
+        try device.plant(Self.id, "theirs", chain: ["one", "zero"].map(SealedDevice.hash)) { $0.attachments = try SealedDevice.named([file]) }
+        if before.wasIn { try await device.joins() }
+
+        try device.sync.clearAccount()
+        switch meanwhile {
+        case .nothing: break
+        case .goesOnFromMine: try device.plant(Self.id, "later", chain: [SealedDevice.hash("three")] + mine)
+        case .deletesIt: try device.plantDeletion(Self.id, chain: [SealedDevice.hash("three")] + mine)
+        }
+        try device.sync.beginAccount(userId: device.account.userId)
+        device = device.reopened()
+        try await device.joins()
+        for _ in 1...2 {
+            try device.write(SyncRepository.beginFullPull)
+            try await device.synced()
+        }
+        func hasTheirs() throws -> Bool {
+            try device.history(Self.id).contains { try ChangeVault.opened($0.content) == "theirs" && SyncService.decodeAttachments($0.attachments).map(\.id) == [file.id] }
+        }
+        #expect(try device.text(Self.id) == "my text")
+        let conflict = try device.conflict(Self.id)
+        switch meanwhile {
+        case .nothing: #expect(conflict?.serverContent == "theirs")
+        case .goesOnFromMine: #expect(try conflict?.serverContent == "later" && hasTheirs())
+        // As it joins, an unsent edit outlives a deletion without a question
+        case .deletesIt: #expect(try (conflict?.serverDeletedForGoodAt != nil) == before.wasIn && hasTheirs())
+        }
+        // What is chosen arrives, and the other side is in the history
+        if conflict != nil { #expect(try await device.service.resolveConflict(noteId: Self.id, strategy: .keepLocal)) }
+        try await device.synced()
+        let other = try device.another()
+        try await other.synced()
+        #expect(try other.text(Self.id) == "my text" && hasTheirs())
+    }
+
     /// How the other side of the conflict differs from this one, whose token it has but in an ordinary conflict.
     enum Replaced: CaseIterable, Sendable { case bin, file, text, ordinary }
     /// When a third device that had this side's state has gone on from it, or sent the same as this one has, or has deleted
