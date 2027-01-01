@@ -468,7 +468,8 @@ impl Meeting<'_, '_> {
     /// end of the pull, which knows how many there are, or for the user's answer. One that is in
     /// the bin stays there for its 30 days.
     fn delete(mut self) -> Result<()> {
-        if self.trace() == Trace::Lost {
+        // One that waits for the user's yes is no news
+        if !self.run.notes().holds_deletion(self.id, &self.token)? && self.trace() == Trace::Lost {
             self.name_as_lost();
         }
         self.keep_lost_side()?;

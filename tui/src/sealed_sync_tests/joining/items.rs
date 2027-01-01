@@ -514,6 +514,23 @@ fn a_deletion_that_the_user_was_asked_about_is_still_asked_about() {
     assert_eq!(old.device.text(&id(2)), "text 2");
 }
 
+/// What another device deleted before the account was moved doesn't say which text that was. The user
+/// bins the note while it still waits for their yes, and that isn't the server losing anything.
+#[test]
+fn an_old_deletion_of_what_is_binned_here_is_not_told_as_a_loss() {
+    let old = old();
+    for number in 1..=50 {
+        old.note(number, &["a"]);
+        old.gone_there(number, &["gone"]);
+    }
+    join(&old.account, &old.device);
+    assert_eq!(old.device.count("held_deletions"), 50);
+    old.device.bin(&id(1));
+    let outcome = old.device.sync();
+    assert_eq!(outcome.lost_by_server, BTreeSet::new());
+    assert!(old.device.note(&id(1)).deleted_elsewhere);
+}
+
 // ---------------------------------------------------------------- Saved searches
 
 #[test]

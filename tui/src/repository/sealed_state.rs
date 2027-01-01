@@ -346,6 +346,11 @@ impl NoteRepository<'_> {
         Ok(())
     }
 
+    /// Whether this very deletion is held here
+    pub fn holds_deletion(&self, id: &str, token: &str) -> Result<bool> {
+        Ok(self.waiting_deletion(id)?.first().is_some_and(|held| held == token))
+    }
+
     fn waiting_deletion(&self, id: &str) -> Result<Vec<String>> {
         let chain: Option<Option<String>> = self.conn
             .query_row("SELECT hash_chain FROM held_deletions WHERE id = ?1", params![id], |row| row.get(0))
