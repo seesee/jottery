@@ -807,6 +807,10 @@ final class Household: @unchecked Sendable {
         if !isActing { watch { try copiesAreKept(during: what) } }
         let outcome = act()
         watch { if let mover { try lookAtCopies(of: mover) } }
+        // The account can have moved before anybody looks again
+        if what == "after v1/sync/push" {
+            do { try notesWhatIsTaken() } catch { failures.append("\(what): \(error)") }
+        }
         let stopping = isToStop ? moving : nil
         isToStop = false
         endsTurn(byStop: stopping != nil)
@@ -1450,8 +1454,13 @@ final class Household: @unchecked Sendable {
             for note in try notes(member, { !$0.needsSync && !$0.deletedElsewhere }) { texts.isTaken(try marks(sealed: note.content)) }
         }
         guard !hasMoved else { return }
-        for case .note(let note) in try onServer().values { texts.isTaken(marks(note.content)) }
+        try notesWhatIsTaken()
         texts.goesUnderVersionOne(there: try everyText())
+    }
+
+    /// Version 1's server has these, whether or not its answer arrives.
+    private func notesWhatIsTaken() throws {
+        for case .note(let note) in try onServer().values { texts.isTaken(marks(note.content)) }
     }
 
     /// Note what this device has now, to tell later what somebody who deletes it hadn't seen.
