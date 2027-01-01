@@ -742,12 +742,43 @@ describe('what is stored of a move', () => {
   };
   const keyOfMove = async () => (await syncRepository.getMove())!.wrappedPendingKey;
 
+  it('has the key before anything is sent, and goes past a page only once that is in the copy', async () => {
+    world.old.blobs.delete(ID(44));
+    const held: unknown[] = [];
+    world.server.before = async request => {
+      if (isItems(request) || isFile(request)) held.push(await syncRepository.getMove());
+      if (isCommit(request)) expect((await syncRepository.getMove())!.cursor).not.toBe('');
+      return undefined;
+    };
+    expect(await upgrade()).toMatchObject(done);
+    expect(held.length).toBeGreaterThan(3);
+    const { keyId } = await openAccount(world.server, world.account).then(({ keys }) => keys);
+    for (const record of held) expect(record).toMatchObject({ keyId, cursor: '', generation: 1, purpose: 'upgrade' });
+  });
+
   it('is lost: what was sent opens with nothing, so it is given up and begun again', async () => {
     await stopHalfway();
     await getDB().clear(STORES.SEALED_MOVE);
     expect(await upgrade()).toMatchObject(done);
     expect(count(world, isEnd)).toBe(1);
     await expectMoved(world);
+  });
+
+  it('is of another move than the server has, of the same generation: its key isn\'t used again', async () => {
+    await stopHalfway();
+    const { keyId } = (await syncRepository.getMove())!;
+    const vault = world.server.vaultOf(world.account);
+    vault.move = { ...vault.move!, moveId: 'another', items: new Map(), blobs: new Map() };
+    expect(await upgrade()).toMatchObject(done);
+    expect((await expectMoved(world)).keys.keyId).not.toBe(keyId);
+  });
+
+  it('is of another generation than the server\'s, though the move has its name: it is begun again', async () => {
+    await stopHalfway();
+    world.server.vaultOf(world.account).move!.generation = 5;
+    expect(await upgrade()).toMatchObject(done);
+    await expectMoved(world);
+    expect(count(world, isEnd)).toBe(1);
   });
 
   it('has a key that doesn\'t open: the same', async () => {
