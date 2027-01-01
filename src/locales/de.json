@@ -617,8 +617,7 @@
         "button": "Passwort ändern",
         "success": "Passwort erfolgreich geändert",
         "error": "Passwort konnte nicht geändert werden: {error}",
-        "serverKeyFailed": "Ihr Passwort wurde auf diesem Gerät geändert, aber der Server konnte nicht aktualisiert werden. Beim nächsten Entsperren wird es erneut versucht. Bis dahin bräuchte ein neues Gerät Ihr altes Passwort.",
-        "keyStaysTheSame": "Ihr Verschlüsselungsschlüssel bleibt gleich, daher lassen sich alte Backups weiterhin mit Ihrem alten Passwort öffnen. Bewahren Sie sie sicher auf."
+        "serverKeyFailed": "Ihr Passwort wurde auf diesem Gerät geändert, aber der Server konnte nicht aktualisiert werden. Beim nächsten Entsperren wird es erneut versucht. Bis dahin bräuchte ein neues Gerät Ihr altes Passwort."
       },
       "connectionDetails": {
         "title": "Verbindungsdetails",
@@ -1658,5 +1657,349 @@
     "noteDetails": "Notizdetails",
     "fullWindow": "Ganzes Fenster",
     "unsavedLost": "Was du zuletzt gezeichnet hast, konnte nicht gespeichert werden und geht verloren."
+  },
+  "accountSync": {
+    "safe": "Ihre Notizen sind auf diesem Gerät sicher.",
+    "notesPassword": "Notizen-Passwort",
+    "carryOn": "Fortfahren",
+    "later": "Später",
+    "openSettings": "Synchronisationseinstellungen öffnen",
+    "upgrade": {
+      "title": "Synchronisierte Notizen umstellen",
+      "body": "Diese Version schützt sie besser, und Ihre anderen Geräte müssen aktualisiert werden, bevor sie wieder synchronisieren können. Das kann einige Minuten dauern. Lassen Sie Jottery geöffnet.",
+      "oldVersion": "Öffnen Sie danach auf diesem Gerät keine ältere Version von Jottery mehr.",
+      "amount": "Notizen auf dem Server: {count}",
+      "start": "Umstellen",
+      "neverSynced": "Diese Notizen wurden noch nicht umgestellt. Falls ein anderes Ihrer Geräte sie bereits umgestellt hat, brechen Sie ab: Mit diesem Server stimmt etwas nicht.",
+      "stopHere": "Nicht umstellen",
+      "goAhead": "Trotzdem umstellen",
+      "refused": "Ohne die Umstellung synchronisiert der Server nicht mehr. Ihre Notizen sind auf diesem Gerät sicher."
+    },
+    "join": {
+      "title": "Ihr Notizen-Passwort wird benötigt",
+      "upgradedOn": "Ihre synchronisierten Notizen wurden auf {device} umgestellt. Geben Sie Ihr Notizen-Passwort ein, um weiter zu synchronisieren.",
+      "upgraded": "Ihre synchronisierten Notizen wurden auf einem anderen Gerät umgestellt. Geben Sie Ihr Notizen-Passwort ein, um weiter zu synchronisieren.",
+      "replacedOn": "Ihr Verschlüsselungsschlüssel wurde auf {device} ersetzt. Geben Sie Ihr Notizen-Passwort ein, um weiter zu synchronisieren.",
+      "replaced": "Ihr Verschlüsselungsschlüssel wurde ersetzt. Geben Sie Ihr Notizen-Passwort ein, um weiter zu synchronisieren.",
+      "own": "Dieses Gerät hat Ihrem Konto seinen Verschlüsselungsschlüssel gegeben. Geben Sie zum Abschluss Ihr Notizen-Passwort ein.",
+      "newPassword": "Falls Sie dort ein neues Notizen-Passwort gewählt haben, geben Sie dieses ein.",
+      "working": "Ihre synchronisierten Notizen werden geholt. Lassen Sie Jottery geöffnet.",
+      "wrong": "Dieses Passwort öffnet den Verschlüsselungsschlüssel Ihres Kontos nicht. Es wurde nichts geändert.",
+      "wrongHere": "Dies ist nicht das Passwort, das dieses Gerät entsperrt. Es wurde nichts geändert.",
+      "almost": "Eines fehlt noch: Das Konto hat inzwischen einen anderen Verschlüsselungsschlüssel. Geben Sie Ihr Notizen-Passwort noch einmal ein.",
+      "goesOn": "Dieses Gerät hat den Schlüssel, Sie brauchen das Passwort also nicht noch einmal. Den Rest erledigt die nächste Synchronisation.",
+      "done": "Ihre Notizen werden wieder synchronisiert.",
+      "doneDiffers": "Ihre Notizen werden wieder synchronisiert. Dieses Gerät wird weiterhin mit seinem eigenen Passwort entsperrt.",
+      "unknown": "Sie kennen das Passwort des Kontos nicht?",
+      "useOwnHint": "Dieses Gerät kann dem Konto stattdessen sein eigenes Passwort geben. Ihre anderen Geräte fragen dann nach diesem Passwort.",
+      "devicePassword": "Das Passwort, das dieses Gerät entsperrt",
+      "useOwn": "Passwort dieses Geräts verwenden",
+      "enter": "Passwort eingeben"
+    },
+    "password": {
+      "differsTitle": "Ihr Konto hat ein anderes Notizen-Passwort",
+      "differs": "Es ist nicht das, das dieses Gerät entsperrt. Ihre Notizen werden weiterhin synchronisiert, aber andere Geräte fragen nach dem Passwort des Kontos.",
+      "cannotOpenTitle": "Das Passwort dieses Geräts öffnet den Schlüssel Ihres Kontos nicht",
+      "cannotOpen": "Der Verschlüsselungsschlüssel auf dem Server ließ sich damit nicht öffnen. Ihre Notizen werden weiterhin synchronisiert, aber möglicherweise können Sie mit diesem Passwort kein Gerät hinzufügen.",
+      "damagedTitle": "Der Schlüssel Ihres Kontos auf dem Server ist nicht lesbar",
+      "damaged": "So, wie er ist, öffnet ihn kein Passwort. Ihre Notizen werden weiterhin synchronisiert, aber Sie können kein Gerät hinzufügen, bis dieses dem Server den Schlüssel erneut gibt.",
+      "fixHint": "Damit überall dasselbe Passwort gilt, geben Sie dem Konto das Passwort dieses Geräts. Ihre anderen Geräte fragen dann nach diesem Passwort.",
+      "fixed": "Ihr Konto hat jetzt das Passwort dieses Geräts.",
+      "owed": "Der Server hat noch Ihr altes Passwort. Das ändert sich mit der nächsten Synchronisation. Bis dahin brauchen Sie das alte, um ein Gerät hinzuzufügen.",
+      "takesOver": "Ihr Konto hat inzwischen ein anderes Notizen-Passwort. Das neue ersetzt auch dieses, und Ihre anderen Geräte fragen dann nach diesem Passwort.",
+      "limits": "Alte Backups und alle, die Ihren Verschlüsselungsschlüssel bereits haben, sind davon nicht betroffen.",
+      "limitsReplace": "Alte Backups und alle, die Ihren Verschlüsselungsschlüssel bereits haben, sind davon nicht betroffen. Wenn Sie glauben, dass Ihr Passwort bekannt geworden ist, ersetzen Sie stattdessen den Verschlüsselungsschlüssel.",
+      "owedTitle": "Ihr Konto hat noch Ihr altes Passwort"
+    },
+    "emptied": {
+      "title": "Die Synchronisation ist pausiert",
+      "body": "Die Notizen auf dem Server wurden gelöscht. Die Notizen dieses Geräts hochladen?",
+      "keepPaused": "Pausiert lassen",
+      "upload": "Hochladen",
+      "password": "Geben Sie Ihr Notizen-Passwort ein, um die Notizen dieses Geräts hochzuladen.",
+      "paused": "Die Notizen auf dem Server wurden gelöscht. Hier wird nichts gelöscht.",
+      "working": "Die Notizen dieses Geräts werden hochgeladen. Lassen Sie Jottery geöffnet."
+    },
+    "move": {
+      "upgradeTitle": "Ihre synchronisierten Notizen werden umgestellt",
+      "replaceTitle": "Ihr Verschlüsselungsschlüssel wird ersetzt",
+      "starting": "Wird vorbereitet…",
+      "read": "Gelesen: {read}",
+      "readOf": "Gelesen: {read} von {of}",
+      "sent": "Hochgeladen: {sent}",
+      "files": "Hochgeladene Dateien: {files}",
+      "keepOpen": "Lassen Sie Jottery geöffnet. Sie können weiterschreiben: Was Sie schreiben, wird danach hochgeladen.",
+      "stopHint": "Sie können jederzeit anhalten. Nichts geht verloren, und Sie können später fortfahren.",
+      "waiting": "Der Server kann gerade nicht weitermachen. Neuer Versuch in {seconds} Sekunden.",
+      "retrying": "Neuer Versuch…",
+      "background": "Ausblenden",
+      "show": "Anzeigen",
+      "stop": "Anhalten",
+      "stopping": "Wird angehalten…",
+      "waits": "Ihre Änderungen warten auf diesem Gerät, bis das fertig ist.",
+      "unfinishedUpgrade": "Die Umstellung ist nicht abgeschlossen",
+      "unfinishedReplace": "Der Verschlüsselungsschlüssel ist noch nicht ersetzt",
+      "unfinished": "Nichts ist verloren. Geben Sie Ihr Notizen-Passwort ein, um fortzufahren.",
+      "giveUp": "Aufgeben",
+      "giveUpHint": "Beim Aufgeben wird das Vorbereitete verworfen. Ihre synchronisierten Notizen bleiben, wie sie sind.",
+      "gaveUp": "Ihre synchronisierten Notizen bleiben, wie sie waren.",
+      "mayBeDone": "Es ist noch nicht sicher, ob das abgeschlossen wurde. Fahren Sie fort, um es herauszufinden.",
+      "stopped": "Es wurde noch nichts umgeschaltet. Das Vorbereitete bleibt erhalten, und Sie können später fortfahren.",
+      "roomUsed": "Die neue Kopie braucht eigenen Platz neben der alten. Bisher belegt sie {size}.",
+      "upgradeDone": "Ihre synchronisierten Notizen sind umgestellt",
+      "upgradeDoneBody": "Aktualisieren Sie Jottery auf Ihren anderen Geräten. Sie fragen dann nach Ihrem Notizen-Passwort.",
+      "replaceDone": "Ihr Verschlüsselungsschlüssel ist ersetzt",
+      "replaceDoneBody": "Ihre anderen Geräte fragen nach Ihrem Notizen-Passwort. Prüfen Sie, ob Sie jedes Gerät in Ihrem Konto kennen.",
+      "leftBehind": "Zurückgelassen: {count}",
+      "oldCopies": "Der Server entfernt noch frühere Kopien. Das kann eine Stunde dauern.",
+      "accountPassword": "Ihr Konto hat ein anderes Notizen-Passwort. Geben Sie dieses ein.",
+      "vaultPassword": "Das Passwort wurde inzwischen geändert. Geben Sie das ein, das dieses Gerät jetzt entsperrt.",
+      "passwordTitle": "Geben Sie Ihr Notizen-Passwort ein",
+      "progress": "{percent} % gelesen",
+      "switched": "Ihr Konto wurde bereits umgeschaltet. Dieses Gerät folgt mit der nächsten Synchronisation und fragt nach Ihrem Notizen-Passwort, falls es nötig ist."
+    },
+    "left": {
+      "title": "Manches lässt sich nicht umwandeln",
+      "intro": "Alles andere ist bereit. Das hier kann nicht mitkommen: {count}",
+      "grown": "Die Liste hat sich geändert, seit Sie sie zuletzt gesehen haben. Neues ist markiert.",
+      "new": "Neu",
+      "here": "Dieses Gerät hat eine gute Kopie, die danach hochgeladen wird",
+      "copy": "Diese Notizen können als Kopien behalten werden",
+      "copyHint": "Eine Kopie ist eine eigene Notiz. Sie wird danach hochgeladen.",
+      "oldOnly": "Diese bleiben nur in der alten Kopie",
+      "oldOnlyHint": "Der Server behält die alte Kopie 30 Tage lang. Nur wer ihn betreibt, kommt an sie heran.",
+      "lost": "Diese verschwinden vom Server",
+      "lostHint": "Die alte Kopie wird gelöscht, sobald der Schlüssel ersetzt ist.",
+      "gone": "Diese wurden bereits gelöscht",
+      "keepCopies": "Kopien dieser Notizen behalten",
+      "agree": "{count} zurücklassen und abschließen",
+      "agreeCopies": "Kopien behalten, {count} zurücklassen",
+      "notNow": "Nicht jetzt",
+      "untitled": "Ohne Titel",
+      "earlier": "mit einem früheren Stand",
+      "copied": "Eine Kopie bleibt erhalten",
+      "reason": {
+        "unreadable": "Lässt sich nicht entschlüsseln",
+        "badId": "Hat einen internen Namen, der nicht verwendet werden kann",
+        "badDate": "Hat ein Datum, das nicht lesbar ist",
+        "tooLarge": "Ist zu groß",
+        "refused": "Der Server nimmt es nicht an"
+      }
+    },
+    "elsewhere": {
+      "title": "Ein anderes Gerät ist dabei",
+      "body": "{device} bereitet Ihre synchronisierten Notizen vor.",
+      "unnamed": "Ein Gerät, das nicht mehr zu Ihrem Konto gehört, hat Ihre synchronisierten Notizen vorbereitet.",
+      "wait": "Lassen Sie es dort fertig werden. Falls es endgültig aufgehört hat, können Sie übernehmen, sobald es 15 Minuten lang nichts getan hat.",
+      "takeOver": "Übernehmen",
+      "takeOverHint": "Dieses Gerät fängt von vorn an, und das andere hört auf. Auf keinem geht etwas verloren.",
+      "lostTitle": "Ein anderes Gerät hat übernommen",
+      "lost": "{device} bereitet jetzt Ihre synchronisierten Notizen vor. Hier ist nichts verloren. Dieses Gerät fragt nach Ihrem Notizen-Passwort, sobald das fertig ist.",
+      "lastSeen": "Zuletzt gemeldet: {time}",
+      "password": "Geben Sie Ihr Notizen-Passwort ein, um zu übernehmen.",
+      "anotherDevice": "Ein anderes Gerät"
+    },
+    "replace": {
+      "title": "Verschlüsselungsschlüssel ersetzen",
+      "what": "Alle Ihre synchronisierten Notizen werden unter einem neuen Schlüssel erneut hochgeladen. Ihre anderen Geräte fragen dann nach Ihrem Notizen-Passwort.",
+      "limits": "Kopien, die jemand bereits hat, bleiben lesbar, und der Speicher jedes Geräts behält seinen eigenen Schlüssel. Alte Kopien in den Backups des Serverbetreibers sind nicht erreichbar.",
+      "devices": "Prüfen Sie auch die Liste Ihrer Geräte, und entfernen Sie alle, die Sie nicht kennen.",
+      "openDevices": "Meine Geräte anzeigen",
+      "current": "Aktuelles Notizen-Passwort",
+      "check": "Weiter",
+      "choose": "Welches Passwort soll der neue Schlüssel bekommen?",
+      "keep": "Aktuelles Passwort behalten",
+      "keepHint": "Falls Sie es gerade erst geändert haben.",
+      "change": "Neues Passwort wählen",
+      "changeHint": "Es entsperrt von nun an auch dieses Gerät.",
+      "start": "Schlüssel ersetzen",
+      "amount": "Notizen auf diesem Gerät: {count}"
+    },
+    "attention": {
+      "title": "Synchronisiert, aber nicht alles stimmt überein",
+      "count": "Zu prüfen: {count}",
+      "show": "Unter „Tresor-Zustand“ anzeigen"
+    },
+    "note": {
+      "unsent": "Die Kopie dieser Notiz auf dem Server lässt sich nicht überprüfen. Ihre Änderungen bleiben auf diesem Gerät, bis Sie das geklärt haben.",
+      "settle": "Klären"
+    },
+    "conflict": {
+      "deleted": "Diese Notiz wurde auf der anderen Seite gelöscht.",
+      "acceptDeletion": "Auch hier löschen",
+      "changed": "Der Konflikt hat sich geändert, während Sie ihn angesehen haben, daher wurde nichts getan. So sieht es jetzt aus.",
+      "over": "Dieser Konflikt ist bereits gelöst."
+    },
+    "health": {
+      "unverifiedTitle": "Nicht überprüfbar",
+      "unverifiedHint": "Was der Server unter diesen Namen hat, ist nicht das, was es sein sollte, und wurde daher nicht gespeichert. Ihre eigenen Kopien sind unverändert, und ihre Änderungen werden nicht hochgeladen, bis das geklärt ist.",
+      "fetchAgain": "Erneut holen",
+      "replace": "Durch die Kopie dieses Geräts ersetzen",
+      "replaceTitle": "Kopie des Servers ersetzen?",
+      "replaceMessage": "Die nächste Synchronisation setzt die Kopie dieses Geräts an ihre Stelle, für alle Ihre Geräte.",
+      "fetched": "Diesmal war es lesbar und ist jetzt gespeichert.",
+      "notOnServer": "Der Server hat es nicht mehr.",
+      "replaced": "Die Kopie dieses Geräts wird mit der nächsten Synchronisation hochgeladen.",
+      "noCopy": "Dieses Gerät hat keine Kopie als Ersatz, oder sie steckt in einem Konflikt.",
+      "heldTitle": "Nicht hochgeladen",
+      "heldHint": "Diese bleiben auf diesem Gerät sicher. Ein neuer Versuch folgt, wenn sie sich ändern, oder nach einem Tag.",
+      "lostTitle": "Notizen, die der Server verloren hat",
+      "lostHint": "Der Server hatte diese und dann nicht mehr. Der Text dieses Geräts steht im Versionsverlauf der Notiz, oder die Notiz ist im Papierkorb.",
+      "more": "Und weitere, für die hier kein Platz ist: {count}",
+      "held": {
+        "tooLarge": "Zu groß für den Server",
+        "refused": "Der Server nimmt es nicht an",
+        "unreadable": "Auf diesem Gerät nicht lesbar",
+        "value": "Enthält etwas, das nicht hochgeladen werden kann"
+      },
+      "unverified": {
+        "unreadable": "Lässt sich nicht entschlüsseln",
+        "contradiction": "Widerspricht sich selbst",
+        "missing": "Der Server nennt es, gibt es aber nicht heraus"
+      },
+      "notFetched": "Das hat nicht geholfen. Der Server ist nicht erreichbar, oder was er hat, lässt sich weiterhin nicht überprüfen."
+    },
+    "stop": {
+      "restored": {
+        "title": "Der Server hat ältere Notizen als dieses Gerät",
+        "body": "Er wurde möglicherweise aus einem alten Backup wiederhergestellt, daher wurde die Synchronisation angehalten. Sie können die Notizen auf dem Server löschen und dann die dieses Geräts hochladen."
+      },
+      "needsKey": {
+        "title": "Ihr Notizen-Passwort wird benötigt",
+        "body": "Ihr Konto hat einen anderen Verschlüsselungsschlüssel. Geben Sie Ihr Notizen-Passwort ein, um weiter zu synchronisieren."
+      },
+      "needsUpgrade": {
+        "title": "Ihre synchronisierten Notizen müssen umgestellt werden",
+        "body": "Stellen Sie sie in den Synchronisationseinstellungen um, um weiter zu synchronisieren."
+      },
+      "emptied": {
+        "title": "Die Notizen auf dem Server wurden gelöscht",
+        "body": "Die Synchronisation ist pausiert, bis Sie entscheiden, ob die Notizen dieses Geräts hochgeladen werden."
+      },
+      "noKeyYet": {
+        "title": "Ihr Konto hat noch keinen Verschlüsselungsschlüssel",
+        "body": "Es bekommt einen, wenn Sie Jottery das nächste Mal entsperren, während der Server erreichbar ist."
+      },
+      "oldServer": {
+        "title": "Dieser Server muss aktualisiert werden",
+        "body": "Dieser Server muss aktualisiert werden, bevor Jottery mit ihm synchronisieren kann."
+      },
+      "revoked": {
+        "title": "Dieses Gerät ist nicht mehr verbunden",
+        "body": "Es wurde aus Ihrem Konto entfernt. Verbinden Sie es in den Synchronisationseinstellungen erneut."
+      },
+      "disabled": {
+        "title": "Ihr Konto ist nicht aktiv",
+        "body": "Es ist deaktiviert oder wartet auf Freigabe. Wenden Sie sich an den Betreiber des Servers."
+      },
+      "switchedOff": {
+        "title": "Dieser Server erlaubt das noch nicht",
+        "body": "Der Betreiber muss es erst einschalten."
+      },
+      "updateApp": {
+        "title": "Jottery muss aktualisiert werden",
+        "body": "Ihr Konto verwendet etwas, das diese Version nicht kennt. Aktualisieren Sie Jottery auf diesem Gerät."
+      },
+      "moving": {
+        "title": "Ihr Konto hat sich inzwischen geändert",
+        "body": "Versuchen Sie es gleich noch einmal."
+      },
+      "overQuota": {
+        "title": "Ihr Konto ist voll",
+        "body": "Löschen Sie einige Notizen oder Dateien endgültig, oder bitten Sie den Betreiber des Servers um mehr Platz."
+      },
+      "busy": {
+        "title": "Der Server ist ausgelastet",
+        "body": "Versuchen Sie es in einigen Minuten erneut."
+      },
+      "offline": {
+        "title": "Der Server ist nicht erreichbar",
+        "body": "Versuchen Sie es erneut, wenn Sie verbunden sind."
+      },
+      "timedOut": {
+        "title": "Der Server hat zu lange gebraucht",
+        "body": "Versuchen Sie es in einigen Minuten erneut."
+      },
+      "serverError": {
+        "title": "Auf dem Server ist etwas schiefgegangen",
+        "body": "Versuchen Sie es später erneut. Falls es so bleibt, sagen Sie dem Betreiber des Servers Bescheid."
+      },
+      "unreadableReply": {
+        "title": "Die Antwort des Servers ist nicht verwendbar",
+        "body": "Jottery hat etwas anderes erwartet. Falls es so bleibt, sagen Sie dem Betreiber des Servers Bescheid."
+      },
+      "replyTooLarge": {
+        "title": "Die Antwort des Servers ist zu groß",
+        "body": "Jottery hat sie nicht zu Ende gelesen. Falls es so bleibt, sagen Sie dem Betreiber des Servers Bescheid."
+      },
+      "locked": {
+        "title": "Jottery wurde gesperrt",
+        "body": "Es geht weiter, sobald Sie entsperren."
+      },
+      "cancelled": {
+        "title": "Angehalten",
+        "body": "Sie können fortfahren, wann immer Sie möchten."
+      },
+      "left": {
+        "title": "Die Verbindung dieses Geräts hat sich geändert",
+        "body": "Die Synchronisation wurde ausgeschaltet, oder das Gerät wurde mit einem anderen Konto verbunden."
+      },
+      "alreadySyncing": {
+        "title": "Es läuft bereits eine Synchronisation",
+        "body": "Vielleicht in einem anderen Fenster. Versuchen Sie es erneut, wenn sie fertig ist."
+      },
+      "failed": {
+        "title": "Auf diesem Gerät ist etwas schiefgegangen",
+        "body": "Versuchen Sie es erneut. Falls es so bleibt, starten Sie Jottery neu."
+      },
+      "unknownUser": {
+        "title": "Dieses Gerät kennt sein Konto nicht",
+        "body": "Es wurde mit einer alten Version von Jottery verbunden. Verbinden Sie es in den Synchronisationseinstellungen erneut."
+      },
+      "unreadableKey": {
+        "title": "Der Schlüssel Ihres Kontos auf dem Server ist nicht lesbar",
+        "body": "So, wie er ist, öffnet ihn kein Passwort. Ändern Sie Ihr Notizen-Passwort auf einem Gerät, das noch synchronisiert: Dadurch bekommt der Server den Schlüssel erneut."
+      },
+      "alreadyMoved": {
+        "title": "Ihre synchronisierten Notizen sind bereits umgestellt",
+        "body": "Es ist nichts mehr zu tun."
+      },
+      "noKey": {
+        "title": "Ihr Konto hat keinen Verschlüsselungsschlüssel",
+        "body": "Dieses Gerät hat es noch nie synchronisiert und weiß daher nicht, ob es die Notizen lesen kann. Beginnen Sie auf einem Gerät, das es schon getan hat."
+      },
+      "foreignKey": {
+        "title": "Dieses Gerät kann die Notizen auf dem Server nicht lesen",
+        "body": "Sie sind mit einem anderen Schlüssel verschlüsselt. Beginnen Sie auf einem Gerät, das sie anzeigen kann."
+      },
+      "noGenerationLeft": {
+        "title": "Der Server kann diesem Konto keinen weiteren Schlüssel geben",
+        "body": "Sagen Sie dem Betreiber des Servers Bescheid."
+      },
+      "keepsChanging": {
+        "title": "Ihre synchronisierten Notizen ändern sich ständig",
+        "body": "Ein anderes Gerät lädt hoch, daher wird das hier nicht fertig. Schließen Sie Jottery dort, und fahren Sie dann hier fort."
+      },
+      "copyIncomplete": {
+        "title": "Der Server behält nicht, was er bekommt",
+        "body": "Er meldet, dass etwas fehlt, egal wie oft es hochgeladen wird. Sagen Sie dem Betreiber des Servers Bescheid."
+      },
+      "tooMuchLeft": {
+        "title": "Zu vieles lässt sich nicht umwandeln",
+        "body": "Die Liste ist zu lang für den Server. Beginnen Sie auf einem Gerät, das Ihre Notizen anzeigen kann."
+      },
+      "notCommitted": {
+        "title": "Der Server ist nicht fertig geworden",
+        "body": "Er meldete, dass es erledigt sei, und dann, dass es das nicht sei. Versuchen Sie es später erneut."
+      },
+      "restoredBefore": "Er wurde möglicherweise aus einem Backup wiederhergestellt, das älter ist als die Umstellung, daher wurde die Synchronisation angehalten. Bitten Sie den Betreiber des Servers um ein neueres Backup."
+    },
+    "close": "Schließen",
+    "kind": {
+      "note": "Notiz",
+      "version": "Frühere Version",
+      "search": "Gespeicherte Suche",
+      "file": "Datei"
+    }
   }
 }

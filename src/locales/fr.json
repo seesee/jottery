@@ -617,8 +617,7 @@
         "button": "Modifier le mot de passe",
         "success": "Mot de passe modifié avec succès",
         "error": "Échec de la modification du mot de passe : {error}",
-        "serverKeyFailed": "Votre mot de passe a été modifié sur cet appareil, mais le serveur n'a pas pu être mis à jour. Une nouvelle tentative aura lieu au prochain déverrouillage. D'ici là, un nouvel appareil aurait besoin de votre ancien mot de passe.",
-        "keyStaysTheSame": "Votre clé de chiffrement reste la même : les anciennes sauvegardes s'ouvrent donc toujours avec votre ancien mot de passe. Conservez-les en lieu sûr."
+        "serverKeyFailed": "Votre mot de passe a été modifié sur cet appareil, mais le serveur n'a pas pu être mis à jour. Une nouvelle tentative aura lieu au prochain déverrouillage. D'ici là, un nouvel appareil aurait besoin de votre ancien mot de passe."
       },
       "connectionDetails": {
         "title": "Détails de connexion",
@@ -1658,5 +1657,349 @@
     "noteDetails": "Détails de la note",
     "fullWindow": "Pleine fenêtre",
     "unsavedLost": "Ce que vous avez dessiné en dernier n'a pas pu être enregistré et sera perdu."
+  },
+  "accountSync": {
+    "safe": "Vos notes sont en sécurité sur cet appareil.",
+    "notesPassword": "Mot de passe des notes",
+    "carryOn": "Continuer",
+    "later": "Plus tard",
+    "openSettings": "Ouvrir les réglages de synchronisation",
+    "upgrade": {
+      "title": "Mettez à niveau vos notes synchronisées",
+      "body": "Cette version les protège mieux, et vos autres appareils devront être mis à jour avant de pouvoir synchroniser à nouveau. Cela peut prendre quelques minutes. Laissez Jottery ouvert.",
+      "oldVersion": "Ensuite, n'ouvrez plus d'ancienne version de Jottery sur cet appareil.",
+      "amount": "Notes sur le serveur : {count}",
+      "start": "Mettre à niveau",
+      "neverSynced": "Ces notes n'ont pas encore été mises à niveau. Si un autre de vos appareils l'a déjà fait, arrêtez : quelque chose ne va pas avec ce serveur.",
+      "stopHere": "Ne pas mettre à niveau",
+      "goAhead": "Mettre à niveau quand même",
+      "refused": "Le serveur ne synchronise plus sans cela. Vos notes sont en sécurité sur cet appareil."
+    },
+    "join": {
+      "title": "Le mot de passe de vos notes est nécessaire",
+      "upgradedOn": "Vos notes synchronisées ont été mises à niveau sur {device}. Saisissez le mot de passe de vos notes pour continuer à synchroniser.",
+      "upgraded": "Vos notes synchronisées ont été mises à niveau sur un autre appareil. Saisissez le mot de passe de vos notes pour continuer à synchroniser.",
+      "replacedOn": "Votre clé de chiffrement a été remplacée sur {device}. Saisissez le mot de passe de vos notes pour continuer à synchroniser.",
+      "replaced": "Votre clé de chiffrement a été remplacée. Saisissez le mot de passe de vos notes pour continuer à synchroniser.",
+      "own": "Cet appareil a donné à votre compte sa clé de chiffrement. Saisissez le mot de passe de vos notes pour terminer.",
+      "newPassword": "Si vous y avez choisi un nouveau mot de passe des notes, saisissez celui-là.",
+      "working": "Récupération de vos notes synchronisées. Laissez Jottery ouvert.",
+      "wrong": "Ce mot de passe n'ouvre pas la clé de chiffrement de votre compte. Rien n'a changé.",
+      "wrongHere": "Ce n'est pas le mot de passe qui déverrouille cet appareil. Rien n'a changé.",
+      "almost": "Encore une chose : le compte a maintenant une autre clé de chiffrement. Saisissez une nouvelle fois le mot de passe de vos notes.",
+      "goesOn": "Cet appareil a la clé, vous n'avez donc plus besoin du mot de passe. La prochaine synchronisation fera le reste.",
+      "done": "Vos notes se synchronisent à nouveau.",
+      "doneDiffers": "Vos notes se synchronisent à nouveau. Cet appareil se déverrouille toujours avec son propre mot de passe.",
+      "unknown": "Vous ne connaissez pas le mot de passe du compte ?",
+      "useOwnHint": "Cet appareil peut donner son propre mot de passe au compte. Vos autres appareils demanderont alors ce mot de passe.",
+      "devicePassword": "Le mot de passe qui déverrouille cet appareil",
+      "useOwn": "Utiliser le mot de passe de cet appareil",
+      "enter": "Saisir le mot de passe"
+    },
+    "password": {
+      "differsTitle": "Votre compte a un autre mot de passe des notes",
+      "differs": "Ce n'est pas celui qui déverrouille cet appareil. Vos notes se synchronisent toujours, mais les autres appareils demandent le mot de passe du compte.",
+      "cannotOpenTitle": "Le mot de passe de cet appareil n'ouvre pas la clé de votre compte",
+      "cannotOpen": "Il n'a pas permis d'ouvrir la clé de chiffrement du serveur. Vos notes se synchronisent toujours, mais vous ne pourrez peut-être pas ajouter d'appareil avec ce mot de passe.",
+      "damagedTitle": "La clé de votre compte sur le serveur est illisible",
+      "damaged": "En l'état, aucun mot de passe ne l'ouvre. Vos notes se synchronisent toujours, mais vous ne pouvez pas ajouter d'appareil tant que celui-ci n'a pas redonné la clé au serveur.",
+      "fixHint": "Pour avoir le même mot de passe partout, donnez au compte celui de cet appareil. Vos autres appareils demanderont alors ce mot de passe.",
+      "fixed": "Votre compte a maintenant le mot de passe de cet appareil.",
+      "owed": "Le serveur a encore votre ancien mot de passe. Cela changera à la prochaine synchronisation. D'ici là, il faut l'ancien pour ajouter un appareil.",
+      "takesOver": "Votre compte a maintenant un autre mot de passe des notes. Le nouveau le remplace aussi, et vos autres appareils demanderont alors ce mot de passe.",
+      "limits": "Les anciennes sauvegardes, et toute personne qui a déjà votre clé de chiffrement, ne sont pas concernées.",
+      "limitsReplace": "Les anciennes sauvegardes, et toute personne qui a déjà votre clé de chiffrement, ne sont pas concernées. Si vous pensez que votre mot de passe a fuité, remplacez plutôt la clé de chiffrement.",
+      "owedTitle": "Votre compte a encore votre ancien mot de passe"
+    },
+    "emptied": {
+      "title": "La synchronisation est en pause",
+      "body": "Les notes du serveur ont été supprimées. Envoyer les notes de cet appareil ?",
+      "keepPaused": "Laisser en pause",
+      "upload": "Envoyer",
+      "password": "Saisissez le mot de passe de vos notes pour envoyer les notes de cet appareil.",
+      "paused": "Les notes du serveur ont été supprimées. Rien n'est supprimé ici.",
+      "working": "Envoi des notes de cet appareil. Laissez Jottery ouvert."
+    },
+    "move": {
+      "upgradeTitle": "Mise à niveau de vos notes synchronisées",
+      "replaceTitle": "Remplacement de votre clé de chiffrement",
+      "starting": "Préparation…",
+      "read": "Lu : {read}",
+      "readOf": "Lu : {read} sur {of}",
+      "sent": "Envoyé : {sent}",
+      "files": "Fichiers envoyés : {files}",
+      "keepOpen": "Laissez Jottery ouvert. Vous pouvez continuer à écrire : ce que vous écrivez sera envoyé ensuite.",
+      "stopHint": "Vous pouvez arrêter à tout moment. Rien n'est perdu, et vous pourrez continuer plus tard.",
+      "waiting": "Le serveur ne peut pas continuer pour l'instant. Nouvel essai dans {seconds} secondes.",
+      "retrying": "Nouvel essai…",
+      "background": "Masquer",
+      "show": "Afficher",
+      "stop": "Arrêter",
+      "stopping": "Arrêt…",
+      "waits": "Vos modifications attendent sur cet appareil que ce soit terminé.",
+      "unfinishedUpgrade": "La mise à niveau n'est pas terminée",
+      "unfinishedReplace": "La clé de chiffrement n'est pas encore remplacée",
+      "unfinished": "Rien n'est perdu. Saisissez le mot de passe de vos notes pour continuer.",
+      "giveUp": "Abandonner",
+      "giveUpHint": "Si vous abandonnez, ce qui a été préparé est jeté. Vos notes synchronisées restent comme elles sont.",
+      "gaveUp": "Vos notes synchronisées restent comme elles étaient.",
+      "mayBeDone": "On ne sait pas encore si c'est terminé. Continuez pour le savoir.",
+      "stopped": "Rien n'a encore basculé. Ce qui a été préparé est conservé, et vous pourrez continuer plus tard.",
+      "roomUsed": "La nouvelle copie a besoin de sa propre place à côté de l'ancienne. Pour l'instant, elle prend {size}.",
+      "upgradeDone": "Vos notes synchronisées sont à niveau",
+      "upgradeDoneBody": "Mettez Jottery à jour sur vos autres appareils. Ils demanderont le mot de passe de vos notes.",
+      "replaceDone": "Votre clé de chiffrement est remplacée",
+      "replaceDoneBody": "Vos autres appareils demanderont le mot de passe de vos notes. Vérifiez que vous connaissez chaque appareil de votre compte.",
+      "leftBehind": "Laissé de côté : {count}",
+      "oldCopies": "Le serveur supprime encore des copies précédentes. Cela peut prendre une heure.",
+      "accountPassword": "Votre compte a un autre mot de passe des notes. Saisissez celui-là.",
+      "vaultPassword": "Le mot de passe a changé entre-temps. Saisissez celui qui déverrouille cet appareil maintenant.",
+      "passwordTitle": "Saisissez le mot de passe de vos notes",
+      "progress": "{percent} % lu",
+      "switched": "Votre compte a déjà basculé. Cet appareil suivra à sa prochaine synchronisation, et demandera le mot de passe de vos notes s'il en a besoin."
+    },
+    "left": {
+      "title": "Certaines choses ne peuvent pas être converties",
+      "intro": "Tout le reste est prêt. Ceci ne peut pas suivre : {count}",
+      "grown": "La liste a changé depuis que vous l'avez vue. Les nouveautés sont signalées.",
+      "new": "Nouveau",
+      "here": "Cet appareil a une bonne copie, qui sera envoyée ensuite",
+      "copy": "Ces notes peuvent être gardées sous forme de copies",
+      "copyHint": "Une copie est une note à part entière. Elle sera envoyée ensuite.",
+      "oldOnly": "Celles-ci ne restent que dans l'ancienne copie",
+      "oldOnlyHint": "Le serveur garde l'ancienne copie pendant 30 jours. Seule la personne qui le gère peut y accéder.",
+      "lost": "Celles-ci disparaîtront du serveur",
+      "lostHint": "L'ancienne copie est supprimée dès que la clé est remplacée.",
+      "gone": "Celles-ci étaient déjà supprimées",
+      "keepCopies": "Garder des copies de ces notes",
+      "agree": "En laisser {count} et terminer",
+      "agreeCopies": "Garder les copies, en laisser {count}",
+      "notNow": "Pas maintenant",
+      "untitled": "Sans titre",
+      "earlier": "avec un état antérieur",
+      "copied": "Une copie est conservée",
+      "reason": {
+        "unreadable": "Impossible à déchiffrer",
+        "badId": "A un nom interne inutilisable",
+        "badDate": "A une date illisible",
+        "tooLarge": "Est trop volumineux",
+        "refused": "Le serveur le refuse"
+      }
+    },
+    "elsewhere": {
+      "title": "Un autre appareil est à l'œuvre",
+      "body": "{device} prépare vos notes synchronisées.",
+      "unnamed": "Un appareil qui n'est plus dans votre compte préparait vos notes synchronisées.",
+      "wait": "Laissez-le terminer là-bas. S'il s'est arrêté pour de bon, vous pourrez prendre le relais quand il n'aura rien fait pendant 15 minutes.",
+      "takeOver": "Prendre le relais",
+      "takeOverHint": "Cet appareil repart de zéro, et l'autre s'arrête. Rien n'est perdu, ni sur l'un ni sur l'autre.",
+      "lostTitle": "Un autre appareil a pris le relais",
+      "lost": "{device} prépare maintenant vos notes synchronisées. Rien n'est perdu ici. Cet appareil demandera le mot de passe de vos notes quand ce sera terminé.",
+      "lastSeen": "Dernier signe de vie : {time}",
+      "password": "Saisissez le mot de passe de vos notes pour prendre le relais.",
+      "anotherDevice": "Un autre appareil"
+    },
+    "replace": {
+      "title": "Remplacer la clé de chiffrement",
+      "what": "Toutes vos notes synchronisées sont envoyées à nouveau avec une nouvelle clé. Vos autres appareils demanderont le mot de passe de vos notes.",
+      "limits": "Les copies que quelqu'un possède déjà restent lisibles, et le stockage de chaque appareil garde sa propre clé. Les anciennes copies dans les sauvegardes de la personne qui gère le serveur sont hors d'atteinte.",
+      "devices": "Vérifiez aussi la liste de vos appareils, et retirez ceux que vous ne connaissez pas.",
+      "openDevices": "Afficher mes appareils",
+      "current": "Mot de passe actuel des notes",
+      "check": "Continuer",
+      "choose": "Quel mot de passe la nouvelle clé doit-elle avoir ?",
+      "keep": "Garder mon mot de passe actuel",
+      "keepHint": "Si vous venez de le changer.",
+      "change": "Choisir un nouveau mot de passe",
+      "changeHint": "Il déverrouillera aussi cet appareil désormais.",
+      "start": "Remplacer la clé",
+      "amount": "Notes sur cet appareil : {count}"
+    },
+    "attention": {
+      "title": "Synchronisé, mais tout ne concorde pas",
+      "count": "À vérifier : {count}",
+      "show": "Afficher dans « État du coffre »"
+    },
+    "note": {
+      "unsent": "La copie de cette note sur le serveur ne peut pas être vérifiée. Vos modifications restent sur cet appareil tant que vous n'avez pas réglé cela.",
+      "settle": "Régler"
+    },
+    "conflict": {
+      "deleted": "Cette note a été supprimée de l'autre côté.",
+      "acceptDeletion": "La supprimer ici aussi",
+      "changed": "Le conflit a changé pendant que vous le regardiez, donc rien n'a été fait. Voici où il en est maintenant.",
+      "over": "Ce conflit est déjà réglé."
+    },
+    "health": {
+      "unverifiedTitle": "Impossible à vérifier",
+      "unverifiedHint": "Ce que le serveur a sous ces noms n'est pas ce que cela devrait être, et n'a donc pas été enregistré. Vos propres copies sont inchangées, et leurs modifications ne seront pas envoyées tant que ce n'est pas réglé.",
+      "fetchAgain": "Récupérer à nouveau",
+      "replace": "Remplacer par la copie de cet appareil",
+      "replaceTitle": "Remplacer la copie du serveur ?",
+      "replaceMessage": "La prochaine synchronisation met la copie de cet appareil à sa place, pour tous vos appareils.",
+      "fetched": "Cette fois, c'était lisible, et c'est enregistré.",
+      "notOnServer": "Le serveur ne l'a plus.",
+      "replaced": "La copie de cet appareil sera envoyée à la prochaine synchronisation.",
+      "noCopy": "Cet appareil n'a pas de copie à mettre à la place, ou elle est dans un conflit.",
+      "heldTitle": "Non envoyé",
+      "heldHint": "Ceci reste en sécurité sur cet appareil. Un nouvel essai aura lieu en cas de modification, ou après un jour.",
+      "lostTitle": "Notes perdues par le serveur",
+      "lostHint": "Le serveur les avait, puis ne les avait plus. Le texte de cet appareil est dans l'historique de la note, ou la note est dans la corbeille.",
+      "more": "Et d'autres, faute de place pour les énumérer : {count}",
+      "held": {
+        "tooLarge": "Trop volumineux pour le serveur",
+        "refused": "Le serveur le refuse",
+        "unreadable": "Illisible sur cet appareil",
+        "value": "Contient quelque chose qui ne peut pas être envoyé"
+      },
+      "unverified": {
+        "unreadable": "Impossible à déchiffrer",
+        "contradiction": "Se contredit",
+        "missing": "Le serveur le mentionne, mais ne le donne pas"
+      },
+      "notFetched": "Cela n'a rien changé. Le serveur est injoignable, ou ce qu'il a ne peut toujours pas être vérifié."
+    },
+    "stop": {
+      "restored": {
+        "title": "Le serveur a des notes plus anciennes que cet appareil",
+        "body": "Il a peut-être été restauré depuis une ancienne sauvegarde, la synchronisation s'est donc arrêtée. Vous pouvez supprimer les notes du serveur, puis envoyer celles de cet appareil."
+      },
+      "needsKey": {
+        "title": "Le mot de passe de vos notes est nécessaire",
+        "body": "Votre compte a une autre clé de chiffrement. Saisissez le mot de passe de vos notes pour continuer à synchroniser."
+      },
+      "needsUpgrade": {
+        "title": "Vos notes synchronisées doivent être mises à niveau",
+        "body": "Mettez-les à niveau dans les réglages de synchronisation pour continuer à synchroniser."
+      },
+      "emptied": {
+        "title": "Les notes du serveur ont été supprimées",
+        "body": "La synchronisation est en pause jusqu'à ce que vous décidiez d'envoyer ou non les notes de cet appareil."
+      },
+      "noKeyYet": {
+        "title": "Votre compte n'a pas encore de clé de chiffrement",
+        "body": "Il en recevra une la prochaine fois que vous déverrouillerez Jottery avec le serveur joignable."
+      },
+      "oldServer": {
+        "title": "Ce serveur doit être mis à jour",
+        "body": "Ce serveur doit être mis à jour avant que Jottery puisse synchroniser avec lui."
+      },
+      "revoked": {
+        "title": "Cet appareil n'est plus connecté",
+        "body": "Il a été retiré de votre compte. Connectez-le à nouveau dans les réglages de synchronisation."
+      },
+      "disabled": {
+        "title": "Votre compte n'est pas actif",
+        "body": "Il est désactivé ou en attente d'approbation. Adressez-vous à la personne qui gère le serveur."
+      },
+      "switchedOff": {
+        "title": "Ce serveur ne le permet pas encore",
+        "body": "La personne qui le gère doit d'abord l'activer."
+      },
+      "updateApp": {
+        "title": "Jottery doit être mis à jour",
+        "body": "Votre compte utilise quelque chose que cette version ne connaît pas. Mettez Jottery à jour sur cet appareil."
+      },
+      "moving": {
+        "title": "Votre compte a changé entre-temps",
+        "body": "Réessayez dans un instant."
+      },
+      "overQuota": {
+        "title": "Votre compte est plein",
+        "body": "Supprimez définitivement des notes ou des fichiers, ou demandez plus de place à la personne qui gère le serveur."
+      },
+      "busy": {
+        "title": "Le serveur est occupé",
+        "body": "Réessayez dans quelques minutes."
+      },
+      "offline": {
+        "title": "Le serveur est injoignable",
+        "body": "Réessayez quand vous serez en ligne."
+      },
+      "timedOut": {
+        "title": "Le serveur a mis trop de temps",
+        "body": "Réessayez dans quelques minutes."
+      },
+      "serverError": {
+        "title": "Un problème est survenu sur le serveur",
+        "body": "Réessayez plus tard. Si cela continue, prévenez la personne qui gère le serveur."
+      },
+      "unreadableReply": {
+        "title": "La réponse du serveur est inutilisable",
+        "body": "Ce n'était pas ce que Jottery attendait. Si cela continue, prévenez la personne qui gère le serveur."
+      },
+      "replyTooLarge": {
+        "title": "La réponse du serveur est trop volumineuse",
+        "body": "Jottery ne l'a pas lue jusqu'au bout. Si cela continue, prévenez la personne qui gère le serveur."
+      },
+      "locked": {
+        "title": "Jottery a été verrouillé",
+        "body": "Cela reprendra dès que vous déverrouillerez."
+      },
+      "cancelled": {
+        "title": "Arrêté",
+        "body": "Vous pouvez continuer quand vous voulez."
+      },
+      "left": {
+        "title": "La connexion de cet appareil a changé",
+        "body": "La synchronisation a été désactivée, ou l'appareil a été connecté à un autre compte."
+      },
+      "alreadySyncing": {
+        "title": "Une synchronisation est déjà en cours",
+        "body": "Elle est peut-être dans une autre fenêtre. Réessayez quand elle sera terminée."
+      },
+      "failed": {
+        "title": "Un problème est survenu sur cet appareil",
+        "body": "Réessayez. Si cela continue, redémarrez Jottery."
+      },
+      "unknownUser": {
+        "title": "Cet appareil ne connaît pas son compte",
+        "body": "Il a été connecté par une ancienne version de Jottery. Connectez-le à nouveau dans les réglages de synchronisation."
+      },
+      "unreadableKey": {
+        "title": "La clé de votre compte sur le serveur est illisible",
+        "body": "En l'état, aucun mot de passe ne l'ouvre. Sur un appareil qui synchronise encore, changez le mot de passe des notes : le serveur recevra à nouveau la clé."
+      },
+      "alreadyMoved": {
+        "title": "Vos notes synchronisées sont déjà à niveau",
+        "body": "Il n'y a plus rien à faire."
+      },
+      "noKey": {
+        "title": "Votre compte n'a pas de clé de chiffrement",
+        "body": "Cet appareil ne l'a jamais synchronisé et ne sait donc pas s'il peut lire les notes. Commencez sur un appareil qui l'a déjà fait."
+      },
+      "foreignKey": {
+        "title": "Cet appareil ne peut pas lire les notes du serveur",
+        "body": "Elles sont chiffrées avec une autre clé. Commencez sur un appareil qui peut les afficher."
+      },
+      "noGenerationLeft": {
+        "title": "Le serveur ne peut pas donner une autre clé à ce compte",
+        "body": "Prévenez la personne qui gère le serveur."
+      },
+      "keepsChanging": {
+        "title": "Vos notes synchronisées changent sans cesse",
+        "body": "Un autre appareil est en train d'envoyer, donc ceci ne se termine pas. Fermez Jottery là-bas, puis continuez ici."
+      },
+      "copyIncomplete": {
+        "title": "Le serveur ne garde pas ce qu'on lui envoie",
+        "body": "Il dit qu'il manque quelque chose, quel que soit le nombre d'envois. Prévenez la personne qui gère le serveur."
+      },
+      "tooMuchLeft": {
+        "title": "Trop de choses ne peuvent pas être converties",
+        "body": "La liste est trop longue pour le serveur. Commencez sur un appareil qui peut afficher vos notes."
+      },
+      "notCommitted": {
+        "title": "Le serveur n'a pas terminé",
+        "body": "Il a dit que c'était fait, puis que ce ne l'était pas. Réessayez plus tard."
+      },
+      "restoredBefore": "Il a peut-être été restauré depuis une sauvegarde antérieure à la mise à niveau, la synchronisation s'est donc arrêtée. Demandez une sauvegarde plus récente à la personne qui gère le serveur."
+    },
+    "close": "Fermer",
+    "kind": {
+      "note": "Note",
+      "version": "Version antérieure",
+      "search": "Recherche enregistrée",
+      "file": "Fichier"
+    }
   }
 }

@@ -617,8 +617,7 @@
         "button": "Cambiar contraseña",
         "success": "Contraseña cambiada correctamente",
         "error": "Error al cambiar la contraseña: {error}",
-        "serverKeyFailed": "Tu contraseña se cambió en este dispositivo, pero no se pudo actualizar el servidor. Se volverá a intentar la próxima vez que desbloquees. Hasta entonces, un dispositivo nuevo necesitaría tu contraseña antigua.",
-        "keyStaysTheSame": "Tu clave de cifrado sigue siendo la misma, así que las copias de seguridad antiguas se abren aún con tu contraseña anterior. Guárdalas en un lugar seguro."
+        "serverKeyFailed": "Tu contraseña se cambió en este dispositivo, pero no se pudo actualizar el servidor. Se volverá a intentar la próxima vez que desbloquees. Hasta entonces, un dispositivo nuevo necesitaría tu contraseña antigua."
       },
       "connectionDetails": {
         "title": "Detalles de conexión",
@@ -1658,5 +1657,349 @@
     "noteDetails": "Detalles de la nota",
     "fullWindow": "Ventana completa",
     "unsavedLost": "Lo último que has dibujado no se ha podido guardar y se perderá."
+  },
+  "accountSync": {
+    "safe": "Tus notas están a salvo en este dispositivo.",
+    "notesPassword": "Contraseña de las notas",
+    "carryOn": "Continuar",
+    "later": "Más tarde",
+    "openSettings": "Abrir los ajustes de sincronización",
+    "upgrade": {
+      "title": "Actualiza tus notas sincronizadas",
+      "body": "Esta versión las protege mejor, y tus otros dispositivos tendrán que actualizarse antes de poder sincronizar de nuevo. Puede tardar unos minutos. Mantén Jottery abierto.",
+      "oldVersion": "Después, no abras una versión anterior de Jottery en este dispositivo.",
+      "amount": "Notas en el servidor: {count}",
+      "start": "Actualizar",
+      "neverSynced": "Estas notas aún no se han actualizado. Si otro de tus dispositivos ya las actualizó, detente: algo va mal en este servidor.",
+      "stopHere": "No actualizar",
+      "goAhead": "Actualizar de todos modos",
+      "refused": "El servidor ya no sincroniza sin esto. Tus notas están a salvo en este dispositivo."
+    },
+    "join": {
+      "title": "Hace falta la contraseña de las notas",
+      "upgradedOn": "Tus notas sincronizadas se actualizaron en {device}. Introduce la contraseña de las notas para seguir sincronizando.",
+      "upgraded": "Tus notas sincronizadas se actualizaron en otro dispositivo. Introduce la contraseña de las notas para seguir sincronizando.",
+      "replacedOn": "Tu clave de cifrado se sustituyó en {device}. Introduce la contraseña de las notas para seguir sincronizando.",
+      "replaced": "Tu clave de cifrado se ha sustituido. Introduce la contraseña de las notas para seguir sincronizando.",
+      "own": "Este dispositivo dio a tu cuenta su clave de cifrado. Introduce la contraseña de las notas para terminar.",
+      "newPassword": "Si allí elegiste una nueva contraseña de las notas, introduce esa.",
+      "working": "Obteniendo tus notas sincronizadas. Mantén Jottery abierto.",
+      "wrong": "Esa contraseña no abre la clave de cifrado de tu cuenta. No ha cambiado nada.",
+      "wrongHere": "Esa no es la contraseña que desbloquea este dispositivo. No ha cambiado nada.",
+      "almost": "Falta una cosa: la cuenta ya tiene otra clave de cifrado. Introduce la contraseña de las notas una vez más.",
+      "goesOn": "Este dispositivo tiene la clave, así que no necesitas la contraseña otra vez. La próxima sincronización hará el resto.",
+      "done": "Tus notas vuelven a sincronizarse.",
+      "doneDiffers": "Tus notas vuelven a sincronizarse. Este dispositivo se sigue desbloqueando con su propia contraseña.",
+      "unknown": "¿No sabes la contraseña de la cuenta?",
+      "useOwnHint": "Este dispositivo puede dar a la cuenta su propia contraseña. Tus otros dispositivos pedirán entonces esta contraseña.",
+      "devicePassword": "La contraseña que desbloquea este dispositivo",
+      "useOwn": "Usar la contraseña de este dispositivo",
+      "enter": "Introducir contraseña"
+    },
+    "password": {
+      "differsTitle": "Tu cuenta tiene otra contraseña de las notas",
+      "differs": "No es la que desbloquea este dispositivo. Tus notas se siguen sincronizando, pero los otros dispositivos piden la contraseña de la cuenta.",
+      "cannotOpenTitle": "La contraseña de este dispositivo no abre la clave de tu cuenta",
+      "cannotOpen": "No se pudo abrir con ella la clave de cifrado del servidor. Tus notas se siguen sincronizando, pero quizá no puedas añadir un dispositivo con esta contraseña.",
+      "damagedTitle": "La clave de tu cuenta en el servidor no se puede leer",
+      "damaged": "Tal como está, ninguna contraseña la abre. Tus notas se siguen sincronizando, pero no puedes añadir un dispositivo hasta que este vuelva a dar la clave al servidor.",
+      "fixHint": "Para tener la misma contraseña en todas partes, da a la cuenta la de este dispositivo. Tus otros dispositivos pedirán entonces esta contraseña.",
+      "fixed": "Tu cuenta ya tiene la contraseña de este dispositivo.",
+      "owed": "El servidor aún tiene tu contraseña anterior. Cambiará con la próxima sincronización. Hasta entonces, para añadir un dispositivo hace falta la anterior.",
+      "takesOver": "Tu cuenta tiene ahora otra contraseña de las notas. La nueva también sustituye a esa, y tus otros dispositivos pedirán entonces esta contraseña.",
+      "limits": "No afecta a las copias de seguridad antiguas ni a quien ya tenga tu clave de cifrado.",
+      "limitsReplace": "No afecta a las copias de seguridad antiguas ni a quien ya tenga tu clave de cifrado. Si crees que tu contraseña se ha filtrado, sustituye la clave de cifrado en su lugar.",
+      "owedTitle": "Tu cuenta aún tiene tu contraseña anterior"
+    },
+    "emptied": {
+      "title": "La sincronización está en pausa",
+      "body": "Se han eliminado las notas del servidor. ¿Subir las notas de este dispositivo?",
+      "keepPaused": "Dejar en pausa",
+      "upload": "Subir",
+      "password": "Introduce la contraseña de las notas para subir las notas de este dispositivo.",
+      "paused": "Se han eliminado las notas del servidor. Aquí no se elimina nada.",
+      "working": "Subiendo las notas de este dispositivo. Mantén Jottery abierto."
+    },
+    "move": {
+      "upgradeTitle": "Actualizando tus notas sincronizadas",
+      "replaceTitle": "Sustituyendo tu clave de cifrado",
+      "starting": "Preparando…",
+      "read": "Leído: {read}",
+      "readOf": "Leído: {read} de {of}",
+      "sent": "Subido: {sent}",
+      "files": "Archivos subidos: {files}",
+      "keepOpen": "Mantén Jottery abierto. Puedes seguir escribiendo: lo que escribas se subirá después.",
+      "stopHint": "Puedes detenerlo en cualquier momento. No se pierde nada y puedes continuar más tarde.",
+      "waiting": "El servidor no puede continuar ahora mismo. Nuevo intento en {seconds} segundos.",
+      "retrying": "Nuevo intento…",
+      "background": "Ocultar",
+      "show": "Mostrar",
+      "stop": "Detener",
+      "stopping": "Deteniendo…",
+      "waits": "Tus cambios esperan en este dispositivo hasta que termine.",
+      "unfinishedUpgrade": "La actualización no ha terminado",
+      "unfinishedReplace": "La clave de cifrado aún no se ha sustituido",
+      "unfinished": "No se ha perdido nada. Introduce la contraseña de las notas para continuar.",
+      "giveUp": "Abandonar",
+      "giveUpHint": "Al abandonar se descarta lo preparado. Tus notas sincronizadas quedan como están.",
+      "gaveUp": "Tus notas sincronizadas quedan como estaban.",
+      "mayBeDone": "Aún no se sabe si esto terminó. Continúa para averiguarlo.",
+      "stopped": "Todavía no se ha cambiado nada. Lo preparado se conserva y puedes continuar más tarde.",
+      "roomUsed": "La copia nueva necesita su propio espacio junto a la antigua. Hasta ahora ocupa {size}.",
+      "upgradeDone": "Tus notas sincronizadas están actualizadas",
+      "upgradeDoneBody": "Actualiza Jottery en tus otros dispositivos. Te pedirán la contraseña de las notas.",
+      "replaceDone": "Tu clave de cifrado se ha sustituido",
+      "replaceDoneBody": "Tus otros dispositivos pedirán la contraseña de las notas. Comprueba que conoces todos los dispositivos de tu cuenta.",
+      "leftBehind": "Sin convertir: {count}",
+      "oldCopies": "El servidor aún está eliminando copias anteriores. Puede tardar una hora.",
+      "accountPassword": "Tu cuenta tiene otra contraseña de las notas. Introduce esa.",
+      "vaultPassword": "La contraseña cambió entretanto. Introduce la que desbloquea ahora este dispositivo.",
+      "passwordTitle": "Introduce la contraseña de las notas",
+      "progress": "{percent} % leído",
+      "switched": "Tu cuenta ya ha cambiado. Este dispositivo la seguirá en su próxima sincronización, y pedirá la contraseña de las notas si la necesita."
+    },
+    "left": {
+      "title": "Algunas cosas no se pueden convertir",
+      "intro": "Todo lo demás está listo. Esto no puede pasar: {count}",
+      "grown": "La lista ha cambiado desde que la viste. Lo nuevo está marcado.",
+      "new": "Nuevo",
+      "here": "Este dispositivo tiene una copia buena, que se subirá después",
+      "copy": "Estas notas se pueden conservar como copias",
+      "copyHint": "Una copia es una nota aparte. Se subirá después.",
+      "oldOnly": "Estas quedan solo en la copia antigua",
+      "oldOnlyHint": "El servidor guarda la copia antigua 30 días. Solo quien lo administra puede acceder a ella.",
+      "lost": "Estas desaparecerán del servidor",
+      "lostHint": "La copia antigua se elimina en cuanto se sustituye la clave.",
+      "gone": "Estas ya se habían eliminado",
+      "keepCopies": "Conservar copias de estas notas",
+      "agree": "Dejar {count} y terminar",
+      "agreeCopies": "Conservar las copias y dejar {count}",
+      "notNow": "Ahora no",
+      "untitled": "Sin título",
+      "earlier": "con un estado anterior",
+      "copied": "Se conserva una copia",
+      "reason": {
+        "unreadable": "No se puede descifrar",
+        "badId": "Tiene un nombre interno que no se puede usar",
+        "badDate": "Tiene una fecha que no se puede leer",
+        "tooLarge": "Es demasiado grande",
+        "refused": "El servidor no lo acepta"
+      }
+    },
+    "elsewhere": {
+      "title": "Otro dispositivo está en ello",
+      "body": "{device} está preparando tus notas sincronizadas.",
+      "unnamed": "Un dispositivo que ya no está en tu cuenta estaba preparando tus notas sincronizadas.",
+      "wait": "Deja que termine allí. Si se ha detenido para siempre, podrás tomar el relevo cuando lleve 15 minutos sin hacer nada.",
+      "takeOver": "Tomar el relevo",
+      "takeOverHint": "Este dispositivo empieza de cero y el otro se detiene. No se pierde nada en ninguno.",
+      "lostTitle": "Otro dispositivo ha tomado el relevo",
+      "lost": "{device} está preparando ahora tus notas sincronizadas. Aquí no se ha perdido nada. Este dispositivo pedirá la contraseña de las notas cuando termine.",
+      "lastSeen": "Última señal: {time}",
+      "password": "Introduce la contraseña de las notas para tomar el relevo.",
+      "anotherDevice": "Otro dispositivo"
+    },
+    "replace": {
+      "title": "Sustituir la clave de cifrado",
+      "what": "Todas tus notas sincronizadas se suben de nuevo con una clave nueva. Tus otros dispositivos pedirán la contraseña de las notas.",
+      "limits": "Las copias que alguien ya tenga se pueden seguir leyendo, y el almacenamiento de cada dispositivo conserva su propia clave. Las copias antiguas en las copias de seguridad de quien administra el servidor quedan fuera de alcance.",
+      "devices": "Revisa también la lista de tus dispositivos y quita los que no conozcas.",
+      "openDevices": "Mostrar mis dispositivos",
+      "current": "Contraseña actual de las notas",
+      "check": "Siguiente",
+      "choose": "¿Qué contraseña debe tener la clave nueva?",
+      "keep": "Mantener mi contraseña actual",
+      "keepHint": "Por si acabas de cambiarla.",
+      "change": "Elegir una contraseña nueva",
+      "changeHint": "También desbloqueará este dispositivo a partir de ahora.",
+      "start": "Sustituir la clave",
+      "amount": "Notas en este dispositivo: {count}"
+    },
+    "attention": {
+      "title": "Sincronizado, pero no todo coincide",
+      "count": "Por revisar: {count}",
+      "show": "Mostrar en «Estado de la bóveda»"
+    },
+    "note": {
+      "unsent": "La copia de esta nota en el servidor no se puede verificar. Tus cambios se quedan en este dispositivo hasta que lo resuelvas.",
+      "settle": "Resolver"
+    },
+    "conflict": {
+      "deleted": "Esta nota se eliminó en el otro lado.",
+      "acceptDeletion": "Eliminarla aquí también",
+      "changed": "El conflicto cambió mientras lo mirabas, así que no se ha hecho nada. Así está ahora.",
+      "over": "Este conflicto ya está resuelto."
+    },
+    "health": {
+      "unverifiedTitle": "No se puede verificar",
+      "unverifiedHint": "Lo que el servidor tiene con estos nombres no es lo que debería ser, así que no se ha guardado. Tus propias copias no han cambiado, y sus cambios no se subirán hasta que esto se resuelva.",
+      "fetchAgain": "Obtener de nuevo",
+      "replace": "Sustituir por la copia de este dispositivo",
+      "replaceTitle": "¿Sustituir la copia del servidor?",
+      "replaceMessage": "La próxima sincronización pone la copia de este dispositivo en su lugar, para todos tus dispositivos.",
+      "fetched": "Esta vez se pudo leer, y está guardado.",
+      "notOnServer": "El servidor ya no lo tiene.",
+      "replaced": "La copia de este dispositivo se subirá con la próxima sincronización.",
+      "noCopy": "Este dispositivo no tiene una copia que poner en su lugar, o está en un conflicto.",
+      "heldTitle": "Sin subir",
+      "heldHint": "Esto sigue a salvo en este dispositivo. Se intentará de nuevo cuando cambie, o al cabo de un día.",
+      "lostTitle": "Notas que el servidor ha perdido",
+      "lostHint": "El servidor las tenía y luego ya no. El texto de este dispositivo está en el historial de la nota, o la nota está en la papelera de reciclaje.",
+      "more": "Y más que no caben en la lista: {count}",
+      "held": {
+        "tooLarge": "Demasiado grande para el servidor",
+        "refused": "El servidor no lo acepta",
+        "unreadable": "No se puede leer en este dispositivo",
+        "value": "Contiene algo que no se puede subir"
+      },
+      "unverified": {
+        "unreadable": "No se puede descifrar",
+        "contradiction": "Se contradice",
+        "missing": "El servidor lo menciona, pero no lo entrega"
+      },
+      "notFetched": "No ha servido. No se puede contactar con el servidor, o lo que tiene sigue sin poder verificarse."
+    },
+    "stop": {
+      "restored": {
+        "title": "El servidor tiene notas más antiguas que este dispositivo",
+        "body": "Puede que se haya restaurado desde una copia de seguridad antigua, así que la sincronización se ha detenido. Puedes eliminar las notas del servidor y luego subir las de este dispositivo."
+      },
+      "needsKey": {
+        "title": "Hace falta la contraseña de las notas",
+        "body": "Tu cuenta tiene otra clave de cifrado. Introduce la contraseña de las notas para seguir sincronizando."
+      },
+      "needsUpgrade": {
+        "title": "Hay que actualizar tus notas sincronizadas",
+        "body": "Actualízalas en los ajustes de sincronización para seguir sincronizando."
+      },
+      "emptied": {
+        "title": "Se han eliminado las notas del servidor",
+        "body": "La sincronización está en pausa hasta que decidas si subir las notas de este dispositivo."
+      },
+      "noKeyYet": {
+        "title": "Tu cuenta aún no tiene clave de cifrado",
+        "body": "Recibirá una la próxima vez que desbloquees Jottery con el servidor accesible."
+      },
+      "oldServer": {
+        "title": "Hay que actualizar este servidor",
+        "body": "Hay que actualizar este servidor para que Jottery pueda sincronizar con él."
+      },
+      "revoked": {
+        "title": "Este dispositivo ya no está conectado",
+        "body": "Se ha quitado de tu cuenta. Conéctalo de nuevo en los ajustes de sincronización."
+      },
+      "disabled": {
+        "title": "Tu cuenta no está activa",
+        "body": "Está desactivada o pendiente de aprobación. Pregunta a quien administra el servidor."
+      },
+      "switchedOff": {
+        "title": "Este servidor aún no lo permite",
+        "body": "Quien lo administra tiene que activarlo primero."
+      },
+      "updateApp": {
+        "title": "Hay que actualizar Jottery",
+        "body": "Tu cuenta usa algo que esta versión no conoce. Actualiza Jottery en este dispositivo."
+      },
+      "moving": {
+        "title": "Tu cuenta ha cambiado entretanto",
+        "body": "Inténtalo de nuevo en un momento."
+      },
+      "overQuota": {
+        "title": "Tu cuenta está llena",
+        "body": "Elimina definitivamente algunas notas o archivos, o pide más espacio a quien administra el servidor."
+      },
+      "busy": {
+        "title": "El servidor está ocupado",
+        "body": "Inténtalo de nuevo en unos minutos."
+      },
+      "offline": {
+        "title": "No se puede contactar con el servidor",
+        "body": "Inténtalo de nuevo cuando tengas conexión."
+      },
+      "timedOut": {
+        "title": "El servidor tardó demasiado",
+        "body": "Inténtalo de nuevo en unos minutos."
+      },
+      "serverError": {
+        "title": "Algo salió mal en el servidor",
+        "body": "Inténtalo más tarde. Si continúa, avisa a quien administra el servidor."
+      },
+      "unreadableReply": {
+        "title": "La respuesta del servidor no se puede usar",
+        "body": "No era lo que Jottery esperaba. Si continúa, avisa a quien administra el servidor."
+      },
+      "replyTooLarge": {
+        "title": "La respuesta del servidor es demasiado grande",
+        "body": "Jottery no la leyó hasta el final. Si continúa, avisa a quien administra el servidor."
+      },
+      "locked": {
+        "title": "Jottery se bloqueó con contraseña",
+        "body": "Continuará en cuanto lo desbloquees."
+      },
+      "cancelled": {
+        "title": "Detenido",
+        "body": "Puedes continuar cuando quieras."
+      },
+      "left": {
+        "title": "La conexión de este dispositivo ha cambiado",
+        "body": "Se desactivó la sincronización, o el dispositivo se conectó a otra cuenta."
+      },
+      "alreadySyncing": {
+        "title": "Ya hay una sincronización en curso",
+        "body": "Puede estar en otra ventana. Inténtalo de nuevo cuando termine."
+      },
+      "failed": {
+        "title": "Algo salió mal en este dispositivo",
+        "body": "Inténtalo de nuevo. Si continúa, reinicia Jottery."
+      },
+      "unknownUser": {
+        "title": "Este dispositivo no conoce su cuenta",
+        "body": "Lo conectó una versión antigua de Jottery. Conéctalo de nuevo en los ajustes de sincronización."
+      },
+      "unreadableKey": {
+        "title": "La clave de tu cuenta en el servidor no se puede leer",
+        "body": "Tal como está, ninguna contraseña la abre. En un dispositivo que aún sincronice, cambia la contraseña de las notas: así el servidor recibe la clave de nuevo."
+      },
+      "alreadyMoved": {
+        "title": "Tus notas sincronizadas ya están actualizadas",
+        "body": "No queda nada por hacer."
+      },
+      "noKey": {
+        "title": "Tu cuenta no tiene clave de cifrado",
+        "body": "Este dispositivo nunca la ha sincronizado, así que no sabe si puede leer las notas. Empieza en un dispositivo que ya lo haya hecho."
+      },
+      "foreignKey": {
+        "title": "Este dispositivo no puede leer las notas del servidor",
+        "body": "Están cifradas con otra clave. Empieza en un dispositivo que pueda mostrarlas."
+      },
+      "noGenerationLeft": {
+        "title": "El servidor no puede dar otra clave a esta cuenta",
+        "body": "Avisa a quien administra el servidor."
+      },
+      "keepsChanging": {
+        "title": "Tus notas sincronizadas no dejan de cambiar",
+        "body": "Otro dispositivo está subiendo, así que esto no termina. Cierra Jottery allí y luego continúa aquí."
+      },
+      "copyIncomplete": {
+        "title": "El servidor no conserva lo que se le envía",
+        "body": "Dice que falta algo, por muchas veces que se suba. Avisa a quien administra el servidor."
+      },
+      "tooMuchLeft": {
+        "title": "Hay demasiadas cosas que no se pueden convertir",
+        "body": "La lista es demasiado larga para el servidor. Empieza en un dispositivo que pueda mostrar tus notas."
+      },
+      "notCommitted": {
+        "title": "El servidor no terminó",
+        "body": "Dijo que estaba hecho, y luego que no. Inténtalo más tarde."
+      },
+      "restoredBefore": "Puede que se haya restaurado desde una copia de seguridad anterior a la actualización, así que la sincronización se ha detenido. Pide una copia de seguridad más reciente a quien administra el servidor."
+    },
+    "close": "Cerrar",
+    "kind": {
+      "note": "Nota",
+      "version": "Versión anterior",
+      "search": "Búsqueda guardada",
+      "file": "Archivo"
+    }
   }
 }
