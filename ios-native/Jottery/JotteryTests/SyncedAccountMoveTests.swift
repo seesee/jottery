@@ -192,7 +192,7 @@ struct SyncedAccountMoveTests {
             await app.isIdle()
         }
         // The phone isn't in without the password, but no longer uncertain
-        #expect(app.account.moveSaid == "stopped: needsKey, isDone" && app.account.topCard?.body == [AccountWords(.moveSwitched)])
+        #expect(app.account.moveSaid == "stopped: needsKey, isDone" && app.account.topCard?.body == [AccountWords(.joinOwn)])
         #expect(app.account.nextDialogue == .password)
         _ = await app.account.startJoining(Quick.password).value
         await app.isIdle()

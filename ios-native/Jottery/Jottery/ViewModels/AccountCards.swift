@@ -129,7 +129,7 @@ extension AccountCard {
         case .stopped(let stopped) where [.isKept, .mayBeDone].contains(stopped.known):
             card.title = AccountWords(unfinishedWords(move.kind, mayBeDone: stopped.known == .mayBeDone).title)
             card.body = [AccountWords(move.title)]
-        case .stopped(let stopped) where stopped.known == .isDone: card.body = [AccountWords(.moveSwitched)]
+        case .stopped(let stopped) where stopped.known == .isDone: card.body = stopped.knownText.map { [AccountWords($0)] } ?? []
         default: break
         }
         if move.passwordChanged { card.body.append(AccountWords(.movePasswordChanged)) }
@@ -373,7 +373,8 @@ extension MoveView.Stopped {
     /// What became of it, where that is known.
     var knownText: AccountText? {
         switch known {
-        case .isDone: .moveSwitched
+        // Not that it may ask for the password, where it does
+        case .isDone: reason == .needsKey ? .joinOwn : .moveSwitched
         case .mayBeDone: .moveMayBeDone
         case _ where wasGivingUp: .moveNotGivenUp
         case .isKept: .moveStopped
