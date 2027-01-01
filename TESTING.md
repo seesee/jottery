@@ -41,7 +41,7 @@ npx playwright test e2e/smoke.spec.ts
 npx playwright test --headed
 ```
 
-The suite starts the web client's dev server on 5173 and the dashboard's on 5174 itself (move them with `E2E_WEB_PORT` and `E2E_ADMIN_PORT`). It needs no sync server: the specs that sync mock the server's responses. CI runs Chromium only, split over three jobs (`--shard`); set `FULL_MATRIX=1` locally to add Firefox and WebKit.
+The suite starts the web client's dev server on 5173 and the dashboard's on 5174 itself (move them with `E2E_WEB_PORT` and `E2E_ADMIN_PORT`). It needs no sync server: the specs that sync mock the server's responses. CI runs Chromium only, split over six jobs (`--shard`); set `FULL_MATRIX=1` locally to add Firefox and WebKit.
 
 `drawing.spec.ts` draws with the mouse and checks what is stored (ids, strokes, history), not pixels.
 
@@ -153,7 +153,7 @@ All workflows are in `.github/workflows/` and can be started by hand.
 | `admin-tests.yml` | `admin/**`, `server/src/**`, `.nvmrc` | dashboard tests, type check, production build |
 | `server-tests.yml` | `server/**` | `cargo test`; clippy with warnings as errors (pull requests only) |
 | `tui-tests.yml` | `tui/**`, the fixtures, `scripts/smoke-test-tui.sh` | `cargo test` on Linux (default features, and the Windows release's) and macOS (SQLCipher); a Windows build and smoke test; clippy with warnings as errors (pull requests only) |
-| `ios-tests.yml` | `ios-native/**`, `webview-bundles/**`, `ink/**`, the fixtures, the TUI's and Android's backups | `xcodebuild test` on the simulator, one test at a time (`-parallel-testing-enabled NO`: the runner can't launch that many web pages at once); an unsigned Release build |
+| `ios-tests.yml` | `ios-native/**`, `webview-bundles/**`, `ink/**`, the fixtures, the TUI's and Android's backups | `xcodebuild test` on the simulator, in four jobs (the workflow lists the suites of three of them, the fourth runs all others), one test at a time in each (`-parallel-testing-enabled NO`: the runner can't launch that many web pages at once); an unsigned Release build |
 | `codeql-swift.yml` | none: started by hand | CodeQL for Swift |
 | `android-tests.yml` | nothing: started by hand only, as Android is parked | unit tests; a minified release build |
 | `webview-bundles.yml` | `webview-bundles/**`, `ink/**`, `.nvmrc` | type check; committed `dist` matches the lock file |
