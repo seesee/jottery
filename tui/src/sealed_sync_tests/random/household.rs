@@ -54,6 +54,8 @@ pub struct Home {
     /// The files that it had as it joined. One that no note names any more stays if the server isn't
     /// known to have it, as it may be the only copy
     pub files_of_before: RefCell<BTreeSet<String>>,
+    /// What the history of each note had when somebody last looked
+    histories_seen: RefCell<BTreeMap<String, BTreeSet<u32>>>,
 }
 
 /// What the server has of a note
@@ -103,7 +105,7 @@ impl Home {
         device.link.gate = device.vault.borrow().app.sync_gate.clone();
         // A backup wants one, and with a real one each device would take longer than its run
         EncryptionRepository::new(device.conn()).save_envelope(1, "AAAA", "{}", 1).unwrap();
-        Rc::new(Self { name, device, on_screen: RefCell::default(), files_open: RefCell::default(), is_syncing: Cell::default(), read: RefCell::default(), files_of_before: RefCell::default() })
+        Rc::new(Self { name, device, on_screen: RefCell::default(), files_open: RefCell::default(), is_syncing: Cell::default(), read: RefCell::default(), files_of_before: RefCell::default(), histories_seen: RefCell::default() })
     }
 
     /// The texts in each note: in the note itself, its history, and the other side of a conflict
@@ -133,6 +135,17 @@ impl Home {
             texts.entry(note).or_default().extend(numbers.iter());
         }
         texts
+    }
+
+    /// For as long as a device has a note, no text leaves that note's history there. There is no
+    /// reason that excuses it: what else allows a text to go is about notes that went.
+    pub fn look_at_histories(&self) {
+        let (notes, now) = (self.note_ids(), self.histories());
+        let before = self.histories_seen.replace(now.clone());
+        for (note, texts) in before.iter().filter(|(note, _)| notes.contains(note)) {
+            let lost: Vec<&u32> = texts.iter().filter(|text| !now.get(note).is_some_and(|now| now.contains(text))).collect();
+            assert!(lost.is_empty(), "{lost:?} went from the history of {note} on {}", self.name);
+        }
     }
 
     /// Those of a note that every device is to have
@@ -175,6 +188,10 @@ impl Home {
 
     pub fn files(&self) -> BTreeSet<String> {
         self.device.files().list_ids().unwrap().into_iter().collect()
+    }
+
+    pub fn notes_of_later(&self) -> Vec<String> {
+        self.note_ids().into_iter().filter(|id| self.device.note(id).modified_at > Utc::now()).collect()
     }
 
     pub fn conflicts(&self) -> Vec<String> {

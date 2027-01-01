@@ -98,15 +98,20 @@ impl Household {
         let before: BTreeMap<String, BTreeMap<String, String>> = self.homes().iter().map(|home| (home.name.clone(), home.states())).collect();
         let in_conflict: BTreeSet<OnDevice> = self.homes().iter()
             .flat_map(|home| home.conflicts().into_iter().map(|note| (home.name.clone(), note))).collect();
+        // A file can say that a note is from after today. By the dates, which are all that counts until
+        // a device joins, that is a change made after the deletion
+        let of_later: BTreeSet<OnDevice> = self.homes().iter().filter(|home| !home.has_joined())
+            .flat_map(|home| home.notes_of_later().into_iter().map(|note| (home.name.clone(), note))).collect();
         let result = act();
         let mut comebacks = self.comebacks.borrow_mut();
         // One that takes another's place has what its backup has
         for home in self.homes() {
             let (before, after) = (before.get(&home.name).cloned().unwrap_or_default(), home.states());
             comebacks.are_changed(&home, after.iter().filter(|(note, state)| before.get(*note) != Some(*state)).map(|(note, _)| note.clone()));
+            home.look_at_histories();
             // The other side of a conflict is no part of what its deletion names, so that stays.
             // Until it joins, a device tells nobody that the days of a note are over that came in the bin
-            let is_told = |note: &str| !in_conflict.contains(&(home.name.clone(), note.to_string())) && home.count_of(&format!("note_deletions WHERE id = '{note}'")) > 0;
+            let is_told = |note: &str| [&in_conflict, &of_later].iter().all(|notes| !notes.contains(&(home.name.clone(), note.to_string()))) && home.count_of(&format!("note_deletions WHERE id = '{note}'")) > 0;
             for note in before.keys().filter(|note| !after.contains_key(*note) && is_told(note) && !self.has_unheard(&home, note)) {
                 comebacks.is_deleted(&home, note);
             }
@@ -143,6 +148,7 @@ impl Household {
 
     /// See which notes are gone for this device, and which of their versions it lacks.
     pub fn look_at_gone(&self, home: &Home) {
+        home.look_at_histories();
         let mut comebacks = self.comebacks.borrow_mut();
         let homes = self.homes();
         for note in comebacks.ever_gone.clone() {

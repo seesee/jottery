@@ -19,6 +19,14 @@ struct Sent {
     searches: BTreeMap<String, Body>,
 }
 
+/// Version 1 numbered the versions on each device, so two can have the same name, and are then told
+/// apart by their times. Only here do two devices make one within the same millisecond.
+fn are_of_the_same_millisecond(one: &Body, other: &Body) -> bool {
+    let (Body::Version(one), Body::Version(other)) = (one, other) else { return false };
+    one.content != other.content && one.content_hash == other.content_hash
+        && one.created_at != other.created_at && one.created_at.timestamp_millis() == other.created_at.timestamp_millis()
+}
+
 impl Household {
     fn sent(&self) -> Sent {
         let mut sent = Sent { notes: BTreeMap::new(), gone: BTreeSet::new(), versions: BTreeMap::new(), searches: BTreeMap::new() };
@@ -125,6 +133,7 @@ impl Household {
         let comebacks = self.comebacks.borrow();
         for (key, body) in &here {
             match sent.versions.get(key) {
+                Some(there) if are_of_the_same_millisecond(body, there) => self.count_allowed("two versions with the same number and time"),
                 Some(there) => assert_eq!(body, there, "{} and the version {key}", home.name),
                 None => {
                     assert!(comebacks.may_be_alone_with(home, key), "only {} has {body:?}", home.name);
