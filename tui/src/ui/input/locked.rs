@@ -45,9 +45,13 @@ pub fn handle_locked_key(app: &mut App, key: KeyEvent) -> Result<()> {
                 }
             }
 
-            if let Err(e) = operations::auth::unlock(app) {
-                app.error =
-                    Some(t!("password.unlock_failed", error = e.to_string()).to_string());
+            let unlocked = if app.file_password.is_some() {
+                operations::auth::finish_password_change(app)
+            } else {
+                operations::auth::unlock(app)
+            };
+            if let Err(e) = unlocked {
+                operations::auth::show_unlock_error(app, &e);
                 app.password_input.zeroize();
                 app.password_confirm.zeroize();
             }

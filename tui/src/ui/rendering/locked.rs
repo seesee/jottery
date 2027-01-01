@@ -9,8 +9,9 @@ use rust_i18n::t;
 use crate::password_storage::StorageBackendType;
 use crate::ui::app::App;
 
-/// What the longest text here takes at 80 columns: that something typed couldn't be saved
-const ERROR_LINES: u16 = 3;
+/// What the longest text here takes at 80 columns: what to do about a change of password that
+/// was cut off
+const ERROR_LINES: u16 = 4;
 
 /// Render the locked screen with password input
 pub fn render_locked(app: &App, frame: &mut Frame) {
@@ -68,10 +69,11 @@ pub fn render_locked(app: &App, frame: &mut Frame) {
         Style::default()
     };
 
+    let question = if app.file_password.is_some() { t!("password.enter_other") } else { t!("password.enter") };
     let password_text = "*".repeat(app.password_input.len());
     let password = Paragraph::new(password_text)
         .style(password_style)
-        .block(Block::default().title(t!("password.enter")).borders(Borders::ALL));
+        .block(Block::default().title(question).borders(Borders::ALL));
     frame.render_widget(password, chunks[0]);
 
     if app.is_new_database {
@@ -189,8 +191,12 @@ mod tests {
             text.replace([' ', '│'], "")
         };
         for locale in rust_i18n::available_locales!() {
-            let keys = ["note.kept_until_unlock", "note.closed_saved_as_new", "note.deleted_saved_as_new", "note.changed_saved_as_new"];
-            for text in keys.map(|key| t!(key, locale = locale)) {
+            let keys = ["note.kept_until_unlock", "note.closed_saved_as_new", "note.deleted_saved_as_new", "note.changed_saved_as_new", "password.change_cut_off", "password.change_cut_off_wrong", "password.wrong_or_cut_off"];
+            let reasons = ["password.change_no_space", "password.change_in_use", "password.change_disk_error"]
+                .map(|key| t!(key, locale = locale, size = 12345))
+                .map(|reason| t!("password.change_unfinished", locale = locale, reason = reason));
+            for text in keys.map(|key| t!(key, locale = locale)).into_iter().chain(reasons) {
+                assert!(!text.contains("%{"), "{locale}: {text}");
                 app.error = Some(text.to_string());
                 for is_new_database in [false, true] {
                     app.is_new_database = is_new_database;
