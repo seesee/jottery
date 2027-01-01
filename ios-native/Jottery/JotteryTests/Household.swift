@@ -53,9 +53,9 @@ final class Household: @unchecked Sendable {
         /// The same of those that were put in the bin and nothing else. If one gets there before the deletion, that isn't
         /// built on it, and the note is in the bin again (row 7).
         let binnedElsewhere: Set<String>
-        /// It waited in a conflict on another device. Its side there is unsent, and as it joins it gets a token that may have
-        /// nothing of those above in its chain.
-        let waitsElsewhere: Bool
+        /// The texts of other devices on which it waited in a conflict. Such a side is unsent, and as it joins it gets a token
+        /// that may have nothing of those above in its chain.
+        let waitingElsewhere: [[Int]]
         /// That of the deletion itself, newest first. Nil if it has no token, as it was made before joining.
         let chain: [String]?
     }
@@ -1494,7 +1494,10 @@ final class Household: @unchecked Sendable {
             name: name, by: member.name, seen: states[name]?[member.name] ?? [], date: isIn ? nil : Date(), other: other,
             unsentElsewhere: Set(elsewhere.filter { !$0.onlyBinned }.compactMap(\.contentHash)),
             binnedElsewhere: Set(elsewhere.filter(\.onlyBinned).compactMap(\.contentHash)),
-            waitsElsewhere: try members.contains { one in try one !== member && conflicts(one).contains { "note \($0)" == name } },
+            waitingElsewhere: try members.filter { $0 !== member }.flatMap { one in
+                let waiting = try conflicts(one)
+                return try notes(one) { "note \($0.id)" == name && waiting.contains($0.id) }.map { try marks(sealed: $0.content) }
+            },
             chain: try member.device.sync.deletions().first { "\($0.kind) \($0.id)" == name }
                 .flatMap { deletion in deletion.token == nil ? nil : deletion.decodedChain }
         ))
@@ -1522,13 +1525,14 @@ final class Household: @unchecked Sendable {
         return purges.compactMap { purge in
             let (modifiedAt, chain): (String, [String])
             var isInBin = false
+            var text: [Int]?
             switch there[purge.name] {
             case .note(let note):
                 if let other = purge.other, note.hashChain.contains(other) {
                     Self.count("allowed: back as the other side of the conflict that it was deleted in")
                     return nil
                 }
-                (modifiedAt, chain, isInBin) = (note.modifiedAt, note.hashChain, note.deleted)
+                (modifiedAt, chain, isInBin, text) = (note.modifiedAt, note.hashChain, note.deleted, marks(note.content))
             case .search(let search) where !search.deleted: (modifiedAt, chain) = (search.modifiedAt, search.hashChain)
             default: return nil
             }
@@ -1545,7 +1549,7 @@ final class Household: @unchecked Sendable {
                 Self.count("allowed: back from a device that held it as unsent when it was deleted")
                 return nil
             }
-            if unseen.isEmpty, purge.waitsElsewhere {
+            if unseen.isEmpty, let text, purge.waitingElsewhere.contains(text) {
                 Self.count("allowed: back from a device where it waited in a conflict when it was deleted")
                 return nil
             }
