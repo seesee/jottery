@@ -65,7 +65,7 @@ it('shows the new server\'s side instead of settling with one that nobody saw', 
 
   button('Keep mine').click();
   await vi.waitFor(() => expect(text()).toContain('a newer text'));
-  expect(toast.error).toHaveBeenCalledOnce();
+  expect(toast.error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('nothing was done'));
   expect(onClose).not.toHaveBeenCalled();
   expect((await conflictOf())?.serverContentHash).toBe('server 2');
 
@@ -118,7 +118,7 @@ it.each<[string, () => unknown, () => Promise<unknown>]>([
   await change(over() as Partial<ConflictData>);
   await open();
   expect(document.querySelector('[data-testid="conflict-server-unreadable"]')).not.toBeNull();
-  for (const name of ['Keep server', 'Keep both']) expect(button(name).disabled).toBe(true);
+  for (const name of ['Keep server', 'Keep both']) expect(button(name)).toBeUndefined();
   button('Keep mine').click();
   await vi.waitFor(() => expect(onResolved).toHaveBeenCalledOnce());
   expect(await conflictOf()).toBeUndefined();
@@ -127,8 +127,25 @@ it.each<[string, () => unknown, () => Promise<unknown>]>([
 it('offers a deletion on the server though it has no text to read', async () => {
   await change({ serverDeletedAt: BEFORE, serverContent: '', serverContentHash: 'deletion', serverHashChain: ['deletion', 'server'] });
   await open();
-  expect(button('Keep server').disabled).toBe(false);
-  button('Keep server').click();
+  expect(text()).toContain('deleted on the other side');
+  expect(button('Keep server')).toBeUndefined();
+  expect(button('Keep both')).toBeUndefined();
+  button('Delete it here too').click();
   await vi.waitFor(() => expect(onResolved).toHaveBeenCalledOnce());
   expect(await noteRepository.getById(MAIN)).toMatchObject({ deleted: true, deletionHeld: true, color: 'blue' });
+});
+
+it('takes no second tap, nor a key that is held down, for an answer', async () => {
+  await open();
+  const mine = button('Keep mine');
+  mine.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+  expect(mine.disabled).toBe(false);
+  // Without this the browser makes a click of every repeat
+  const held = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+  mine.dispatchEvent(held);
+  expect(held.defaultPrevented).toBe(true);
+  const pressed = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+  mine.dispatchEvent(pressed);
+  expect(pressed.defaultPrevented).toBe(false);
+  expect(await conflictOf()).toBeDefined();
 });

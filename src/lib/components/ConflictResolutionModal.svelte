@@ -67,9 +67,12 @@
   /** If the server's side is another one by now, nothing was settled: show that one instead */
   async function showFailure(error: unknown) {
     console.error('Failed to resolve conflict:', error);
-    toast.error($_('conflict.resolveFailed'));
-    if (!(error instanceof ConflictChangedError)) return;
+    if (!(error instanceof ConflictChangedError)) {
+      toast.error($_('conflict.resolveFailed'));
+      return;
+    }
     await loadConflict();
+    toast.error($_(conflictInfo ? 'accountSync.conflict.changed' : 'accountSync.conflict.over'));
     if (!loading && !conflictInfo) {
       // It is over
       onResolved();
@@ -137,6 +140,13 @@
     }
   }
 
+  /** A held-down key or a double tap mustn't answer for a side that has only just come up */
+  const once = (answer: () => void) => (event: MouseEvent) => { if (event.detail <= 1) answer(); };
+  function ignoreHeldKey(event: KeyboardEvent) {
+    if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+  }
+
+  $: isDeletion = conflictInfo?.isServerDeletion ?? false;
   // A server copy that won't decrypt can't be trusted, so only Keep Mine is offered. A deletion has none
   $: serverReadable = conflictInfo?.serverContent !== null || conflictInfo.isServerDeletion;
 
@@ -277,7 +287,11 @@
                   </div>
                 {/if}
               </div>
-              {#if serverReadable}
+              {#if isDeletion}
+                <div class="flex-1 overflow-auto p-4 text-sm text-gray-700 dark:text-gray-300" data-testid="conflict-server-deleted">
+                  {$_('accountSync.conflict.deleted')}
+                </div>
+              {:else if serverReadable}
                 <div class="flex-1 overflow-auto p-4 font-mono text-sm whitespace-pre-wrap text-gray-700 dark:text-gray-300">
                   {conflictInfo.serverContent}
                 </div>
@@ -307,24 +321,27 @@
               </p>
             {/if}
           </div>
-          <div class="flex flex-wrap gap-2">
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div class="flex flex-wrap gap-2" on:keydown={ignoreHeldKey}>
             <button
-              on:click={handleKeepMine}
+              on:click={once(handleKeepMine)}
               disabled={resolving || loading || !conflictInfo}
               class="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-medium"
             >
               {$_('conflict.keepMine')}
             </button>
+            {#if !conflictInfo || serverReadable}
             <button
-              on:click={handleKeepServer}
-              disabled={resolving || loading || !conflictInfo || !serverReadable}
+              on:click={once(handleKeepServer)}
+              disabled={resolving || loading || !conflictInfo}
               class="px-4 py-2 bg-purple-600 text-white rounded-md hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-medium"
             >
-              {$_('conflict.keepServer')}
+              {$_(isDeletion ? 'accountSync.conflict.acceptDeletion' : 'conflict.keepServer')}
             </button>
+            {/if}
             {#if conflictInfo?.offersBothDrawings}
               <button
-                on:click={handleKeepBothDrawings}
+                on:click={once(handleKeepBothDrawings)}
                 disabled={resolving || loading}
                 aria-describedby="keep-both-drawings-description"
                 data-testid="btn-keep-both-drawings"
@@ -333,13 +350,15 @@
                 {$_('conflict.keepBothDrawings')}
               </button>
             {/if}
+            {#if !conflictInfo || (serverReadable && !isDeletion)}
             <button
-              on:click={handleKeepBoth}
-              disabled={resolving || loading || !conflictInfo || !serverReadable}
+              on:click={once(handleKeepBoth)}
+              disabled={resolving || loading || !conflictInfo}
               class="px-4 py-2 bg-gray-600 text-white rounded-md hover:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-medium"
             >
               {$_('conflict.keepBoth')}
             </button>
+            {/if}
             <button
               on:click={onClose}
               disabled={resolving}
