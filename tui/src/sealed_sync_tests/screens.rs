@@ -1059,6 +1059,12 @@ fn changing_the_password_says_what_it_does_not_do() {
     let old = old_world();
     let person = Person::at(&old.device);
     person.unlock().settings().key('P').reads_nothing_of("password.limits_replace").reads_nothing_of("password.limits");
+
+    // The new key is one that nobody has, so that isn't said where it gets a password of its own
+    let world = new_world();
+    let person = Person::at(&world.device);
+    person.unlock().settings().key('K').enter(database_password()).choose(&say("replace.change"));
+    person.reads("replace.change_hint").reads_nothing_of("password.limits");
 }
 
 #[test]
@@ -1299,6 +1305,20 @@ fn a_command_that_cannot_run_names_what_settles_it() {
         assert!(!run_command(device, purpose, YES, &mut typist), "{why}");
         has(&typist.warned, why);
         has(&typist.warned, way);
+    }
+}
+
+#[test]
+fn a_command_that_gets_no_answer_says_so_in_one_sentence() {
+    let world = new_world();
+    world.device.sync();
+    for purpose in [MovePurpose::Upgrade, MovePurpose::ReplaceKey] {
+        world.server.before(|_| Some(Reply::lost()));
+        let mut typist = Typist::default();
+        run_command(&world.device, purpose, YES, &mut typist);
+        assert!(!typist.warned.contains(": :"), "{}", typist.warned);
+        let why = crate::ui::account::texts::stop_text(crate::sealed_sync::run::StopReason::Offline).title;
+        assert!(typist.warned.contains(&why) || typist.said.contains(&say("stop.already_moved.title")), "{purpose:?}: {}{}", typist.said, typist.warned);
     }
 }
 

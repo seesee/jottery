@@ -83,7 +83,7 @@ pub fn run(app: &mut App, purpose: MovePurpose, password: Password, options: Opt
         }
         (Need::Nothing, _) => {
             match synced {
-                Err(error) => person.warn(&format!("{}: {error}", t!("sync.failed", error = ""))),
+                Err(error) => person.warn(&t!("sync.failed", error = error)),
                 Ok(_) => {
                     let text = texts::stop_text(StopReason::SwitchedOff);
                     person.warn(&text.title);

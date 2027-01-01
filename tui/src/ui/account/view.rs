@@ -628,7 +628,7 @@ fn replace(app: &App) -> View {
 
 fn new_password(app: &App) -> View {
     let view = View { main: 1, ..View::titled(say("replace.title")) };
-    let mut view = view.row(say("replace.change_hint"), Tone::Plain).row(say("password.limits"), Tone::Quiet);
+    let mut view = view.text("replace.change_hint");
     if app.account.facts.password_case.is_some() {
         view.add(say("password.takes_over"), Tone::Warning);
     }
