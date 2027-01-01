@@ -213,12 +213,14 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
         const replaced = await lostSide(run, held, remote.chain, body.type === 'note' ? body : undefined);
         const onlyHere: Note[] = [];
         let isKept = false;
-        if (note && local.state === 'live' && (isUnknown || note.deletionHeld || local.token === remote.token)) {
+        // The person once chose this over what another device has under its token, and that may have gone on from there
+        const isOfTwo = !!local.token && state?.tokenOfTwo === local.token;
+        if (note && local.state === 'live' && (isUnknown || isOfTwo || note.deletionHeld || local.token === remote.token)) {
           const own = await ownBody(run, note);
           isKept = !own || contentsOf(own) !== contentsOf(body);
           if (isKept && !(own && await isInHistory(run, id, own))) {
             // Under the token of another state, a version that has it already would hide this one. A held note has the deletion's
-            const isAnothers = note.deletionHeld || local.token === remote.token;
+            const isAnothers = isOfTwo || note.deletionHeld || local.token === remote.token;
             const kept = { ...note, contentHash: isAnothers ? newToken() : local.token ?? undefined };
             // If the chain was cut, the server most likely had it, so there is nothing to send
             (isUnknown && !isLost ? onlyHere : replaced).push(kept);

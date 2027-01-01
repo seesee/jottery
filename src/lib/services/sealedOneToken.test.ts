@@ -12,7 +12,7 @@ import { closeVault, EARLIER, encrypt, ID, noteBody, NOW, sealed, sealedDeletion
 import { OTHER_KEY_ID, OTHER_SYNC_KEY, PASSWORD } from '../../test/secrets';
 import type { Note, NoteSyncMetadata, SealedDevice } from '../types';
 import { apartFrom } from './chain';
-import { asServerSide, conflictState, raiseConflictWithStoredNote, resolveKeepMine } from './conflictService';
+import { asServerSide, conflictState, raiseConflictWithStoredNote, resolveKeepMine, resolveKeepServer } from './conflictService';
 import { cryptoService } from './crypto';
 import { getDB, STORES } from './db';
 import { requireMasterKey } from './keyManager';
@@ -166,6 +166,21 @@ describe('through the store', () => {
       await synced(vault);
       expect(isInConflict(await state())).toBe(false);
       expect(await filesInHistory()).toEqual(theirs.attachments ? [1] : []);
+    });
+
+    it('goes on with what another device made of this side, once the person has chosen the other one, and that one\'s file isn\'t gone without a trace', async () => {
+      await joined();
+      await resolveKeepServer(ID(1));
+      await synced(vault);
+      expect(await note()).toMatchObject({ contentHash: T, needsSync: false, deleted: !!theirs.deleted });
+      const before = await filesInHistory();
+      await wentOn();
+      await synced(vault);
+      expect(await open((await note()).content)).toBe('like mine, later');
+      expect(isInConflict(await state())).toBe(false);
+      const kept = [...before, ...(theirs.attachments ? [1] : [])];
+      expect(await filesInHistory()).toEqual(expect.arrayContaining(kept));
+      expect(await filesInHistory()).toHaveLength(kept.length);
     });
 
     it('nor as another device deletes the note on top of that token', async () => {
