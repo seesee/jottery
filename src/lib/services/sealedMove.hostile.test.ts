@@ -32,7 +32,7 @@ const NOTHING = { items: [], blobs: [] };
 
 /** Change what the server says to some requests */
 const rewrite = ({ server }: JoinedVault, is: (request: FakeRequest) => boolean, change: (said: never, request: FakeRequest) => unknown) => {
-  server.after = async (request, response) => is(request) && response.ok ? json(change(await response.json() as never, request)) : undefined;
+  server.after = async (request, response) => is(request) && response.ok ? json(change(await response.json() as never, request), response.status) : undefined;
 };
 
 describe.each(['upgrade', 'replaceKey'] as const)('%s', purpose => {

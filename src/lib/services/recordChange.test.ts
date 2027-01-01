@@ -1226,6 +1226,8 @@ describe('the code', () => {
     ],
     // When this device first found a note in the bin, which only it keeps
     'noteService.ts': ['noteRepository.amend'],
+    // A copy of a note that can't be moved under its own id, as the server has it. It is new here, and unsent
+    'sealedMove.ts': ['objectStore(STORES.NOTES).put'],
     // putStored and markSynced, called below, and encrypting an old row
     'savedSearchRepository.ts': [...repeat('.put(STORES.SAVED_SEARCHES', 2), 'objectStore(STORES.SAVED_SEARCHES).put'],
     // What the server of a sealed account has: putNote, putSearch, removeNote and removeSearch. The rest reads
