@@ -184,7 +184,6 @@ struct SealedMoveLineTests {
         try await device.hasMoved(from: old)
     }
 
-    /// The device can be let out between the two.
     /// What the server says to everything after the commit, whose answer was lost, or what broke here after one that wasn't.
     enum Since: CaseIterable, Sendable {
         case revoked, closed, switchedOff, isFull, brokenHere
@@ -202,6 +201,7 @@ struct SealedMoveLineTests {
         var said: String { [.revoked: "revoked", .closed: "disabled", .switchedOff: "switchedOff", .isFull: "overQuota"][self] ?? "" }
     }
 
+    /// The device can be let out between the two.
     @Test("Nobody is told that nothing came of a move that went through", arguments: [true, false], Since.allCases)
     func aRefusalAfterALostReplyIsNoAnswer(isUpgrade: Bool, _ since: Since) async throws {
         let device = try isUpgrade ? SealedDevice.toUpgrade() : .toReplace()
@@ -222,6 +222,24 @@ struct SealedMoveLineTests {
         device.isHonest()
         if since == .brokenHere { try device.write { try $0.execute(sql: "ALTER TABLE aside RENAME TO sealed_move") } }
         #expect(await runs().hasPrefix("done: joined"))
+    }
+
+    /// The first commit is lost on its way, and something that can't be moved arrives before the second.
+    @Test("What would be left behind is only asked about if the account hasn't moved after all", arguments: [true, false])
+    func aQuestionAfterALostReply(isReadable: Bool) async throws {
+        let device = try SealedDevice.toUpgrade()
+        device.once(before: \.isCommit) {
+            try device.changeOld { try $0.plantNote(ID(60), content: "{}") }
+            return .failure(.networkConnectionLost)
+        }
+        device.server.change { hooks in
+            let once = hooks.before
+            hooks.before = { request in
+                if !isReadable, request.step == "GET v2/vault", device.count(\.isCommit) > 1 { return .failure(.notConnectedToInternet) }
+                return once(request)
+            }
+        }
+        #expect(await device.upgrades().said == (isReadable ? "asks: note:\(ID(60))" : "stopped: offline, may be done"))
     }
 
     /// The account is given yet another key before this device hears of its own.
