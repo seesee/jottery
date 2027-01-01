@@ -175,6 +175,18 @@ describe('through the store', () => {
       expect(await filesInHistory()).toEqual(filesKept);
     });
 
+    it('isn\'t counted as a conflict that no screen shows, if the other device went on and this one is disconnected then', async () => {
+      await joined();
+      await wentOn();
+      await synced(vault);
+      await reconnect();
+      expect(await state()).toMatchObject({ lastSyncStatus: 'pending', tokenOfTwo: T });
+      expect(isInConflict(await state())).toBe(false);
+      expect(await syncRepository.getConflictCount()).toBe(0);
+      await joined();
+      await waits({}, { other: 'like mine, later' });
+    });
+
     it('once answered isn\'t asked again as this device is disconnected and joins', async () => {
       await joined();
       await resolveKeepMine(ID(1));

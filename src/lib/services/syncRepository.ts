@@ -239,7 +239,7 @@ function leftOf(note: Note, row: NoteSyncMetadata): NoteSyncMetadata | undefined
   if (!leftConflict && !row.tokenOfTwo) return undefined;
   return {
     noteId: row.noteId, syncedAt: row.syncedAt, syncHash: '', serverVersion: 1,
-    lastSyncStatus: leftConflict ? 'pending' : row.lastSyncStatus, leftConflict, tokenOfTwo: row.tokenOfTwo,
+    lastSyncStatus: isInConflict(row) || leftConflict ? 'pending' : row.lastSyncStatus, leftConflict, tokenOfTwo: row.tokenOfTwo,
   };
 }
 
