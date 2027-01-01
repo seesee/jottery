@@ -21,6 +21,7 @@ use crate::sealed_sync_tests::keys::{
     apart, change_password, is_owed, is_untold, opens, opens_for, put_first_key, set_local_password, stored, wrap_for,
 };
 use crate::sealed_sync_tests::server::{Answer, FakeServer, Seen, State, TestAccount};
+use crate::sealed_vault::{AccountKey, OpenedWith};
 use crate::test_support::{database_password, made_up};
 use crate::ui::operations::sync;
 
@@ -245,7 +246,7 @@ fn a_sync_of_today_s_that_waited_for_the_joining_syncs_sealed() {
 // ---------------------------------------------------------------- This device's own key
 
 /// An account that was empty, and that this device gives a key, as with the password that unlocks it
-fn with_own_key(password: &str) -> (FakeServer, Device, crate::sealed_vault::AccountKey) {
+fn with_own_key(password: &str) -> (FakeServer, Device, AccountKey) {
     let server = FakeServer::new();
     let device = apart(server.empty_account());
     device.vault.borrow_mut().app.settings.sync_enabled = false;
@@ -254,7 +255,7 @@ fn with_own_key(password: &str) -> (FakeServer, Device, crate::sealed_vault::Acc
     (server, device, key)
 }
 
-fn join_own(device: &Device, key: &crate::sealed_vault::AccountKey) -> JoinResult {
+fn join_own(device: &Device, key: &AccountKey) -> JoinResult {
     joiner(device, |joiner| join_with(joiner, key, &mut |_, _| {}))
 }
 
@@ -346,6 +347,15 @@ fn an_own_key_under_a_password_that_nobody_here_knows_is_joined_with_all_the_sam
         device.sync();
         assert!(opens_for(&device, &server, &theirs), "and nobody undoes it");
     }
+}
+
+/// As after a move that this device had begun, if the account has the first one that it made.
+#[test]
+fn a_key_that_is_not_the_account_s_may_have_this_device_s_own_beside_it() {
+    let (_server, device, _) = with_own_key(&made_up());
+    let other = AccountKey::of(generate_sync_key(), 1, None, OpenedWith::Another);
+    let result = join_own(&device, &other);
+    assert!(matches!(&result, JoinResult::Stopped { stop, has_own_key: true, is_in: false, .. } if stop.reason == StopReason::Moving), "{result:?}");
 }
 
 #[test]

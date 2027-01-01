@@ -594,13 +594,10 @@ impl<'a> AccountVault<'a> {
         };
         let sealed = self.sealed();
         let opened = self.store(|| {
-            let vault = VaultRef { generation: *generation, key_id: key.key_id.clone() };
             if !sealed.is_own_wrapping(&key.wrapped_key)? {
-                sealed.drop_owed_to(&vault)?;
-                return Ok(OpenedWith::Another);
+                sealed.drop_owed_to(&VaultRef { generation: *generation, key_id: key.key_id.clone() })?;
             }
-            let is_of_now = sealed.is_last_wrapping(&key.wrapped_key)? && sealed.owed_key(&vault)?.is_none();
-            Ok(if is_of_now { OpenedWith::Own(Envelope::now(self.conn)?) } else { OpenedWith::Another })
+            Ok(if sealed.is_last_wrapping(&key.wrapped_key)? { OpenedWith::Own(Envelope::now(self.conn)?) } else { OpenedWith::Another })
         })?;
         Ok(Some(AccountKey::of(pending.sync_key, *generation, Some(key.updated_at.clone()), opened)))
     }

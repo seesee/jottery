@@ -1416,8 +1416,21 @@ fn that_the_account_has_another_password_outlives_the_telling() {
     assert_eq!(change_password(&device, &now), None);
     assert!(opens(&account, &now) && !is_so());
 
-    // Or it turns out that it opens the account's key already
+    // Or it turns out that it opens the account's key already. If another copy of the program has just
+    // changed this vault's, that isn't so
     device.conn().execute("UPDATE sealed_sync SET password_elsewhere = 1, password_told = 1", []).unwrap();
+    let (vault, mut stores) = (device.vault.clone(), 0);
+    Device::at_points(move |point| if point == Point::BeforeStoring {
+        stores += 1;
+        if stores == 2 {
+            let vault = vault.borrow();
+            crate::vault::store_local_envelope(vault.conn(), &crate::crypto::CryptoService::new(), &made_up(), &vault.key).unwrap();
+        }
+    });
+    open(&device, &now).unwrap();
+    Device::at_no_points();
+    assert!(is_so());
+    set_local_password(&device, &now);
     open(&device, &now).unwrap();
     assert!(!is_so() && !told());
 }

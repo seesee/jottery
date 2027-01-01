@@ -159,15 +159,27 @@ fn what_a_pull_brings_is_not_lacked_any_more() {
         });
         device.conn().execute("UPDATE notes SET accepted_token = NULL", []).unwrap();
         device.conn().execute("UPDATE saved_searches SET sync_hash = NULL", []).unwrap();
-        account.server.after(|seen, answer| if seen.is("POST sync/push") { Answer::lost() } else { answer });
+        let is_sent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let was_sent = is_sent.clone();
+        account.server.after(move |seen, answer| {
+            if !seen.is("POST sync/push") {
+                return answer;
+            }
+            was_sent.store(true, std::sync::atomic::Ordering::SeqCst);
+            Answer::lost()
+        });
+        // Nor does the same sync get to another pull
+        account.server.before(move |seen| (seen.is("POST sync/pull") && is_sent.load(std::sync::atomic::Ordering::SeqCst)).then(|| Answer::refused(503)));
         device.start(|start| crate::sealed_sync::sync_sealed(crate::sealed_sync::run::Start { is_full: true, ..start }, &mut |_, _| {}));
         let marked = || ["notes", "saved_searches"].map(|table| device.count(&format!("{table} WHERE needs_sync = 1 AND missing_hash IS NOT NULL")));
+        assert_eq!(marked(), [1, 1]);
+        account.server.before(|_| None);
+        if has_other_chain {
+            let mut body = account.note(&note).unwrap();
+            body.hash_chain.push(token("other"));
+            account.put_note(body);
+        }
         for _ in 0..3 {
-            if has_other_chain && marked()[0] == 1 && account.head("note", &note).is_some() {
-                let mut body = account.note(&note).unwrap();
-                body.hash_chain.push(token("other"));
-                account.put_note(body);
-            }
             device.try_sync();
         }
         assert!(account.head("note", &note).is_some() && account.head("search", &search).is_some(), "both arrived");

@@ -246,12 +246,10 @@ impl SealedSyncRepository<'_> {
     }
 
     /// The server's wrapped key of a vault has opened with this vault's password, so they're the same.
-    /// What is owed would change that again, and says so itself once it's sent.
     pub fn see_same_password(&self, vault: &VaultRef) -> Result<()> {
         self.conn.execute(
             "UPDATE sealed_sync SET password_elsewhere = 0, password_told = 0
-             WHERE generation = ?1 AND key_id = ?2
-                AND NOT EXISTS (SELECT 1 FROM owed_keys WHERE generation = ?1 AND key_id = ?2)",
+             WHERE generation = ?1 AND key_id = ?2",
             params![i64::try_from(vault.generation)?, vault.key_id],
         )?;
         Ok(())
