@@ -786,6 +786,23 @@ struct SyncProtocolTests {
     }
 
     /// The pulled one counts as newer, and the list leaves out what it can't read.
+    /// A move of the account sends what the server has, and there it was back.
+    @Test("A saved search that is deleted or renamed while a sync sends it never goes up as it is now", arguments: [true, false])
+    func aSearchThatChangesWhileItIsSent(isDeleted: Bool) async throws {
+        let device = try SealedDevice.toUpgrade { _ in }
+        let id = try device.search("first")
+        device.once(before: { $0.name == "v1/sync/push" }) {
+            if isDeleted { try device.searches.delete(id: id, key: SealedDevice.key) } else {
+                try device.write { try $0.execute(sql: "UPDATE saved_searches SET display_order = 7, modified_at = ?, needs_sync = 1, version = version + 1 WHERE id = ?", arguments: ["2027-06-01T00:00:00.000Z", id]) }
+            }
+            return nil
+        }
+        _ = try await device.service.sync()
+        #expect(try device.searches.listNeedingSync().map(\.id) == [id])
+        _ = try await device.service.sync()
+        #expect(try device.searches.listNeedingSync().isEmpty && device.count { $0.name == "v1/sync/push" } == 2)
+    }
+
     @Test("A saved search disappears once the server sends a copy that can't be read", arguments: ["name", "query"])
     func aSearchThatCannotBeReadIsNotTaken(field: String) async throws {
         let fixture = try makeFixture()

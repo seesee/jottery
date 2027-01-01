@@ -1058,7 +1058,7 @@ actor SyncService {
         try syncRepo.clearUnreadable(kind: SavedSearchRepository.SavedSearchRecord.kind, ids: records.map(\.id))
         for record in records {
             do {
-                try savedSearchRepo.markSynced(id: record.id, syncedAt: now)
+                try savedSearchRepo.markSynced(record, syncedAt: now)
             } catch {
                 Log.debug("[Sync] push: failed to mark saved search \(record.id) synced: \(error)")
             }
