@@ -165,12 +165,13 @@ extension SyncRepository {
         let turns = db.syncTurns
         try db.dbPool.write { db in
             guard !turns.isVersion1Running else { throw SyncIsRunning() }
+            // If it's the pending key, this device knows the wrapped ones that it made of it
+            let made = try String.fetchOne(db, sql: "SELECT made_keys FROM sealed_move WHERE key_id = ?", arguments: [keyId])
             try Self.leave(in: db)
             try Self.forgetUploads(in: db)
-            try db.execute(
-                sql: "INSERT INTO sealed_sync (id, sync_key, generation, key_id, key_updated_at) VALUES (1, ?, ?, ?, ?)",
-                arguments: [stored, generation, keyId, keyUpdatedAt]
-            )
+            try db.execute(sql: """
+                INSERT INTO sealed_sync (id, sync_key, generation, key_id, key_updated_at, made_keys) VALUES (1, ?, ?, ?, ?, ?)
+                """, arguments: [stored, generation, keyId, keyUpdatedAt, made])
             try Self.hasSeen(generation, isJoined: true, in: db)
         }
     }

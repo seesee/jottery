@@ -116,6 +116,9 @@ struct SealedVaultService: Sendable {
         /// The account has the pending key, and it opens with the password. The situation is now `committed`,
         /// and what follows is to join, with this time.
         case stored(keyUpdatedAt: String)
+        /// The account has the pending key, but another device has joined it and changed the password since.
+        /// That one is needed: `openSyncKey` with it, and then join.
+        case needsPassword(Standing)
         /// The account isn't empty, or no more. Nothing of this device's is in it.
         case notEmpty(Standing)
     }
@@ -138,9 +141,13 @@ struct SealedVaultService: Sendable {
         guard let userId else { throw EnvelopeError.notInitialised }
         let generation = Self.firstGeneration(emptyAt: vault.generation, highest: highest)
         // A key that was for a move is of no use to an account that has nothing
-        let syncKey = earlier.flatMap { $0.purpose == .first ? $0.syncKey : nil } ?? WrappedSyncKey.generate()
-        let pending = PendingKey(purpose: .first, syncKey: syncKey, keyId: try SyncKeys(syncKey: syncKey).keyId, generation: generation)
+        let kept = earlier?.purpose == .first ? earlier : nil
+        let syncKey = kept?.syncKey ?? WrappedSyncKey.generate()
         let wrapped = try await Self.wrap(syncKey, password: password, userId: userId, generation: generation)
+        let pending = PendingKey(
+            purpose: .first, syncKey: syncKey, keyId: try SyncKeys(syncKey: syncKey).keyId, generation: generation,
+            made: (kept?.made ?? MadeKeys()).adding(wrapped)
+        )
         try write { try SyncRepository.savePendingKey(pending, key: key, in: $0) }
 
         do {
@@ -163,7 +170,8 @@ struct SealedVaultService: Sendable {
 
     /// The account has this device's pending key, or had when `standing` was read: its first one, or that of
     /// a move. The password may have been changed since that was sent, so the key is tried with the one of
-    /// now, and sent again under it if it doesn't open. Throws if it can't be said that it does.
+    /// now. If it doesn't open, and the server has it as this device sent it, it's sent again under this
+    /// password. Throws if it can't be said that it opens.
     func confirmPendingKey(_ standing: Standing, password: String) async throws -> FirstKey {
         var (standing, refusal) = (standing, SealedSyncError.keyChanged)
         for _ in 1...3 {
@@ -175,9 +183,11 @@ struct SealedVaultService: Sendable {
             if await !Self.opens(
                 there.wrapped, to: pending.syncKey, password: password, userId: userId, generation: pending.generation
             ) {
+                guard pending.made.contains(there.wrapped) else { return .needsPassword(standing) }
                 let wrapped = try await Self.wrap(
                     pending.syncKey, password: password, userId: userId, generation: pending.generation
                 )
+                try write { try SyncRepository.willSend(wrapped, ofPending: pending, in: $0) }
                 do {
                     time = try await client.putKey(
                         wrapped, keyId: pending.keyId, generation: pending.generation, over: .written(at: there.updatedAt)
@@ -222,7 +232,7 @@ struct SealedVaultService: Sendable {
         guard let wrapped = rewrapped.wrapped else { throw SealedSyncStop.left }
         try write { db in
             guard try SyncRepository.joining(in: db) == rewrapped.joining else { throw SealedSyncStop.left }
-            try SyncRepository.setOwed(OwedKey(wrapped: wrapped, over: over, earlier: []), in: db)
+            try SyncRepository.owe(OwedKey(wrapped: wrapped, over: over), in: db)
         }
         return try await sendOwedKey(password: password)
     }
@@ -238,9 +248,8 @@ struct SealedVaultService: Sendable {
     }
 
     private func send(password: String?) async throws -> KeySending {
-        var refusal = SealedSyncError.keyChanged
-        // Again if the server has one that was owed before this one, or had no reason to refuse it
-        for _ in 1...3 {
+        // Again if the server has one that this device sent before, or had no reason to refuse it
+        for _ in 1...Self.tries {
             let found = try read { db in
                 try SyncRepository.joining(in: db).flatMap { joining in
                     try SyncRepository.owedKey(in: db).map { (joining, $0, try SyncRepository.keyUpdatedAt(in: db)) }
@@ -252,36 +261,45 @@ struct SealedVaultService: Sendable {
                     owed.wrapped, keyId: joining.keyId, generation: joining.generation,
                     over: owed.over.map { .written(at: $0) } ?? .any
                 )
-                try settle(owed, of: joining, isSent: true, writtenAt: time, knowing: known)
+                try settle(owed, of: joining, writtenAt: time, knowing: known)
                 return .sent
             } catch let error as SealedSyncError where [.keyChanged, .vaultChanged].contains(error) {
-                refusal = error
                 let standing = try await readSituation()
-                // Nothing that is said by a server from before counts, and it may be put right
-                if standing.situation == .lowerGeneration { throw SealedSyncStop.lowerGeneration }
-                guard standing.situation == .current, let there = standing.vault?.key else {
-                    try settle(owed, of: joining, isSent: false)
+                let there: SealedVault.Key
+                switch standing.situation {
+                case .current:
+                    guard let key = standing.vault?.key else { throw SealedSyncError.unreadableReply }
+                    there = key
+                // No joining follows there, and the server may be put right
+                case .lowerGeneration: throw SealedSyncStop.lowerGeneration
+                case .oldServer: throw SealedSyncStop.oldServer
+                case .committed, .needsKey, .needsUpgrade, .serverEmpty, .newAccount:
+                    try settle(owed, of: joining)
                     return .vaultChanged
                 }
                 if owed.isSame(as: there.wrapped) {
-                    try settle(owed, of: joining, isSent: true)
+                    try settle(owed, of: joining)
                     return .sent
                 }
                 // Nobody has written it since
                 if owed.over == nil || owed.over == there.updatedAt { continue }
-                if try owed.isEarlier(there.wrapped) || read({ try SyncRepository.hasSent(there.wrapped, in: $0) }) {
+                if try read(SyncRepository.madeKeys).contains(there.wrapped) {
                     try change(owed, of: joining) {
-                        try SyncRepository.setOwed(OwedKey(wrapped: owed.wrapped, over: there.updatedAt, earlier: owed.earlier), in: $0)
+                        try SyncRepository.owe(OwedKey(wrapped: owed.wrapped, over: there.updatedAt), in: $0)
                     }
                     continue
                 }
                 let isInStep = if let password { try await open(there.wrapped, owed.wrapped, of: joining, password: password) } else { false }
-                try settle(owed, of: joining, isSent: false)
+                try settle(owed, of: joining)
                 return isInStep ? .sent : .passwordChangedElsewhere
             }
         }
-        throw refusal
+        // It makes no sense, and isn't for the notes to wait for
+        throw SealedSyncError.unexpected(status: 409)
     }
+
+    /// How often a server is asked at a time that only ever refuses.
+    static let tries = 5
 
     /// Whether both are this account's key under this password. What is owed can be of a later one.
     private func open(_ there: String, _ owed: String, of joining: SealedJoining, password: String) async throws -> Bool {
@@ -299,20 +317,17 @@ struct SealedVaultService: Sendable {
     /// before, the next change of the password would take this device's own key for another's. `known` is the
     /// time that was stored when it was sent.
     private func settle(
-        _ owed: OwedKey, of joining: SealedJoining, isSent: Bool, writtenAt time: String? = nil, knowing known: String? = nil
+        _ owed: OwedKey, of joining: SealedJoining, writtenAt time: String? = nil, knowing known: String? = nil
     ) throws {
         try write { db in
             guard try SyncRepository.joining(in: db) == joining else { return }
-            if isSent {
-                try db.execute(sql: "UPDATE sealed_sync SET sent_key = ?", arguments: [OwedKey.digest(of: owed.wrapped)])
-            }
             if let time {
                 try db.execute(
                     sql: "UPDATE sealed_sync SET key_updated_at = ? WHERE key_updated_at IS ?", arguments: [time, known]
                 )
             }
             guard try SyncRepository.owedKey(in: db)?.isSame(as: owed.wrapped) == true else { return }
-            try SyncRepository.setOwed(nil, in: db)
+            try SyncRepository.forgetOwedKey(in: db)
         }
     }
 

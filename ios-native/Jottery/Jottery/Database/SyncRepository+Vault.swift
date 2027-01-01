@@ -14,6 +14,8 @@ struct PendingKey: Sendable, Equatable, CustomStringConvertible, CustomDebugStri
     let syncKey: Data
     let keyId: String
     var generation: Int
+    /// Those that were sent of it, or were about to be.
+    var made = MadeKeys()
 
     var description: String { "PendingKey(\(purpose.rawValue), id: \(keyId), generation: \(generation))" }
     var debugDescription: String { description }
@@ -27,13 +29,35 @@ struct OwedKey: Sendable, Equatable {
     let wrapped: String
     /// When the one that it's to go over was written. Nil if that isn't known: then it goes over any.
     let over: String?
-    /// Digests of those that were owed before and never answered. The server may have got one.
-    let earlier: [String]
 
     func isSame(as other: String) -> Bool { wrapped.hasSameBytes(as: other) }
-    func isEarlier(_ other: String) -> Bool { earlier.contains(Self.digest(of: other)) }
+}
 
-    static func digest(of wrapped: String) -> String { Data(SHA256.hash(data: Data(wrapped.utf8))).base64EncodedString() }
+/// The last wrapped keys that this device made, by their digests: the texts themselves would still open
+/// with a password that was given up. One of these on the server is this device's own, sent before. Any
+/// other is from a device that changed the password.
+struct MadeKeys: Sendable, Equatable {
+    static let limit = 20
+    private(set) var digests: [String] = []
+
+    func contains(_ wrapped: String) -> Bool { digests.contains(Self.digest(of: wrapped)) }
+
+    func adding(_ wrapped: String) -> MadeKeys {
+        let digest = Self.digest(of: wrapped)
+        return MadeKeys(digests: Array((digests.filter { $0 != digest } + [digest]).suffix(Self.limit)))
+    }
+
+    private static func digest(of wrapped: String) -> String { Data(SHA256.hash(data: Data(wrapped.utf8))).base64EncodedString() }
+
+    init() {}
+    private init(digests: [String]) { self.digests = digests }
+
+    /// As it's stored. Nothing that can't be read is this device's.
+    init(stored: String?) {
+        digests = stored.flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) } ?? []
+    }
+
+    func stored() throws -> String { String(decoding: try JSONEncoder().encode(digests), as: UTF8.self) }
 }
 
 /// What a change of the notes password has to store with the vault's new lock, so that there's never
@@ -129,8 +153,16 @@ extension SyncRepository {
         let stored = try CryptoService.serializeEncryptedJSON(CryptoService.encrypt(pending.syncKey, key: key))
         try discardPendingKey(in: db)
         try db.execute(
-            sql: "INSERT INTO sealed_move (id, purpose, pending_key, key_id, generation) VALUES (1, ?, ?, ?, ?)",
-            arguments: [pending.purpose.rawValue, stored, pending.keyId, pending.generation]
+            sql: "INSERT INTO sealed_move (id, purpose, pending_key, key_id, generation, made_keys) VALUES (1, ?, ?, ?, ?, ?)",
+            arguments: [pending.purpose.rawValue, stored, pending.keyId, pending.generation, pending.made.stored()]
+        )
+    }
+
+    /// The pending key is about to be sent wrapped anew. Its move goes on as it was.
+    static func willSend(_ wrapped: String, ofPending pending: PendingKey, in db: Database) throws {
+        try db.execute(
+            sql: "UPDATE sealed_move SET made_keys = ? WHERE key_id = ?",
+            arguments: [pending.made.adding(wrapped).stored(), pending.keyId]
         )
     }
 
@@ -140,11 +172,11 @@ extension SyncRepository {
     }
 
     static func pendingKey(key: SymmetricKey, in db: Database) throws -> PendingKey? {
-        guard let row = try Row.fetchOne(db, sql: "SELECT purpose, pending_key, key_id, generation FROM sealed_move"),
+        guard let row = try Row.fetchOne(db, sql: "SELECT * FROM sealed_move"),
               let purpose = PendingKey.Purpose(rawValue: row["purpose"]) else { return nil }
         return PendingKey(
             purpose: purpose, syncKey: try CryptoService.decrypt(CryptoService.parseEncryptedJSON(row["pending_key"]), key: key),
-            keyId: row["key_id"], generation: row["generation"]
+            keyId: row["key_id"], generation: row["generation"], made: MadeKeys(stored: row["made_keys"])
         )
     }
 
@@ -158,11 +190,8 @@ extension SyncRepository {
     func owedKey() throws -> OwedKey? { try db.dbPool.read { try Self.owedKey(in: $0) } }
 
     static func owedKey(in db: Database) throws -> OwedKey? {
-        guard let row = try Row.fetchOne(
-            db, sql: "SELECT owed_key, owed_over, owed_before FROM sealed_sync WHERE owed_key IS NOT NULL"
-        ) else { return nil }
-        let earlier = (row["owed_before"] as String?).flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }
-        return OwedKey(wrapped: row["owed_key"], over: row["owed_over"], earlier: earlier ?? [])
+        try Row.fetchOne(db, sql: "SELECT owed_key, owed_over FROM sealed_sync WHERE owed_key IS NOT NULL")
+            .map { OwedKey(wrapped: $0["owed_key"], over: $0["owed_over"]) }
     }
 
     /// Owe the server a new wrapping of the account's key, over the one that this device last knew of.
@@ -170,25 +199,25 @@ extension SyncRepository {
     static func owe(_ rewrapped: SyncKeyRewrapped, in db: Database) throws {
         guard try joining(in: db) == rewrapped.joining else { throw AppStateError.vaultBusy }
         guard let wrapped = rewrapped.wrapped else { return }
-        let waiting = try owedKey(in: db)
-        try setOwed(OwedKey(
-            wrapped: wrapped,
-            // One that waits hasn't gone over anything that was written later, and neither may this
-            over: try waiting.map(\.over) ?? keyUpdatedAt(in: db),
-            earlier: waiting.map { $0.earlier + [OwedKey.digest(of: $0.wrapped)] } ?? []
-        ), in: db)
+        // One that waits hasn't gone over anything that was written later, and neither may this
+        let over = try owedKey(in: db).map(\.over) ?? keyUpdatedAt(in: db)
+        try owe(OwedKey(wrapped: wrapped, over: over), in: db)
     }
 
-    /// Whether the server took this very text from this device, as the last one.
-    static func hasSent(_ wrapped: String, in db: Database) throws -> Bool {
-        try String.fetchOne(db, sql: "SELECT sent_key FROM sealed_sync") == OwedKey.digest(of: wrapped)
-    }
-
-    static func setOwed(_ owed: OwedKey?, in db: Database) throws {
-        let earlier = try owed.map { String(decoding: try JSONEncoder().encode($0.earlier), as: UTF8.self) }
+    /// Owe a key that this device has made, whatever was owed before.
+    static func owe(_ owed: OwedKey, in db: Database) throws {
         try db.execute(
-            sql: "UPDATE sealed_sync SET owed_key = ?, owed_over = ?, owed_before = ?",
-            arguments: [owed?.wrapped, owed?.over, earlier]
+            sql: "UPDATE sealed_sync SET owed_key = ?, owed_over = ?, made_keys = ?",
+            arguments: [owed.wrapped, owed.over, madeKeys(in: db).adding(owed.wrapped).stored()]
         )
+    }
+
+    static func forgetOwedKey(in db: Database) throws {
+        try db.execute(sql: "UPDATE sealed_sync SET owed_key = NULL, owed_over = NULL")
+    }
+
+    /// The wrapped keys of the account that this device has made since it joined, or to join it.
+    static func madeKeys(in db: Database) throws -> MadeKeys {
+        MadeKeys(stored: try String.fetchOne(db, sql: "SELECT made_keys FROM sealed_sync"))
     }
 }
