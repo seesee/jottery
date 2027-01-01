@@ -304,7 +304,7 @@ export async function openStoredKey(stored: string): Promise<Uint8Array> {
 
 /** Facts about one account on one server, so they can't outlive a change of either. */
 const ACCOUNT_SCOPED_FIELDS: (keyof SyncMetadata)[] = [
-  'lastSyncAt', 'pullCursor', 'cursorFullPullDone', 'serverKeyVerified', 'serverKeyStale', 'acceptedInboxIds', 'account',
+  'lastSyncAt', 'pullCursor', 'cursorFullPullDone', 'serverKeyVerified', 'serverKeyStale', 'serverKeySeen', 'acceptedInboxIds', 'account',
 ];
 
 /**

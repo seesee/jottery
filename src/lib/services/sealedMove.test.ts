@@ -17,7 +17,7 @@ import { settings } from '../stores/appStore';
 import { attachmentRepository } from './attachmentRepository';
 import { cryptoService } from './crypto';
 import { getDB, STORES, writeTogether } from './db';
-import { changePassword } from './initService';
+import { changePassword, ensureServerWrappedKey } from './initService';
 import { keyManager } from './keyManager';
 import { noteRepository } from './noteRepository';
 import { noteService } from './noteService';
@@ -171,11 +171,51 @@ describe('an account of version 1', () => {
         expect(await checkServerPassword(PASSWORD)).toBe('inStep');
       });
 
-      it('goes by the account\'s if the server takes no change any more', async () => {
-        world.server.before = async request => isPut(request) ? answer(426, 'update_required') : undefined;
-        expect(await upgrade()).toEqual({ state: 'needsPassword' });
-        expect(await upgrade({ password: OTHER_PASSWORD })).toMatchObject({ ...done, join: { passwordDiffers: true } });
-        await expectMoved(world, OTHER_PASSWORD);
+      describe('and that it doesn\'t take', () => {
+        /** As it happens: the password is changed while the server is out of reach. What it was may have leaked */
+        beforeEach(async () => {
+          world.old.putKey(await wrappedOld(PASSWORD));
+          await syncRepository.updateMetadata({ serverKeyStale: false });
+          await ensureServerWrappedKey(PASSWORD);
+          world.server.before = async () => { throw new TypeError('offline'); };
+          await changePassword(PASSWORD, OTHER_PASSWORD);
+          world.server.before = undefined;
+        });
+        const refusing = (status: number) => { world.server.before = async request => isPut(request) ? answer(status) : undefined; };
+
+        it.each([426, 400, 500])('with %i: the account is moved under the new one all the same', async status => {
+          refusing(status);
+          expect(await upgrade({ password: OTHER_PASSWORD })).toMatchObject(done);
+          await expectMoved(world, OTHER_PASSWORD);
+          expect((await syncRepository.getSealedDevice())?.passwordChangedElsewhere).toBeUndefined();
+        });
+
+        it.each([426, undefined])('the one that was given up isn\'t taken for it (%s)', async status => {
+          if (status) refusing(status);
+          expect(await upgrade({ password: PASSWORD })).toEqual({ state: 'wrongPassword' });
+          expect(count(world, isStart)).toBe(0);
+          expect(await upgrade({ password: OTHER_PASSWORD })).toMatchObject(done);
+          await expectMoved(world, OTHER_PASSWORD);
+        });
+
+        it('one that another device has given the account since stays the account\'s', async () => {
+          world.old.putKey(await wrappedOld(THIRD_PASSWORD));
+          refusing(426);
+          expect(await upgrade({ password: OTHER_PASSWORD })).toEqual({ state: 'needsPassword' });
+          expect(await upgrade({ password: THIRD_PASSWORD })).toMatchObject({ ...done, join: { passwordDiffers: true } });
+          await expectMoved(world, THIRD_PASSWORD);
+        });
+
+        it('with a key that isn\'t the account\'s, nothing is moved', async () => {
+          refusing(426);
+          const other = await crypto.subtle.importKey('raw', new Uint8Array(32).fill(9), 'AES-GCM', true, ['encrypt', 'decrypt']);
+          const text = JSON.stringify(await cryptoService.encryptText('another\'s', other));
+          for (const note of world.old.notes.values()) note.content = text;
+          for (const version of world.old.versions.values()) version.content = text;
+          for (const search of world.old.searches.values()) search.name = text;
+          expect(await upgrade({ password: OTHER_PASSWORD })).toEqual({ state: 'stopped', reason: 'foreignKey' });
+          expect(count(world, isStart)).toBe(0);
+        });
       });
     });
 
@@ -716,6 +756,15 @@ describe('a sealed account', () => {
     expect(await syncRepository.getSealedDevice()).not.toHaveProperty('owedKey');
   });
 
+  it('is given a chosen password after another change that the server hasn\'t heard of: nobody is asked for a password', async () => {
+    await syncSealed(world.account); // which notes the time of the key that is there
+    world.server.before = async () => { throw new TypeError('offline'); };
+    await changePassword(PASSWORD, OTHER_PASSWORD);
+    world.server.before = undefined;
+    expect(await replaceKey({ password: OTHER_PASSWORD, newPassword: THIRD_PASSWORD })).toMatchObject(done);
+    await openAccount(world.server, world.account, THIRD_PASSWORD);
+  });
+
   it('is moved, and then given another key by another device before this one hears of it: that it may have been is said', async () => {
     const replaced = async () => {
       // As another device does it: a new key, and a generation more
@@ -739,6 +788,21 @@ describe('a sealed account', () => {
     expect(await syncRepository.getMove()).toBeUndefined();
     // And of a later one, which has sent nothing, it isn't
     expect(await replaceKey()).toEqual({ state: 'stopped', reason: 'needsKey' });
+  });
+
+  it.each<[string, () => Response]>([
+    ['fails', () => answer(500)], ['is refused', () => answer(400, 'bad_request')], ['is refused for a reason that isn\'t so', () => answer(409, 'vault_changed')],
+  ])('isn\'t moved while a change of password can\'t be sent, as its sending %s: the old one would be the new key\'s', async (_how, refusal) => {
+    await syncSealed(world.account); // which notes the time of the key that is there
+    world.server.before = async () => { throw new TypeError('offline'); };
+    await changePassword(PASSWORD, OTHER_PASSWORD);
+    world.server.before = async ({ method, path }) => method === 'PUT' && path === '/api/v2/vault/key' ? refusal() : undefined;
+    for (const password of [PASSWORD, OTHER_PASSWORD]) expect(await replaceKey({ password })).toMatchObject({ state: 'stopped' });
+    expect(count(world, isStart)).toBe(0);
+    world.server.before = undefined;
+    expect(await replaceKey({ password: PASSWORD })).toEqual({ state: 'wrongPassword' });
+    expect(await replaceKey({ password: OTHER_PASSWORD })).toMatchObject(done);
+    await openAccount(world.server, world.account, OTHER_PASSWORD);
   });
 
   it('isn\'t moved with the changed password if another device has changed the account\'s since', async () => {

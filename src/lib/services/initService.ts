@@ -23,7 +23,7 @@ import type { EncryptionResult } from '../types/crypto';
 import { restoreFromBackup as restoreBackupData, verifyBackupContents, verifyBackupPassword } from './backupService';
 import { backupSchedulerService } from './backupSchedulerService';
 import { clearAllStores, deleteDB, initDB, STORES, writeTogether } from './db';
-import { ownConnection, sendOwedKey, sendPendingKey, wrapAllForServer, type KeyStanding } from './sealedVault';
+import { hashOf, ownConnection, sendOwedKey, sendPendingKey, wrapAllForServer, type KeyStanding } from './sealedVault';
 import { syncService } from './syncService';
 import { passwordUnlocksVault } from './vaultPassword';
 import { pendingSyncSetup, restrictConnections, serverToAllow } from './cspService';
@@ -533,13 +533,14 @@ async function uploadWrappedKey(password: string, masterKeyBytes: Uint8Array, wr
   const encryptedApiKey = JSON.parse(syncMetadata.apiKey);
   const plaintextApiKey = await cryptoService.decryptText(encryptedApiKey, currentMasterKey.key);
 
+  const blob = JSON.stringify(serverWrapped);
   await authService.putWrappedKey(syncMetadata.syncEndpoint, plaintextApiKey, {
-    blob: JSON.stringify(serverWrapped),
+    blob,
     kdfVersion: CRYPTO_WRAPPING_KDF_VERSION,
     kdfIterations: CRYPTO_WRAPPING_ITERATIONS,
   }, write);
 
-  await syncRepository.updateMetadata({ serverKeyVerified: true, serverKeyStale: false }, { apiKey: syncMetadata.apiKey });
+  await syncRepository.updateMetadata({ serverKeyVerified: true, serverKeyStale: false, serverKeySeen: await hashOf(blob) }, { apiKey: syncMetadata.apiKey });
 }
 
 /** Give the server its key under this vault's password, in place of the one that it was read to have */
@@ -715,8 +716,9 @@ export async function ensureServerWrappedKey(notesPassword: string): Promise<voi
     }
 
     if (await unwrapServerBlob(existing, notesPassword, syncMetadata.userId)) {
-      if (!syncMetadata.serverKeyVerified || syncMetadata.serverKeyStale) {
-        await syncRepository.updateMetadata({ serverKeyVerified: true, serverKeyStale: false }, { apiKey: syncMetadata.apiKey });
+      const serverKeySeen = await hashOf(existing.blob);
+      if (!syncMetadata.serverKeyVerified || syncMetadata.serverKeyStale || syncMetadata.serverKeySeen !== serverKeySeen) {
+        await syncRepository.updateMetadata({ serverKeyVerified: true, serverKeyStale: false, serverKeySeen }, { apiKey: syncMetadata.apiKey });
       }
       return;
     }
@@ -935,7 +937,7 @@ export async function onboardFromServer(
   keyManager.setMasterKey(masterKey);
 
   // Written with the account it belongs to, because the proof is only about that one
-  await syncRepository.updateMetadata({ syncEndpoint: endpoint, userId, serverKeyVerified: true, serverKeyStale: false });
+  await syncRepository.updateMetadata({ syncEndpoint: endpoint, userId, serverKeyVerified: true, serverKeyStale: false, serverKeySeen: await hashOf(wrappedKeyResponse.blob) });
 
   console.log('[Onboard] ✓ Device onboarded via envelope encryption');
 }

@@ -22,6 +22,8 @@ export interface SyncMetadata {
   serverKeyVerified?: boolean;
   /** A password change here hasn't reached the server yet. Retried at unlock. */
   serverKeyStale?: boolean;
+  /** A hash of the account's wrapped key as this device last opened or uploaded it. Absent for one that did so before this was noted */
+  serverKeySeen?: string;
   /** Opaque position in the server's change sequence. Sent back, never interpreted. */
   pullCursor?: string;
   /** The one full pull on moving to the cursor has been done (see docs/sync-protocol.md) */
@@ -193,10 +195,10 @@ export interface MoveItem {
   copiedFrom?: string;
   /** What the copy was stored as (`markOf` in sealedMove.ts), which it no longer is once somebody has touched it */
   copiedAs?: string;
-  /** Its title and date under this vault's key, for what can't be converted. Of a file, its name */
-  about?: string;
   /** Files that copies of this note name and that the server didn't have: under which id it has them, and which note is to get them as what */
   copyLacks?: { from: string; to: string; noteId: string }[];
+  /** Its title and date under this vault's key, for what can't be converted. Of a file, its name */
+  about?: string;
 }
 
 /** `badId`: one that isn't allowed in a sealed account. `refused`: the server doesn't take it, and doesn't say why */

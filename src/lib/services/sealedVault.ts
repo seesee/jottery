@@ -156,7 +156,7 @@ export async function opensWith(
 }
 
 /** A hash will do to know a key again, and can't be opened with a password that somebody has given up */
-const hashOf = async (wrappedKey: string): Promise<string> =>
+export const hashOf = async (wrappedKey: string): Promise<string> =>
   arrayBufferToBase64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(wrappedKey)));
 
 /** So many changes of the password can be made before the server answers the first */
