@@ -24,7 +24,7 @@ import { bodyOfNote, bodyOfSearch, bodyOfVersion, openSealed } from '../lib/serv
 import { joinWith } from '../lib/services/sealedJoin';
 import { emptyOutcome, type SealedOutcome } from '../lib/services/sealedRun';
 import { syncSealed } from '../lib/services/sealedSync';
-import { isInConflict, syncRepository } from '../lib/services/syncRepository';
+import { isInConflict, sentKey, syncRepository } from '../lib/services/syncRepository';
 import { syncService } from '../lib/services/syncService';
 import { isLocked, notes, settings } from '../lib/stores/appStore';
 import type { Attachment, ExportData, Note, NoteSyncMetadata, NoteVersion, SavedSearch, SealedItem } from '../lib/types';
@@ -270,8 +270,7 @@ export class Household {
     for (const [what, isHeld] of Object.entries(holds)) if (isHeld) Household.count(`joining with ${what}`);
     this.say('joins');
     const result = await joinWith({ syncKey: SYNC_KEY, generation, keyId });
-    // Whether the server ever had a file isn't known from before, so one that a note lost elsewhere stays here
-    await this.excuseStrays();
+    await this.excuseFilesFromBefore();
     if (result.state === 'joined') return result.sync;
     if (result.state !== 'stopped') throw new Error(`it can't join: ${result.state}`);
     Household.count(`joining stopped ${result.sync ? 'in the account' : 'before it was in'}`);
@@ -512,6 +511,17 @@ export class Household {
     for (const id of stored) if (!named.has(id)) this.device.strays.add(id);
   }
 
+  /**
+   * As a device joins. Whether the server has a file that came before isn't known until this device
+   * has sent it, and the other side of a conflict isn't its own to send. So it stays, as what
+   * may be the only copy, also when the conflict is over.
+   */
+  private async excuseFilesFromBefore(): Promise<void> {
+    await this.excuseStrays();
+    const known = new Set((await getDB().getAllKeys(STORES.SEALED_SYNC)).map(String));
+    for (const id of (await this.files()).stored) if (!known.has(sentKey('file', id))) this.device.strays.add(id);
+  }
+
   private async to(find: () => Promise<Note | undefined>, what: string, act: (id: string) => Promise<unknown>): Promise<void> {
     const note = await find();
     if (!note) return;
@@ -693,7 +703,7 @@ export class Household {
     const isIn = !this.old || await syncRepository.isJoined();
     const isJoining = isIn && (await syncRepository.getSealedDevice())?.joinStage !== undefined;
     const outcome = isIn ? await syncSealed(this.device.account) : await this.syncToday();
-    if (isJoining) await this.excuseStrays(); // As after the sync that it was stopped in
+    if (isJoining) await this.excuseFilesFromBefore();
     if (!points.isClosed && !outcome.stopped) await this.lookForLeaks();
     await this.lookAtTexts();
     if (outcome.error && !points.isClosed) throw outcome.error;
