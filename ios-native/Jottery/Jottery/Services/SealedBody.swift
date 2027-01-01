@@ -25,21 +25,21 @@ enum JSONValue: Sendable, Equatable {
     case object([String: JSONValue])
 
     /// Null is as good as absent.
-    fileprivate var ifPresent: JSONValue? { self == .null ? nil : self }
+    var ifPresent: JSONValue? { self == .null ? nil : self }
 
-    fileprivate var string: String? {
+    var string: String? {
         if case .string(let value) = self { value } else { nil }
     }
 
-    fileprivate var bool: Bool? {
+    var bool: Bool? {
         if case .bool(let value) = self { value } else { nil }
     }
 
-    fileprivate var integer: Int64? {
+    var integer: Int64? {
         if case .integer(let value) = self { value } else { nil }
     }
 
-    fileprivate var array: [JSONValue]? {
+    var array: [JSONValue]? {
         if case .array(let value) = self { value } else { nil }
     }
 

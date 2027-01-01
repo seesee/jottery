@@ -219,8 +219,8 @@ struct SealedItems: Sendable {
 
     /// The only place that works out what the server is told about an item, all of it from
     /// the body.
-    private func seal(
-        _ body: SealedBody, kind: BodyItem.Kind, id: String, _ nonce: AES.GCM.Nonce?
+    func seal(
+        _ body: SealedBody, kind: BodyItem.Kind, id: String, _ nonce: AES.GCM.Nonce? = nil
     ) throws -> OutgoingItem {
         do {
             let token: String
@@ -409,7 +409,7 @@ struct SealedItems: Sendable {
     /// By its bytes: `CryptoService.decryptText` drops a byte order mark.
     private func text(_ stored: String) throws -> String { try Self.text(stored, key: key) }
 
-    private static func text(_ stored: String, key: SymmetricKey) throws -> String {
+    static func text(_ stored: String, key: SymmetricKey) throws -> String {
         let bytes = try CryptoService.decrypt(CryptoService.parseEncryptedJSON(stored), key: key)
         let text = String(decoding: bytes, as: UTF8.self)
         guard text.utf8.elementsEqual(bytes) else { throw CryptoError.invalidUTF8 }

@@ -395,6 +395,8 @@ final class DatabaseManager: Sendable {
         // of it isn't known yet: an account's first key, or that of a move, with how far it has got.
         // Its `owed_key` is the same as above, for a password that was changed meanwhile, and its
         // `key_updated_at` the time of the last wrapped key on the server that this device had seen to open.
+        // `sealed_move_items` says of everything in the account what became of it (`MoveItem`). Its `about` has
+        // a title, so it's encrypted like the notes.
         try db.execute(sql: """
             CREATE TABLE sealed_accounts (
                 user_id TEXT PRIMARY KEY,
@@ -420,6 +422,18 @@ final class DatabaseManager: Sendable {
                 id TEXT NOT NULL,
                 state TEXT NOT NULL,
                 reason TEXT,
+                field TEXT,
+                rev TEXT,
+                size INTEGER,
+                note_id TEXT,
+                gone INTEGER NOT NULL DEFAULT 0,
+                entry TEXT,
+                has_earlier INTEGER NOT NULL DEFAULT 0,
+                can_copy INTEGER NOT NULL DEFAULT 0,
+                about TEXT,
+                copied_to TEXT,
+                copied_from TEXT,
+                copied_as TEXT,
                 PRIMARY KEY (kind, id)
             );
             """)

@@ -251,7 +251,7 @@ extension SealedClient {
                 "POST", "sync/pull", body: body, maxBytes: limit > 1 ? Self.maxOldPageBytes : Self.maxOldNoteBytes
             ))
         } catch SealedSyncError.replyTooLarge where limit > 1 {
-            return try await oldPage(cursor: cursor, knownFiles: knownFiles, limit: limit / 4)
+            return try await oldPage(cursor: cursor, knownFiles: knownFiles, limit: max(1, limit / 4))
         }
         guard !reply.nextCursor.isEmpty, SyncValidation.opaqueToken(reply.nextCursor) != nil,
               !(reply.hasMore && reply.nextCursor.hasSameBytes(as: cursor)) else { throw SealedSyncError.unreadableReply }
