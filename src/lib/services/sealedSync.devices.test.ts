@@ -38,8 +38,8 @@ const comparable = (all: Map<string, Body>, isOld = false) => Object.fromEntries
 
 /** What an item from before they joined has otherwise on each device, and no device can tell or needs to */
 function fromBefore(body: Body): Partial<Body> {
-  // Each dated it itself, and version 1 never sent its colour
-  if (body.type === 'version') return { createdAt: '', syncedAt: '', color: undefined, version: 0 };
+  // Each made it itself, with a date and a parent that nothing goes by, and version 1 never sent its colour
+  if (body.type === 'version') return { createdAt: '', syncedAt: '', color: undefined, parentHash: undefined, version: 0 };
   // The same time can be written in two ways, with a zero for the milliseconds or without
   const same = (date: string) => new Date(date).toISOString();
   return body.type === 'search' ? { createdAt: same(body.createdAt), modifiedAt: same(body.modifiedAt) } : {};
