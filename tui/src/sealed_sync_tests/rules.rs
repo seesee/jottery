@@ -2,16 +2,30 @@
 //! store can hold them: `decide_pull` is right in vain if what it's told isn't what is there.
 
 use serde::Deserialize;
+use serde_json::{json, Map, Value};
 
 use super::device::{id, note_body, Account, Device};
+use super::joining::vault::{old_device, join};
 use super::server::Answer;
 use crate::change_tests::vault::token;
+use crate::crypto::sealed::RevisionKind;
 use crate::pull_rules::{LocalItem, PullAction, RemoteItem};
+use crate::models::Note;
 use crate::repository::sealed::{ItemKind, StoredDeletion};
+use crate::sealed_body::{read_body, Body, BodyItem, BodyKind};
+use crate::sealed_items::note_from;
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Fixture {
     cases: Vec<Case>,
+    cases_while_joining: Vec<Case>,
+    same_note: Map<String, Value>,
+    cases_of_same_note: Vec<SameNoteCase>,
+}
+
+fn fixture() -> Fixture {
+    serde_json::from_str(include_str!("../../../docs/sync-rules-fixture.json")).unwrap()
 }
 
 #[derive(Deserialize)]
@@ -19,6 +33,16 @@ struct Case {
     name: String,
     local: LocalItem,
     remote: RemoteItem,
+    action: PullAction,
+}
+
+/// Two notes that differ in no more than `differs` says: what this device has, and then what the server has
+#[derive(Deserialize)]
+struct SameNoteCase {
+    name: String,
+    local: LocalItem,
+    remote: RemoteItem,
+    differs: Map<String, Value>,
     action: PullAction,
 }
 
@@ -83,7 +107,7 @@ fn plant(account: &Account, remote: &RemoteItem, content: &str) {
 
 #[test]
 fn the_shared_rules_hold_through_the_store() {
-    let fixture: Fixture = serde_json::from_str(include_str!("../../../docs/sync-rules-fixture.json")).unwrap();
+    let fixture = fixture();
     let mut run = 0;
     for Case { name, local, remote, action } in &fixture.cases {
         let account = Account::new();
@@ -153,4 +177,77 @@ fn the_shared_rules_hold_through_the_store() {
     }
     println!("{run} of {} cases", fixture.cases.len());
     assert!(run >= 60, "only {run} cases could be stored");
+}
+
+/// An account of version 1 had settled who has which deletion, so a device that joins doesn't wait for one.
+#[test]
+fn the_shared_rules_for_a_device_that_joins_hold_through_the_store() {
+    let cases = fixture().cases_while_joining;
+    assert!(cases.len() >= 4);
+    for Case { name, local, remote, action } in &cases {
+        let account = Account::new();
+        let device = old_device(&account);
+        assert!(store(&device, local), "{name}");
+        plant(&account, remote, "Remote");
+        join(&account, &device);
+        let (note, there) = (device.note(&id(1)), account.note(&id(1)));
+        assert!(device.conflict(&id(1)).is_none(), "{name}");
+        // Each of these is in the bin here, for the deletion that was carried out
+        let (text, is_binned) = match action {
+            PullAction::Take => ("Remote", false),
+            PullAction::Ignore | PullAction::Push => ("Local", true),
+            other => panic!("{name}: there is no check of {other:?}"),
+        };
+        assert_eq!((note.content.as_str(), note.deleted), (text, is_binned), "{name}");
+        // That the person put it in the bin here goes up with the rest that is unsent, though the pull left it alone
+        let is_sent = matches!(local, LocalItem::Live { unsent: true, .. });
+        let expected = (!matches!(remote, RemoteItem::Gone { .. })).then(|| if is_sent { ("Local".to_string(), is_binned) } else { ("Remote".to_string(), false) });
+        assert_eq!(there.map(|note| (note.content, note.deleted)), expected, "{name}");
+        assert!(!device.is_unsent(&id(1)), "{name}");
+    }
+}
+
+/// Both are read as a server's copy is.
+#[test]
+fn two_sides_that_differ_in_nothing_that_counts_are_one_note() {
+    let Fixture { same_note, cases_of_same_note, .. } = fixture();
+    assert!(cases_of_same_note.len() >= 20);
+    for SameNoteCase { name, local, remote, differs, action } in &cases_of_same_note {
+        let account = Account::new();
+        let device = account.device();
+        let (LocalItem::Live { chain, unsent: true, only_binned, deleted_elsewhere, .. }, RemoteItem::Live { chain: their_chain, .. }) = (local, remote) else {
+            panic!("{name}");
+        };
+        let body = |side: usize, chain: &[String]| {
+            let chain = named(chain);
+            let mut note = same_note.clone();
+            note.extend(differs.iter().map(|(field, sides)| (field.clone(), sides[side].clone())));
+            note.extend([("contentHash", json!(chain[0])), ("parentHash", json!(chain.get(1))), ("hashChain", json!(chain))].map(|(field, value)| (field.to_string(), value)));
+            let id = note["id"].as_str().unwrap();
+            let item = BodyItem { kind: BodyKind::Note, id, rev: &account.keys.revision_id(RevisionKind::Note, id, &chain[0]).unwrap() };
+            match read_body(&item, Value::Object(note.clone()).to_string().as_bytes(), &account.keys) {
+                Ok(Body::Note(body)) => body,
+                other => panic!("{name}: no note can be like that: {other:?}"),
+            }
+        };
+        let (own, theirs) = (body(0, chain), body(1, their_chain));
+        let id = own.id.clone();
+        let note = Note { needs_sync: true, ..note_from(&own, None, super::device::long_ago()) };
+        device.notes().create_as_given(&note, &device.key).unwrap();
+        device.conn().execute(
+            "UPDATE notes SET accepted_token = ?1, only_binned = ?2, deleted_elsewhere = ?3",
+            rusqlite::params![chain.get(1).map(|name| token(name)), only_binned, deleted_elsewhere],
+        ).unwrap();
+        account.put_note(theirs.clone());
+        let outcome = device.sync();
+        let is_taken = *action == PullAction::Take;
+        assert!(is_taken || *action == PullAction::Conflict, "{name}");
+        assert_eq!((device.conflict(&id).is_none(), outcome.conflicts.is_empty(), !device.is_unsent(&id)), (is_taken, is_taken, is_taken), "{name}");
+        if is_taken {
+            let note = device.note(&id);
+            let dates = (note.created_at, note.modified_at, note.archived_at, note.locked_at, note.deleted_at);
+            assert_eq!(dates, (theirs.created_at, theirs.modified_at, theirs.archived_at, theirs.locked_at, theirs.deleted_at), "{name}");
+            assert_eq!((note.content_hash.as_deref(), note.deleted), (Some(theirs.content_hash.as_str()), theirs.deleted), "{name}");
+        }
+    }
 }
