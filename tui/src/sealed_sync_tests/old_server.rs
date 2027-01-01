@@ -148,7 +148,7 @@ impl OldServer {
         let mut waiting: Vec<u64> = [&self.notes, &self.tombstones, &self.versions, &self.searches].into_iter()
             .flat_map(|held| held.values().map(|(seq, _)| *seq)).filter(|seq| *seq > from).collect();
         waiting.sort_unstable();
-        let last = waiting.iter().take(limit).last().copied().unwrap_or(from);
+        let last = waiting.iter().take(limit).next_back().copied().unwrap_or(from);
         let page = |held: &Held| {
             let mut items: Vec<&(u64, Value)> = held.values().filter(|(seq, _)| (from + 1..=last).contains(seq)).collect();
             items.sort_by_key(|(seq, _)| *seq);

@@ -137,7 +137,8 @@ fn a_key_that_no_password_opens_changes_nothing() {
 
 #[test]
 fn what_keeps_a_device_out_changes_nothing() {
-    let cases: [(StopReason, fn(&Old)); 7] = [
+    type Change = fn(&Old);
+    let cases: [(StopReason, Change); 7] = [
         (StopReason::ServerEmpty, |old| old.account.server.vault(&old.account.on_server, |vault| vault.empty(0))),
         (StopReason::NeedsUpgrade, |old| old.account.server.vault(&old.account.on_server, |vault| vault.state = State::Legacy)),
         (StopReason::OldServer, |old| {
@@ -329,7 +330,7 @@ fn an_own_key_under_a_password_that_nobody_here_knows_is_joined_with_all_the_sam
 #[test]
 fn a_key_that_is_not_the_account_s_any_more_joins_nothing() {
     let (server, device, key) = with_own_key(&made_up());
-    let keys = crate::crypto::sealed::SyncKeys::derive(&*generate_sync_key());
+    let keys = crate::crypto::sealed::SyncKeys::derive(&generate_sync_key());
     server.vault(&device.account, |vault| vault.key_id = keys.key_id().to_string());
     assert_eq!(stops_with(&join_own(&device, &key)), Some(StopReason::Moving));
     assert_eq!(stops_with(&join_unasked(&device)), Some(StopReason::NeedsKey));

@@ -1137,7 +1137,8 @@ fn a_password_that_is_not_the_vault_s_any_more_wraps_nothing() {
         (account.server, device)
     };
     type Wraps = fn(&AccountVault<'_>, &str) -> anyhow::Result<()>;
-    let cases: [(&str, &dyn Fn() -> (FakeServer, Device), Wraps); 2] = [
+    type Case<'a> = (&'a str, &'a dyn Fn() -> (FakeServer, Device), Wraps);
+    let cases: [Case<'_>; 2] = [
         ("a first key", &empty, |vault, password| vault.put_first_key(password).map(|_| ())),
         ("another wrapping", &in_sync, |vault, password| vault.rewrap_sync_key(password, Over::LastSeen).map(|_| ())),
     ];

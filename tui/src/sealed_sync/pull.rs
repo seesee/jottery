@@ -214,7 +214,7 @@ fn apply_opened(run: &mut Run<'_>, (item, kind, body): &Opened) -> Result<bool> 
 fn settle_first(run: &mut Run<'_>, kind: ItemKind, id: &str, body: &Body) -> Result<()> {
     let (modified_at, token, chain) = match body {
         Body::Note(body) => (Some(body.modified_at), &body.content_hash, &body.hash_chain),
-        Body::Search(body) => (Some(body.modified_at).filter(|_| !body.deleted), &body.content_hash, &body.hash_chain),
+        Body::Search(body) => ((!body.deleted).then_some(body.modified_at), &body.content_hash, &body.hash_chain),
         Body::Deletion(body) => (None, &body.content_hash, &body.hash_chain),
         Body::Version(_) => return Ok(()),
     };

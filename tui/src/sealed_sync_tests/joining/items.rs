@@ -43,7 +43,8 @@ fn a_note_that_the_account_has_as_it_is_stays_and_is_not_sent() {
 /// A hash from before says nothing of them, so the same hash can stand for both.
 #[test]
 fn flags_and_dates_that_differ_under_the_same_hash_are_taken() {
-    let changes: [(&str, fn(&mut NoteBody)); 7] = [
+    type Change = fn(&mut NoteBody);
+    let changes: [(&str, Change); 7] = [
         ("pinned", |note| note.pinned = true),
         ("archived", |note| (note.archived, note.archived_at) = (true, Some(long_ago()))),
         ("locked", |note| (note.locked, note.locked_at) = (true, Some(long_ago()))),
