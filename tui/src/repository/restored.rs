@@ -42,8 +42,9 @@ fn is_later(backups: &[String], token: &str) -> bool {
 }
 
 impl NoteRepository<'_> {
-    /// Store a note from a backup.
-    pub fn restore_joined(&self, backed_up: &Note, now: DateTime<Utc>, key: &[u8; 32]) -> Result<()> {
+    /// Store a note from a backup. Says whether the note is here now: one that was deleted there as
+    /// well as here stays away.
+    pub fn restore_joined(&self, backed_up: &Note, now: DateTime<Utc>, key: &[u8; 32]) -> Result<bool> {
         let held = self.held(&backed_up.id, key)?;
         let mut note = backed_up.clone();
         let backups = repair_chain(&ChainItem {
@@ -56,29 +57,30 @@ impl NoteRepository<'_> {
             let Some(deletion) = &held.deletion else {
                 note.accepted_token = None;
                 self.create_as_given(&note, key)?;
-                return self.date_in_bin(&note);
+                self.date_in_bin(&note)?;
+                return Ok(true);
             };
-            // Deleted there as well as here
             if note.deleted_elsewhere && !note.needs_sync {
-                return Ok(());
+                return Ok(false);
             }
             let standing = on_top_of(&held.token, &held.chain, held.accepted.as_ref(), &backups);
             give(&mut note, standing.next(), standing.accepted_token);
             note.deleted_elsewhere = false;
             self.create_as_given(&note, key)?;
             SealedSyncRepository::new(self.conn).take_deletion(deletion.kind, &note.id)?;
-            return self.date_in_bin(&note);
+            self.date_in_bin(&note)?;
+            return Ok(true);
         };
 
         // A deletion that another device made, and that was undone here since or is known
         if note.deleted_elsewhere && !note.needs_sync {
-            return Ok(());
+            return Ok(true);
         }
         if let Some(here) = &held.note {
             // Which a restore never changed for a note that is here
             note.created_at = here.created_at;
             if is_same_state(here, &note) {
-                return Ok(());
+                return Ok(true);
             }
         }
         if !held.note.as_ref().is_some_and(|here| has_same_contents(here, &note)) {
@@ -100,7 +102,8 @@ impl NoteRepository<'_> {
         }
         self.store_as_given(&note, key)?;
         self.set_created_at(&note)?;
-        self.date_in_bin(&note)
+        self.date_in_bin(&note)?;
+        Ok(true)
     }
 
     /// A backup can be old, and a note in its bin shouldn't vanish at the next unlock, with a

@@ -1311,6 +1311,8 @@ pub fn restore_backup(
 
     // Attachment records hold only data. Their names and types are on the references.
     let mut references: HashMap<String, Attachment> = HashMap::new();
+    // Notes that stay deleted. Their versions have no note to belong to
+    let mut passed_over = HashSet::new();
 
     for item in contents.notes {
         done += 1;
@@ -1342,9 +1344,13 @@ pub fn restore_backup(
                             true => note_repo.mark_arrived_in_bin(&note.id),
                             false => Ok(()),
                         })
+                        .map(|()| true)
                 };
                 match stored {
-                    Ok(()) => summary.notes += 1,
+                    Ok(true) => summary.notes += 1,
+                    Ok(false) => {
+                        passed_over.insert(note.id);
+                    }
                     Err(e) => {
                         warn!("[Backup] Could not store note {}: {e}", note.id);
                         summary.failed += 1;
@@ -1366,6 +1372,7 @@ pub fn restore_backup(
         report(done, "versions");
 
         match read_version(&crypto, item, &keys.backup_key) {
+            Ok((version, _)) if passed_over.contains(&version.note_id) => {}
             Ok((mut version, lost)) => {
                 if let Some(id) = own_id {
                     version.version_key = id;

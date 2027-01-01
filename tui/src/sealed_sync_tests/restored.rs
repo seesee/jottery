@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use super::device::{id, long_ago, version_body, Account, Device};
 use super::joining::vault::{join, old_device};
-use crate::backup::{create_backup, restore_backup, BackupData, RestoreKeys};
+use crate::backup::{create_backup, restore_backup, BackupData, RestoreKeys, RestoreSummary};
 use crate::change_tests::vault::{token, Choice, Vault};
 use crate::crypto::CryptoService;
 use crate::models::Note;
@@ -25,14 +25,19 @@ fn back_up(device: &Device) -> Saved {
 }
 
 fn restore(device: &Device, saved: &Saved) {
-    restore_into(&device.vault.borrow(), device.key, saved);
+    restored_from(device, saved);
 }
 
-fn restore_into(vault: &Vault, key: [u8; 32], saved: &Saved) {
+fn restored_from(device: &Device, saved: &Saved) -> RestoreSummary {
+    restore_into(&device.vault.borrow(), device.key, saved)
+}
+
+fn restore_into(vault: &Vault, key: [u8; 32], saved: &Saved) -> RestoreSummary {
     let mut keys = RestoreKeys::within(saved.key);
     keys.vault_key = key;
     let summary = restore_backup(vault.app.db.as_ref().unwrap(), &saved.data, &keys, None).unwrap();
     assert_eq!(summary.failed, 0);
+    summary
 }
 
 /// A device with notes that are all in agreement with its account's.
@@ -203,6 +208,28 @@ fn a_restored_note_that_was_deleted_elsewhere_comes_back_everywhere() {
     assert!(!device.note(&id(1)).deleted && !device.is_unsent(&id(1)));
     device.sync();
     assert!(sent(&account).is_empty());
+}
+
+/// It was deleted there and here, so it stays away, and its history with it. Nothing of it failed.
+#[test]
+fn a_backed_up_note_that_is_deleted_everywhere_is_passed_over_with_its_history() {
+    let (account, device) = with_notes(2);
+    device.attach(&id(1), "a file");
+    for number in 1..=2 {
+        device.versions().create_version(&device.note(&id(number)), long_ago(), VersionReason::Sync, &device.key).unwrap();
+    }
+    device.sync();
+    account.delete_there(&id(1));
+    device.sync();
+    assert!(device.note(&id(1)).deleted_elsewhere && !device.history(&id(1)).is_empty());
+    let saved = back_up(&device);
+    device.purge(&id(1));
+    device.purge(&id(2));
+
+    let summary = restored_from(&device, &saved);
+    assert_eq!((summary.notes, summary.versions, summary.attachments), (1, 1, 0), "the other one is back");
+    assert!(device.find(&id(1)).is_none() && device.is_deleted_for_good(&id(1)));
+    assert_eq!(device.history(&id(2)).len(), 1);
 }
 
 #[test]
