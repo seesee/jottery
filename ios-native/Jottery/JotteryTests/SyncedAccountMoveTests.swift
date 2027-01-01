@@ -49,6 +49,51 @@ struct SyncedAccountMoveTests {
         #expect(app.account.moveSaid == "done, 6 left")
     }
 
+    @Test("A note that is kept as another is in the list as soon as the upgrade is done") func copies() async throws {
+        let app = try await upgrading { try $0.plantBad() }
+        _ = await app.account.startMove(.upgrade, password: Quick.password)
+        await app.isIdle()
+        let before = app.state.notes.map(\.id)
+        for _ in 1...4 {
+            guard case .agree = app.account.move?.step else { break }
+            app.account.agreeToLeave(copyNotes: true)
+            await app.isIdle()
+        }
+        #expect(app.account.moveSaid.hasPrefix("done"))
+        let stored = try app.device.read { try String.fetchAll($0, sql: "SELECT id FROM notes WHERE deleted = 0 AND archived = 0") }
+        // One of them can't be read
+        let copies = Set(stored).subtracting(before + [ID(60)])
+        #expect(!copies.isEmpty && copies.isSubset(of: app.state.notes.map(\.id)))
+    }
+
+    /// The edit's own sync was turned away, and the move had sent what there was.
+    @Test("What was written at the very end of an upgrade goes up afterwards, without another edit") func writtenMeanwhile() async throws {
+        let first = try await upgrading()
+        _ = await first.account.startMove(.upgrade, password: Quick.password)
+        await first.isIdle()
+        let steps = first.requests.count
+        let app = try await upgrading()
+        let device = app.device
+        let written = OSAllocatedUnfairLock<String?>(initialState: nil)
+        device.server.change {
+            $0.after = { [server = device.server] _, _ in
+                guard written.withLock({ $0 }) == nil, server.requests.count == steps else { return nil }
+                do {
+                    let id = try device.note("written meanwhile")
+                    written.withLock { $0 = id }
+                } catch { Issue.record(error) }
+                return nil
+            }
+        }
+        app.state.autoSyncPause = { _ in }
+        _ = await app.account.startMove(.upgrade, password: Quick.password)
+        await app.isIdle()
+        let id = try #require(written.withLock { $0 })
+        #expect(app.account.moveSaid == "done")
+        await waitUntil { device.server.held("note", id, in: device.account) != nil }
+        #expect(try await device.opened().text(id) == "written meanwhile")
+    }
+
     @Test("A stopped upgrade loses nothing, isn't called finished, and doesn't start again by itself") func stopping() async throws {
         let app = try await upgrading()
         let gate = AsyncGate()

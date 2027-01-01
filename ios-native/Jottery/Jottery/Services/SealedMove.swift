@@ -382,9 +382,11 @@ actor SealedMove {
         try startRun()
         guard let vaultsLock = try EncryptionRepository(db: around.db).get() else { throw AppStateError.notInitialised }
         if await vaultsLock.isOpened(with: options.chosen, giving: around.key) { lock = vaultsLock }
+        // The change of the password sends it too, and may be done with that at any moment: so this asks before it reads
+        let isOwed = try read(SyncRepository.owedKey) != nil
         var found = try await readAccount()
         if found.situation != .committed, misfit(of: found) == nil {
-            if try await finishPasswordChange() { found = try await readAccount() }
+            if try await finishPasswordChange() || isOwed { found = try await readAccount() }
             if found.situation != .committed, misfit(of: found) == nil {
                 try await openPresent(found.vault)
                 // So that as little as possible of this device's own is still to go up. It's no reason to stop if that fails

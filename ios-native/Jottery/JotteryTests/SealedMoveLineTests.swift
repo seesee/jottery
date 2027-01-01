@@ -755,6 +755,25 @@ struct SealedMoveLineTests {
         _ = try await device.opened(with: chosen ?? Quick.nextPassword)
     }
 
+    /// The change sends it in the background, and a replacement with a new password begins right after.
+    @Test("A new password that reaches the server while a replacement looks at it isn't taken for a wrong one")
+    func theChangeArrivesMeanwhile() async throws {
+        let device = try SealedDevice.toReplace()
+        try device.changesPassword(to: Quick.nextPassword)
+        let owed = try #require(try device.sync.owedKey())
+        let isOver = OSAllocatedUnfairLock(initialState: false)
+        device.server.change {
+            $0.after = { [server = device.server, account = device.account, db = device.db] request, _ in
+                guard request.step == "GET v2/vault", !isOver.withLock({ let was = $0; $0 = true; return was }) else { return nil }
+                server.vault(of: account) { $0.write(owed.wrapped) }
+                do { try db.dbPool.write(SyncRepository.forgetOwedKey) } catch { Issue.record(error) }
+                return nil
+            }
+        }
+        #expect(await device.replaces(Quick.nextPassword).said == "done: joined")
+        _ = try await device.opened(with: Quick.nextPassword)
+    }
+
     /// Somebody who changes a password that has leaked replaces the key too.
     @Test("A key isn't replaced under the password that was given up, nor while the server lacks the new one", arguments: [nil, Quick.thirdPassword], [true, false])
     func thePasswordThatWasGivenUpReplacesNothing(chosen: String?, isTaken: Bool) async throws {
