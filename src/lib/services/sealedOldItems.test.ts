@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { hash, oldNote, oldVault, putRows, reopen, type OldRows } from '../../test/oldVault';
 import { actAt, closeAt, points, reset, worthActingAt, type Point } from '../../test/points';
-import type { TestAccount } from '../../test/sealedAcceptance';
+import type { TestAccount, WireItem } from '../../test/sealedAcceptance';
 import {
   closeVault, DAY, EARLIER, encrypt, ID, noteBody, NOW, pushes, searchBody, sealed, sealedDeletion, serverBody, textsOnServer, token, versionBody,
   type JoinedVault,
@@ -153,12 +153,14 @@ describe('a note in step with the old server', () => {
     for (const n of [1, 2, 3]) expect(await note(n)).toMatchObject({ deleted: true, deletionHeld: true, needsSync: false });
   });
 
-  it('of which the account has a copy that can\'t be verified isn\'t sent over that, wherever the app is closed', async () => {
+  it.each([
+    ['opened', (item: WireItem) => { item.data = `${item.data.slice(0, -8)}AAAAAAA=`; }],
+    ['read', (item: WireItem) => { item.rev = 'no revision'; }],
+  ])('of which the account has a copy that can\'t be %s isn\'t sent over that, wherever the app is closed', async (_, damage) => {
     for (let stop = 1, isStopped = true; isStopped; stop++) {
       if (stop > 1) { await closeVault(); reset(); vault = await oldVault(); }
       await there(1, [hash('another')]);
-      const damaged = vault.server.held(vault.account, 'note', ID(1))!;
-      damaged.data = `${damaged.data.slice(0, -8)}AAAAAAA=`;
+      damage(vault.server.held(vault.account, 'note', ID(1))!);
       await putRows({ notes: [await oldNote(1)] });
       closeAt(stop);
       await join(PASSWORD);
@@ -175,9 +177,13 @@ describe('a note in step with the old server', () => {
   it('without a hash is known by the token that every device makes for it', async () => {
     const own = await legacyToken(vault.keys, 'note', ID(1), legacyDate(EARLIER));
     await there(1, [token('newer'), own]);
-    await joined({ notes: [await oldNote(1, { contentHash: undefined }), await oldNote(2, { contentHash: 'abc' })] });
-    expect(await textOf(1)).toBe('theirs 1');
-    expect(await historyOf(1)).toEqual([]);
+    const third = await legacyToken(vault.keys, 'note', ID(3), legacyDate(EARLIER));
+    await there(3, [token('newer'), third]);
+    await joined({ notes: [await oldNote(1, { contentHash: undefined }), await oldNote(2, { contentHash: 'abc' }), await oldNote(3, { contentHash: 'abc' })] });
+    for (const n of [1, 3]) {
+      expect(await textOf(n)).toBe(`theirs ${n}`);
+      expect(await historyOf(n)).toEqual([]);
+    }
     expect((await serverBody(vault, 'note', ID(2)))!.contentHash).toBe(await legacyToken(vault.keys, 'note', ID(2), legacyDate(EARLIER)));
   });
 });
@@ -260,6 +266,18 @@ describe('a conflict from before', () => {
     expect(await isWaiting(1)).toBe(false);
     expect(await theirText(1)).toBe('text 1');
     expect(await textsOnServer(vault, ID(1))).toEqual(['refused 1']);
+  });
+
+  it('counts as an unsent edit, whatever its marks and hashes say', async () => {
+    const same = { ...inConflict, contentHash: hash('same'), serverHash: hash('same'), hashChain: [hash('same')] };
+    await there(1, [hash('same')]);
+    await goneThere(2, [token('gone'), hash('same')]);
+    await joined({
+      notes: [await oldNote(1, { ...same, pinned: true }), await oldNote(2, { ...same, deleted: true, deletedAt: EARLIER, needsSync: true })],
+      states: [await oldConflict(1), await oldConflict(2)],
+    });
+    expect(await serverBody(vault, 'note', ID(1))).toMatchObject({ content: 'text 1', pinned: true });
+    expect(await serverBody(vault, 'note', ID(2))).toMatchObject({ content: 'text 2', deleted: true });
   });
 
   it('with a note that was deleted there since: this side stays, and the other is kept', async () => {

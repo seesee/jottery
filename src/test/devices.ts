@@ -73,7 +73,7 @@ interface Typed {
   inHistoryOf: Set<string>;
   /** Its note went from the device where it was typed, and was the note's text there, without anybody there deleting it */
   isTaken: boolean;
-  /** The same by version 1's rule, by which a deletion beats an older change that whoever deleted it never saw */
+  /** The same by a deletion from before that device joined: it beats an older change that whoever deleted the note never saw, in version 1 and as it joins */
   isTakenBefore?: boolean;
   /** Its note was deleted for good by somebody who had it in front of them */
   isDeleted: boolean;
@@ -129,6 +129,8 @@ export class Household {
   readonly leaks: string[] = [];
   /** Notes that somebody deleted for good. One that others had changed meanwhile can be back */
   readonly deleted = new Set<string>();
+  /** Those of them that were deleted at a device that hadn't joined yet */
+  private readonly deletedBefore = new Set<string>();
   /** All that each of them had been, as far as the device knew that deleted it. As that it may not be back */
   private readonly deletedAs = new Map<string, Set<string>>();
   /** Files that were only on a device that then got an old backup */
@@ -471,7 +473,7 @@ export class Household {
     const isIn = await this.isIn();
     for (const [id, text] of this.device.texts) {
       if (now.has(id) || this.device.deleted.has(id)) continue;
-      for (const typed of this.typed) if (typed.by === this.device.name && text.includes(typed.mark)) typed[isIn ? 'isTaken' : 'isTakenBefore'] = true;
+      for (const typed of this.typed) if (typed.by === this.device.name && text.includes(typed.mark)) typed[isIn && !this.deletedBefore.has(id) ? 'isTaken' : 'isTakenBefore'] = true;
     }
     this.device.texts = now;
     this.device.chains = new Map((await this.allNotes()).map(({ id, contentHash, hashChain = [] }) => [id, [...(contentHash ? [contentHash] : []), ...hashChain]]));
@@ -558,8 +560,10 @@ export class Household {
       if (others.length === 0) typed.isDeleted = true;
       else if (others.every(id => typed.deletedFrom.has(id))) typed.deletedAfter = others;
     }
+    const isIn = await this.isIn();
     for (const id of ids) {
       this.deleted.add(id);
+      if (!isIn) this.deletedBefore.add(id);
       this.device.deleted.add(id);
       this.deletedAs.set(id, new Set(this.device.chains.get(id)));
     }
@@ -954,7 +958,7 @@ export class Household {
       }
       if (typed.isDeleted || typed.isUnsaved || typed.isLeft || texts.includes(typed.mark)) continue;
       if (typed.isTakenBefore) {
-        Household.count('a text that went with its note before they joined');
+        Household.count('a text that went with its note, by a deletion from before they joined');
         continue;
       }
       // Unless one of those notes came back

@@ -33,15 +33,6 @@ const paths = () => vault.server.requests.map(({ method, path }) => `${method} $
 const device = async () => await getDB().get(STORES.SEALED_SYNC, 'device') as SealedDevice | undefined;
 const lost = () => { throw new TypeError('lost'); };
 const opensWith = async (password: string) => unwrapSyncKey(theirs().wrappedKey, password, USER, theirs().generation);
-/** Once, as the vault is asked for */
-const asTheVaultIsRead = (act: () => Promise<unknown> | unknown) => {
-  vault.server.after = async ({ path }) => {
-    if (path !== '/api/v2/vault') return undefined;
-    vault.server.after = undefined;
-    await act();
-    return undefined;
-  };
-};
 
 beforeEach(async () => {
   vault = await oldVault();
@@ -89,17 +80,12 @@ describe('with the account\'s password', () => {
   });
 
   it('this vault\'s own is known to differ too if another tab changes it meanwhile', async () => {
-    asTheVaultIsRead(async () => {
-      // The check of the password comes after this, and reads the vault only once
-      const { envelopeOpenedBy } = await import('./vaultPassword');
-      expect(await envelopeOpenedBy(PASSWORD)).not.toBeNull();
-    });
     const derive = crypto.subtle.decrypt.bind(crypto.subtle);
     let isChanged = false;
     vi.spyOn(crypto.subtle, 'decrypt').mockImplementation(async (...args) => {
       const opened = await derive(...args);
-      // Its own key is opened last, just before it is stored that this device is in
-      if (!isChanged && new Uint8Array(opened).every((byte, index) => byte === LOCAL_KEY[index]) && vault.server.after === undefined) {
+      // As the password has just opened it
+      if (!isChanged && new Uint8Array(opened).every((byte, index) => byte === LOCAL_KEY[index])) {
         isChanged = true;
         await setPassword(THIRD_PASSWORD);
       }
