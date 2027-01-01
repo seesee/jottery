@@ -243,6 +243,7 @@ struct RealMoveTests {
         }
         await one.isIdle()
         await upgrade.shows(.moveUpgradeDone, .moveUpgradeDoneBody)
+        try await upgrade.presses(.close)
         upgrade.close()
         #expect(syncs > 0)
 
@@ -256,6 +257,7 @@ struct RealMoveTests {
         try join.type(MadeUp.password)
         try await join.presses(.carryOn)
         await waitUntil { join.says(.joinDone) }
+        try await join.presses(.close)
         join.close()
         for app in [two, one, two] { _ = try await app.device.synced() }
         let after = try await everything(one.device)
@@ -273,6 +275,7 @@ struct RealMoveTests {
         await waitUntil { one.account.dialogue == .move }
         await one.isIdle()
         await replace.shows(.moveReplaceDone, .replaceOpenDevices)
+        try await replace.presses(.close)
         replace.close()
 
         try two.device.edit(late, "changed before it heard of the new key")
@@ -283,6 +286,7 @@ struct RealMoveTests {
         try again.type(MadeUp.password)
         try await again.presses(.carryOn)
         await waitUntil { again.says(.joinDone) }
+        try await again.presses(.close)
         again.close()
         for app in [two, one] { _ = try await app.device.synced() }
         #expect(try one.device.text(late) == "changed before it heard of the new key")
