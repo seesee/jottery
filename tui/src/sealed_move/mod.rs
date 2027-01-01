@@ -36,7 +36,7 @@ use crate::sealed_replies::{ItemRef, Mover, StartedMove, Vault, VaultState};
 use crate::sealed_sync::lock::{self, SyncLock};
 use crate::sealed_sync::run::{stop_for, StopReason, SyncStopped};
 use crate::sealed_sync::{items_at_most, Joiner, JoinResult};
-use crate::sealed_vault::{open_wrapped, reason_to_stop, AccountVault, Envelope, Reading};
+use crate::sealed_vault::{open_wrapped, reason_to_stop, AccountVault, Envelope, KeySent, Reading};
 use crate::ui::operations::envelope::{check_server_key, may_replace_unreadable};
 use crate::ui::operations::sync::{sync_vault, SyncLink};
 use crate::crypto::sealed::SealedDataError;
@@ -492,7 +492,11 @@ impl<'a, 'e> Run<'a, 'e> {
     fn prepare(&mut self) -> Ended<()> {
         self.envelope = Envelope::opened_by(self.joiner.conn, self.request.chosen(), self.joiner.key)?;
         self.send_owed_old_key()?;
-        let found = self.read_account()?;
+        let mut found = self.read_account()?;
+        if found.situation == Situation::Current && self.request.purpose == MovePurpose::ReplaceKey && self.sealed().owed_to_own_vault()?.is_some() {
+            self.send_owed_key()?;
+            found = self.read_account()?;
+        }
         if found.situation == Situation::Committed || misfit(self.request.purpose, found.situation).is_some() {
             return Ok(());
         }
@@ -517,6 +521,19 @@ impl<'a, 'e> Run<'a, 'e> {
             }
         }
         Ok(())
+    }
+
+    /// The same of a sealed account. Until the server has it, the password that was given up opens the key
+    /// there, and the one that was typed doesn't. So nothing is replaced before that. If another device has
+    /// changed it since, nothing is owed any more, and that one's password is wanted.
+    fn send_owed_key(&mut self) -> Ended<()> {
+        let password = self.request.password;
+        let is_vaults = self.is_vaults_password(password)?;
+        match self.ask(|account| account.send_owed_key(is_vaults.then_some(password)))? {
+            KeySent::StillOwed if is_vaults => Err(End::stopped(MoveStop::KeepsChanging)),
+            KeySent::StillOwed => Err(End::said(MoveResult::WrongPassword)),
+            KeySent::Nothing | KeySent::Stored | KeySent::PasswordElsewhere | KeySent::VaultChanged(_) => Ok(()),
+        }
     }
 
     /// Whether this is the text that a change of this vault's password is to replace
@@ -545,6 +562,10 @@ impl<'a, 'e> Run<'a, 'e> {
             let VaultState::Ready(key) = &vault.state else {
                 return Err(SyncStopped::from(StopReason::NeedsKey).into());
             };
+            // The password changed just now, and what the server has is under the one that was given up
+            if self.present.is_none() && self.sealed().owed_to_own_vault()?.is_some() && !self.is_vaults_password(self.request.password)? {
+                return Err(End::said(MoveResult::WrongPassword));
+            }
             if !self.is_known_key(&key.wrapped_key)? {
                 let named = VaultRef { generation: vault.generation, key_id: key.key_id.clone() };
                 match open_wrapped(&key.wrapped_key, self.request.password, &self.user_id, &named) {

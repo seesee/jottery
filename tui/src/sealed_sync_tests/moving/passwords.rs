@@ -8,7 +8,7 @@ use crate::repository::sealed::SealedSyncRepository;
 use crate::repository::sealed_key::KeyPurpose;
 use crate::sealed_sync::run::StopReason;
 use crate::sealed_sync_tests::device::id;
-use crate::sealed_sync_tests::keys::{change_password_of, is_untold, opens, wrap_for};
+use crate::sealed_sync_tests::keys::{change_password_of, is_owed, is_untold, opens, wrap_for};
 use crate::sealed_sync_tests::server::{Answer, Seen};
 use crate::ui::operations::envelope;
 
@@ -428,4 +428,67 @@ fn a_change_of_password_that_the_old_server_lacks_is_finished_before_the_account
     assert!(matches!(Ask::upgrade(&new).by(&world.device).result, MoveResult::NeedsPassword));
     assert_eq!(assert_done(&world.device, &Ask::upgrade(&other).by(&world.device)), (0, true));
     assert!(opens(&world.account(), &other));
+}
+
+/// A sealed account whose server was away when the vault got another password, and that password
+fn owing() -> (NewWorld, String) {
+    let (world, new) = (NewWorld::new(), made_up());
+    world.device.write(&id(1), "groceries");
+    world.device.sync();
+    world.server.before(|seen| seen.is("PUT vault/key").then(|| Answer::refused(503)));
+    world.device.act(|vault| change_password_of(&mut vault.app, &new));
+    world.server.behave();
+    world.server.seen();
+    assert!(is_owed(&world.device) && opens(&world.account, &world.password));
+    (world, new)
+}
+
+/// Otherwise the person is told that another device has changed the password, which none has.
+#[test]
+fn a_key_is_replaced_right_after_a_change_of_password_that_the_server_lacks() {
+    let another = made_up();
+    for chosen in [None, Some(another)] {
+        let (world, new) = owing();
+        let ask = Ask { new_password: chosen.clone(), ..world.ask_with(&new) };
+        assert_eq!(assert_done(&world.device, &ask.by(&world.device)), (0, chosen.is_some()), "{chosen:?}");
+        let of_now = chosen.as_ref().unwrap_or(&new);
+        assert!(opens(&world.moved(), of_now) && !opens(&world.moved(), &world.password));
+        unlock(&world.device, &new);
+        assert!(opens(&world.moved(), of_now));
+    }
+}
+
+/// Somebody who changed a password that leaked isn't to find the new key under it.
+#[test]
+fn the_password_that_a_vault_had_before_never_replaces_a_key_that_is_still_to_get_the_new_one() {
+    // Nothing is replaced before the change has arrived
+    let (world, new) = owing();
+    world.server.before(|seen| seen.is("PUT vault/key").then(|| Answer::refused(400)));
+    for ask in [world.ask(), world.ask_with(&new), Ask { new_password: Some(new.clone()), ..world.ask() }] {
+        assert_eq!(stop_of(&ask.by(&world.device)), (MoveStop::Sync(StopReason::UnreadableReply), false));
+        assert_nothing_done(&world.server, &world.device);
+        assert!(is_owed(&world.device));
+    }
+    world.server.behave();
+
+    // And by then that one is wrong
+    for ask in [world.ask(), world.ask_with(&made_up()), Ask { new_password: Some(new.clone()), ..world.ask() }] {
+        let outcome = ask.by(&world.device);
+        assert!(matches!(outcome.result, MoveResult::WrongPassword), "{outcome:?}");
+        assert_nothing_done(&world.server, &world.device);
+    }
+    assert_eq!(assert_done(&world.device, &world.ask_with(&new).by(&world.device)), (0, false));
+    assert!(opens(&world.moved(), &new) && !opens(&world.moved(), &world.password));
+}
+
+/// Another device has changed it too, and that came first
+#[test]
+fn a_change_of_password_that_came_second_asks_for_the_first_one_before_the_key_is_replaced() {
+    let (world, new) = owing();
+    let others = made_up();
+    wrap_for(&world.account, &others, 2);
+    assert!(matches!(world.ask_with(&new).by(&world.device).result, MoveResult::NeedsPassword));
+    assert_nothing_done(&world.server, &world.device);
+    assert_eq!(assert_done(&world.device, &world.ask_with(&others).by(&world.device)), (0, true));
+    assert!(opens(&world.moved(), &others));
 }
