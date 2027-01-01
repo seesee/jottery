@@ -27,7 +27,7 @@ use crate::repository::account_answers::Answer;
 use crate::repository::sealed::SealedSyncRepository;
 use crate::repository::sealed_key::{KeyPurpose, PasswordCase};
 use crate::sealed_account::{self, need_after, unfinished, Looked, Need, OwnAnswer, PasswordFor};
-use crate::sealed_move::{Agreed, GaveUp, LeftItem, MoveEvent, MoveOutcome, MovePurpose, MoveResult, MoveStop, Progress};
+use crate::sealed_move::{is_over_soon, Agreed, GaveUp, LeftItem, MoveEvent, MoveOutcome, MovePurpose, MoveResult, MoveStop, Progress};
 use crate::sealed_replies::ItemRef;
 use crate::sealed_sync::run::{StopReason, SyncStopped};
 use crate::sealed_sync::JoinResult;
@@ -800,6 +800,11 @@ fn is_unknown(reason: MoveStop) -> bool {
 fn end_stopped(app: &mut App, reason: MoveStop, copy_bytes: Option<u64>, may_be_done: bool) {
     let was_giving_up = matches!(app.account.moving.as_ref().map(|moving| &moving.view), Some(MoveView::GivingUp { .. }));
     let is_done = app.account.moving.as_ref().is_some_and(|moving| moving.is_done);
+    // That it is stopped is the person's word too
+    let goes_on = matches!(reason, MoveStop::Sync(reason) if is_over_soon(reason) || reason == StopReason::AlreadySyncing);
+    if !is_done && !goes_on {
+        remember(app, Answer::MoveStopped, true);
+    }
     let record = app.db.as_ref().and_then(|db| {
         let sealed = SealedSyncRepository::new(db.connection());
         sealed.move_record(&sealed.user_id().ok()??).ok()?
@@ -859,9 +864,13 @@ fn settle(app: &mut App, MoveOutcome { result, .. }: MoveOutcome, is_vaults: boo
                 // One that is no longer on the account doesn't finish it
                 can_take_over: mover.device.is_none() || is_idle, device: texts::device_name(mover.device.as_deref()), last_activity: mover.last_activity,
             };
+            remember(app, Answer::MoveStopped, true);
             end_move(app, view);
         }
-        MoveResult::TakenOver(mover) => end_move(app, MoveView::Lost { device: texts::device_name(mover.device.as_deref()) }),
+        MoveResult::TakenOver(mover) => {
+            remember(app, Answer::MoveStopped, true);
+            end_move(app, MoveView::Lost { device: texts::device_name(mover.device.as_deref()) });
+        }
         MoveResult::UpdateApp => end_stopped(app, StopReason::UpdateRequired.into(), None, false),
         MoveResult::SwitchedOff => end_stopped(app, StopReason::SwitchedOff.into(), None, false),
         MoveResult::OverQuota { copy_bytes } => end_stopped(app, StopReason::OverQuota.into(), Some(copy_bytes), false),
@@ -869,10 +878,6 @@ fn settle(app: &mut App, MoveOutcome { result, .. }: MoveOutcome, is_vaults: boo
         MoveResult::Stopped { reason, error, may_be_done, .. } => {
             if let Some(error) = error {
                 app.debug_log(&format!("[Account] The move stopped: {error:#}"));
-            }
-            // Stopped by the person, it doesn't go on by itself the next time
-            if reason == MoveStop::Sync(StopReason::Locked) {
-                remember(app, Answer::MoveStopped, true);
             }
             end_stopped(app, reason, None, may_be_done);
         }
@@ -890,7 +895,6 @@ fn stop_moving(app: &mut App) {
         }
         // It waits for an answer, so there is nothing to stop but that
         Some(_) => {
-            remember(app, Answer::MoveStopped, true);
             end_stopped(app, StopReason::Locked.into(), None, false);
         }
         None => {}

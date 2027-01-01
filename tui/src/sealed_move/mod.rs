@@ -297,7 +297,12 @@ impl End {
 
 /// Whether to ask again after a while: it passes, and says nothing of what was asked
 fn is_retried(error: SealedSyncError) -> bool {
-    matches!(SyncStopped::from(error).reason, StopReason::Busy | StopReason::Offline | StopReason::TimedOut | StopReason::ServerError)
+    is_over_soon(SyncStopped::from(error).reason)
+}
+
+/// Whether a move that this has stopped carries on by itself. Every other reason waits for the person
+pub fn is_over_soon(reason: StopReason) -> bool {
+    matches!(reason, StopReason::Busy | StopReason::Offline | StopReason::TimedOut | StopReason::ServerError)
 }
 
 // ---------------------------------------------------------------- Limits

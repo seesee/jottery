@@ -13,7 +13,7 @@ use serde_json::json;
 use super::device::{id, note_body, Account, Device};
 use super::joining::vault::old_device;
 use super::keys::{opens, set_local_password, wrap_for};
-use super::moving::{account_of, has_synced, lines, once, set, texts_of, NewWorld, OldWorld, COMMIT, ITEMS};
+use super::moving::{account_of, Ask, has_synced, lines, once, set, texts_of, NewWorld, OldWorld, COMMIT, ITEMS};
 use super::server::{Answer as Reply, FakeServer, Seen};
 use crate::api::SessionClient;
 use crate::change_tests::vault::token;
@@ -74,6 +74,13 @@ impl<'d> Person<'d> {
         for _ in 0..4 {
             self.app(App::on_tick);
         }
+        self
+    }
+
+    /// Let what is on a thread of its own come to its end
+    #[track_caller]
+    fn wait_for_the_end(&self) -> &Self {
+        until("what the account is at is over", || !self.tick().app(|app| app.account.is_at_work()));
         self
     }
 
@@ -155,6 +162,17 @@ impl<'d> Person<'d> {
 
     fn screen_is(&self, screen: Option<&Screen>) -> bool {
         self.app(|app| app.account.dialog.as_ref().map(|dialog| &dialog.screen) == screen)
+    }
+}
+
+/// Look again and again, but not for ever: a fault is to fail a test, and not to hang it
+#[track_caller]
+fn until(what: &str, is_so: impl Fn() -> bool) {
+    const FOR_EVER: Duration = Duration::from_secs(60);
+    let begun = Instant::now();
+    while !is_so() {
+        assert!(begun.elapsed() < FOR_EVER, "it never comes to this: {what}");
+        std::thread::yield_now();
     }
 }
 
@@ -351,16 +369,74 @@ fn a_move_that_was_stopped_while_it_ran_waits_for_the_person_after_an_unlock() {
     let (go_on, is_reached) = hold_back(&world.server, |seen| seen.is(ITEMS));
     person.app(App::enable_background_sync);
     person.type_in(database_password()).press(KeyCode::Enter);
-    is_reached.recv().unwrap();
+    until("the request arrives", || is_reached.try_recv().is_ok());
     person.choose(&say("move.stop")).reads("move.stopping");
     drop(go_on);
-    while person.app(|app| app.account.is_at_work()) {
-        person.tick();
-    }
+    person.wait_for_the_end();
     world.server.behave();
     person.app(|app| app.sync_in_background = false);
     person.reads("move.stopped").choose(&say("close")).lock().unlock().reads("move.unfinished_upgrade");
     assert!(!world.device.sealed().is_joined().unwrap(), "the person had stopped it");
+}
+
+/// Only what the server can't do just now goes on by itself
+#[test]
+fn a_move_that_a_person_has_to_see_to_waits_for_them_and_not_for_the_next_sync() {
+    type Meddle = fn(&OldWorld);
+    let begins_again = |world: &OldWorld| lines(&world.server).iter().any(|line| line.contains("vault/next") && !line.starts_with("GET"));
+    let cases: [(&str, Meddle, bool); 5] = [
+        ("no room", |world| world.server.before(|seen| seen.is(ITEMS).then(|| Reply::coded(507, "storage_quota_exceeded"))), false),
+        ("refused at the switch", |world| world.server.before(|seen| seen.is(COMMIT).then(|| Reply::refused(400))), false),
+        ("offline", |world| are_down(&world.server, ITEMS), true),
+        ("busy", |world| world.server.before(|seen| seen.is(ITEMS).then(|| Reply::refused(503))), true),
+        ("timed out", |world| world.server.before(|seen| seen.is(ITEMS).then(|| Reply::refused(408))), true),
+    ];
+    for (name, meddle, goes_on) in cases {
+        let world = old_world();
+        let person = Person::at(&world.device);
+        person.unlock().key('u');
+        meddle(&world);
+        person.enter(database_password()).choose(&say("close"));
+        assert_eq!(has_answer(&world.device, Answer::MoveStopped), !goes_on, "{name}");
+        if goes_on {
+            world.server.behave();
+            person.key('y').reads("move.upgrade_done");
+            continue;
+        }
+        lines(&world.server);
+        for _ in 0..3 {
+            person.app(|app| app.sync_requested = Some(false));
+            person.tick();
+        }
+        person.lock().unlock();
+        assert!(!begins_again(&world), "{name}: nobody had said so");
+        person.reads("move.unfinished_upgrade");
+        // Told to, it goes on with what there is
+        world.server.behave();
+        person.key('u').enter(database_password()).reads("move.upgrade_done");
+    }
+}
+
+/// Another device at it, and one that has taken over: whether to go on is the person's to say
+#[test]
+fn a_move_that_another_device_has_taken_over_does_not_take_it_back_by_itself() {
+    let world = old_world();
+    let other = world.another();
+    let person = Person::at(&world.device);
+    person.unlock().key('u');
+    world.server.before(|seen| seen.is(ITEMS).then(Reply::lost));
+    person.enter(database_password()).choose(&say("close"));
+    world.server.behave();
+    world.server.store().minutes += 16;
+    world.server.before(|seen| seen.is(ITEMS).then(Reply::lost));
+    Ask { take_over: true, ..world.ask() }.by(&other);
+    world.server.behave();
+    person.lock().unlock().key('u').reads("elsewhere.lost_title").choose(&say("close"));
+    assert!(has_answer(&world.device, Answer::MoveStopped));
+    lines(&world.server);
+    person.key('y').key('y').lock().unlock();
+    let lines = lines(&world.server);
+    assert!(!lines.iter().any(|line| line.contains("vault/next") && !line.starts_with("GET")), "{lines:?}");
 }
 
 /// The answer to the commit was lost, and the person gives up what is done by then
@@ -702,16 +778,14 @@ fn a_joining_whose_password_was_right_can_be_hidden_and_its_end_is_told() {
     let (go_on, is_reached) = hold_back(&account.server, |seen| seen.is("POST sync/pull") && seen.json()["cursor"] != "");
     person.app(App::enable_background_sync);
     person.type_in(&theirs).press(KeyCode::Enter);
-    is_reached.recv().unwrap();
+    until("the request arrives", || is_reached.try_recv().is_ok());
     person.tick().reads("join.getting_title").reads("move.keep_open").press(KeyCode::Esc);
     assert!(person.screen_is(None));
     person.reads("join.getting_title").settings();
     assert!(person.sees(&t!("account_sync.move.read_of", read = 1, of = 3)), "{}", person.screen());
     person.key('u').reads("join.getting_title").press(KeyCode::Esc);
     drop(go_on);
-    while person.app(|app| app.account.is_at_work()) {
-        person.tick();
-    }
+    person.wait_for_the_end();
     person.reads("join.done_differs").reads_nothing_of("join.getting_title");
     assert_eq!(person.app(|app| app.all_notes().len()), 3);
 }
@@ -779,12 +853,10 @@ fn a_joining_that_a_lock_ends_goes_on_with_the_next_unlock() {
     let (go_on, is_reached) = hold_back(&account.server, |seen| seen.is("POST sync/pull") && seen.json()["cursor"] != "");
     person.app(App::enable_background_sync);
     person.type_in(&theirs).press(KeyCode::Enter);
-    is_reached.recv().unwrap();
+    until("the request arrives", || is_reached.try_recv().is_ok());
     person.lock();
     drop(go_on);
-    while !account.server.is_at_rest() {
-        std::thread::yield_now();
-    }
+    until("the server is at rest", || account.server.is_at_rest());
     account.server.behave();
     person.app(|app| app.sync_in_background = false);
     person.unlock().reads_nothing_of("join.title");
@@ -890,7 +962,7 @@ fn quitting_in_the_middle_asks_once_and_goes_on_the_next_time() {
     person.app(App::enable_background_sync);
     person.key('u').type_in(database_password());
     person.press(KeyCode::Enter);
-    is_reached.recv().unwrap();
+    until("the request arrives", || is_reached.try_recv().is_ok());
     person.tick().reads("move.upgrade_title").reads("move.keep_open").press(KeyCode::Esc).reads("move.show");
     person.key('q').reads("quit.title").reads("quit.body").press(KeyCode::Enter);
     assert!(!person.app(|app| app.should_quit()));
