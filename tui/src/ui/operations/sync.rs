@@ -1766,20 +1766,21 @@ fn read_blobs(run: &Run<'_>, attachments: &[SyncAttachment]) -> HashMap<String, 
 /// A pull only sends the blobs of the notes in that page, so a page cut off part-way, an
 /// older pull or a conflict's server copy can leave a note naming a file that isn't here.
 /// Each sync fetches a few. One that can't be fetched stays listed, viewing it says so,
-/// and the next sync tries again.
-fn fetch_missing_blobs(run: &Run<'_>, limit: usize) {
+/// and the next sync tries again. Only a device that is joining a sealed account meanwhile ends
+/// the sync.
+fn fetch_missing_blobs(run: &Run<'_>, limit: usize) -> Result<()> {
     let missing = match run.attachment_repo().list_missing_blobs() {
         Ok(missing) => missing,
         Err(e) => {
             tracing::warn!("Could not list missing attachments: {e}");
-            return;
+            return Ok(());
         }
     };
 
     for attachment in missing.iter().take(limit) {
         // Nothing else stops this loop, and the key is in memory until the thread ends
         if run.link.is_cancelled() {
-            return;
+            return Ok(());
         }
 
         match fetch_blob(run, &attachment.id) {
@@ -1790,7 +1791,8 @@ fn fetch_missing_blobs(run: &Run<'_>, limit: usize) {
                     attachment_repo.mark_pushed(&attachment.id)
                 });
                 match stored {
-                    Err(e) if e.is::<SyncCancelled>() => return,
+                    Err(e) if e.is::<SyncCancelled>() => return Ok(()),
+                    Err(e) if super::sealed::is_another_syncing(&e) => return Err(e),
                     Err(e) => tracing::warn!("Could not store attachment {}: {e}", attachment.id),
                     Ok(()) => {}
                 }
@@ -1804,6 +1806,7 @@ fn fetch_missing_blobs(run: &Run<'_>, limit: usize) {
             }
         }
     }
+    Ok(())
 }
 
 /// One attachment's file from the server, if it has one that opens.
@@ -2030,7 +2033,7 @@ fn push_and_pull(
         .is_some_and(|(date, now)| beyond_server_clock(date, now));
 
     push_saved_searches(run, server_now, outcome)?;
-    fetch_missing_blobs(run, MAX_BLOB_FETCHES_PER_SYNC);
+    fetch_missing_blobs(run, MAX_BLOB_FETCHES_PER_SYNC)?;
 
     // last_sync_at stays on this device's clock. The pull position in last_pull_at
     // is the server's.
@@ -2462,7 +2465,7 @@ pub fn fetch_all_missing_blobs(app: &App) -> Result<usize> {
         let metadata = SyncRepository::new(db.connection()).get_metadata()?.unwrap_or_default();
         let log = |_: &str| {};
         let run = open_run(db.connection(), &app.crypto, key, &metadata, &log, &link, Instant::now())?;
-        fetch_missing_blobs(&run, usize::MAX);
+        fetch_missing_blobs(&run, usize::MAX)?;
     }
     Ok(before.saturating_sub(files.list_missing_blobs()?.len()))
 }

@@ -27,20 +27,26 @@ fn thread(app: &mut App) -> std::thread::JoinHandle<()> {
     app.sync_job.as_mut().unwrap().thread.take().unwrap()
 }
 
-/// A vault with a server, and a note that names a file which isn't here
-fn lacking_a_file() -> (App, StubServer) {
+/// A vault with a server, and a note for each of these files, which aren't here
+fn lacking(files: &[&str]) -> (App, StubServer) {
     use base64::Engine as _;
     let payload = serde_json::to_vec(&CryptoService::new().encrypt_binary(b"abc", key()).unwrap()).unwrap();
     let data = base64::engine::general_purpose::STANDARD.encode(payload);
-    let server = StubServer::with_attachments(vec![], vec![json!({ "id": THEIR_FILE, "data": data })]);
+    let server = StubServer::with_attachments(vec![], files.iter().map(|id| json!({ "id": id, "data": data })).collect());
     let app = app_syncing_in_background(&server.endpoint);
-    let mut note = Note::new("Names a file".to_string());
-    note.attachments.push(Attachment {
-        id: THEIR_FILE.to_string(), filename: "a.txt".to_string(), mime_type: "text/plain".to_string(), size: 3,
-        data: THEIR_FILE.to_string(), thumbnail_data: None,
-    });
-    NoteRepository::new(conn(&app)).create(&note, key()).unwrap();
+    for id in files {
+        let mut note = Note::new("Names a file".to_string());
+        note.attachments.push(Attachment {
+            id: id.to_string(), filename: "a.txt".to_string(), mime_type: "text/plain".to_string(), size: 3, data: id.to_string(),
+            thumbnail_data: None,
+        });
+        NoteRepository::new(conn(&app)).create(&note, key()).unwrap();
+    }
     (app, server)
+}
+
+fn lacking_a_file() -> (App, StubServer) {
+    lacking(&[THEIR_FILE])
 }
 
 /// The acceptance would say of the sealed account that it has the note.
@@ -171,6 +177,28 @@ fn a_sync_that_has_waited_keeps_a_device_from_joining_again() {
         drop(lock);
         assert!(crate::sealed_sync::lock::alone(conn(&app)).is_some());
     }
+}
+
+/// The same where it stores a file that it fetched, which it can do without otherwise.
+#[test]
+fn a_sync_that_loses_the_lock_over_a_file_asks_for_no_other() {
+    // Whichever it asks for first
+    let (mut app, server) = lacking(&[THEIR_FILE, &format!("6{}", &THEIR_FILE[1..])]);
+    let held = server.hold_next(&THEIR_FILE[1..]);
+    trigger_sync(&mut app);
+    held.wait_until_reached();
+    let gate = app.sync_gate.clone();
+    let editing = gate.hold();
+    held.release();
+    while !gate.is_waited_for() {
+        std::thread::yield_now();
+    }
+    let joining = crate::sealed_sync::lock::alone(conn(&app)).unwrap();
+    drop(editing);
+    finish_background_sync_now(&mut app);
+    assert_eq!(server.blob_requests(), 1);
+    assert_eq!(sync_metadata(&app).last_sync_at, None, "it isn't finished");
+    drop(joining);
 }
 
 /// Two of today's, in two copies of the program, never kept each other out.
