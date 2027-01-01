@@ -1673,7 +1673,9 @@
       "neverSynced": "Bu notlar henüz yükseltilmedi. Başka bir cihazınız onları zaten yükselttiyse durun: bu sunucuda bir sorun var.",
       "stopHere": "Yükseltme",
       "goAhead": "Yine de yükselt",
-      "refused": "Sunucu artık bu olmadan eşitlemiyor. Notlarınız bu cihazda güvende."
+      "refused": "Sunucu artık bu olmadan eşitlemiyor. Notlarınız bu cihazda güvende.",
+      "begunOn": "{device} onları yükseltmeye zaten başladı. Hâlâ sürüyorsa orada bitmesini bekleyin.",
+      "begun": "Başka bir cihaz onları yükseltmeye zaten başladı. Hâlâ sürüyorsa orada bitmesini bekleyin."
     },
     "join": {
       "title": "Not parolanız gerekiyor",
@@ -1691,25 +1693,26 @@
       "done": "Notlarınız yeniden eşitleniyor.",
       "doneDiffers": "Notlarınız yeniden eşitleniyor. Bu cihazın kilidi hâlâ kendi parolasıyla açılıyor.",
       "unknown": "Hesabın parolasını bilmiyor musunuz?",
-      "useOwnHint": "Bunun yerine bu cihaz, hesaba kendi parolasını verebilir. Diğer cihazlarınız bu parolayı ister.",
+      "useOwnHint": "Bunun yerine bu cihaz, hesaba kendi parolasını verebilir. Eklediğiniz veya yeniden oturum açması gereken cihazlar bu parolayı ister.",
       "devicePassword": "Bu cihazın kilidini açan parola",
       "useOwn": "Bu cihazın parolasını kullan",
-      "enter": "Parolayı gir"
+      "enter": "Parolayı gir",
+      "givingOwn": "Hesabınıza bu cihazın parolası veriliyor…"
     },
     "password": {
       "differsTitle": "Hesabınızın başka bir not parolası var",
-      "differs": "Bu cihazın kilidini açan parola değil. Notlarınız hâlâ eşitleniyor, ancak diğer cihazlar hesabın parolasını istiyor.",
+      "differs": "Bu cihazın kilidini açan parola değil. Notlarınız hâlâ eşitleniyor, ancak eklediğiniz bir cihaz hesabın parolasını ister.",
       "cannotOpenTitle": "Bu cihazın parolası hesabınızın anahtarını açmıyor",
       "cannotOpen": "Sunucudaki şifreleme anahtarı onunla açılamadı. Notlarınız hâlâ eşitleniyor, ancak bu parolayla cihaz ekleyemeyebilirsiniz.",
       "damagedTitle": "Hesabınızın sunucudaki anahtarı okunamıyor",
       "damaged": "Bu hâliyle onu hiçbir parola açmıyor. Notlarınız hâlâ eşitleniyor, ancak bu cihaz anahtarı sunucuya yeniden verene kadar cihaz ekleyemezsiniz.",
-      "fixHint": "Her yerde tek parola olması için hesaba bu cihazın parolasını verin. Diğer cihazlarınız bu parolayı ister.",
+      "fixHint": "İkisi için tek parola olması için hesaba bu cihazın parolasını verin. Eklediğiniz veya yeniden oturum açması gereken cihazlar bu parolayı ister.",
       "fixed": "Hesabınızın parolası artık bu cihazınki.",
-      "owed": "Sunucuda hâlâ eski parolanız var. Bu, bir sonraki eşitlemeyle değişir. O zamana kadar cihaz eklemek için eskisi gerekir.",
-      "takesOver": "Hesabınızın artık başka bir not parolası var. Yenisi onun da yerine geçer ve diğer cihazlarınız bu parolayı ister.",
+      "owed": "Şifreleme anahtarınızın sunucudaki kopyası hâlâ eski parolanızla açılıyor. Bu, Jottery'nin kilidini bağlantı varken bir sonraki açışınızda değişir. O zamana kadar cihaz eklemek için eskisi gerekir.",
+      "takesOver": "Hesabınızın artık başka bir not parolası var. Yenisi onun da yerine geçer. Eklediğiniz veya yeniden oturum açması gereken cihazlar bu parolayı ister.",
       "limits": "Eski yedekler ve şifreleme anahtarınıza zaten sahip olanlar bundan etkilenmez.",
       "limitsReplace": "Eski yedekler ve şifreleme anahtarınıza zaten sahip olanlar bundan etkilenmez. Parolanızın sızdığını düşünüyorsanız bunun yerine şifreleme anahtarını değiştirin.",
-      "owedTitle": "Hesabınızda hâlâ eski parolanız var"
+      "owedTitle": "Hesabınız hâlâ eski parolanızla açılıyor"
     },
     "emptied": {
       "title": "Eşitleme duraklatıldı",
@@ -1756,7 +1759,13 @@
       "vaultPassword": "Parola bu arada değiştirildi. Bu cihazın kilidini şimdi açan parolayı girin.",
       "passwordTitle": "Not parolanızı girin",
       "progress": "%{percent} okundu",
-      "switched": "Hesabınız zaten yeni kopyaya geçti. Bu cihaz bir sonraki eşitlemede onu izler ve gerekirse not parolanızı ister."
+      "switched": "Hesabınız zaten yeni kopyaya geçti. Bu cihaz bir sonraki eşitlemede onu izler ve gerekirse not parolanızı ister.",
+      "uncertainTitle": "Sunucunun son yanıtı ulaşmadı",
+      "uncertain": "Notlarınızın geçip geçmediği henüz belli değil. Öğrenmek için not parolanızı girin.",
+      "giveUpTitle": "Vazgeçiliyor",
+      "givingUp": "Hazırlananlar burada ve sunucuda siliniyor. Yazmaya devam edebilirsiniz.",
+      "notGivenUp": "Henüz vazgeçilmedi. Yeniden deneyebilir veya bunun yerine devam edebilirsiniz.",
+      "passwordChanged": "Not parolanız zaten değişti. Bu cihazda yenisini kullanın."
     },
     "left": {
       "title": "Bazı şeyler dönüştürülemiyor",
@@ -1802,7 +1811,7 @@
     "replace": {
       "title": "Şifreleme anahtarını değiştir",
       "what": "Eşitlenen tüm notlarınız yeni bir anahtarla yeniden yüklenir. Diğer cihazlarınız not parolanızı ister.",
-      "limits": "Birinin zaten sahip olduğu kopyalar hâlâ okunabilir ve her cihazın deposu kendi anahtarını korur. Sunucuyu işleten kişinin yedeklerindeki eski kopyalara ulaşılamaz.",
+      "limits": "Birinin zaten sahip olduğu kopyalar hâlâ okunabilir ve her cihazın deposu kendi anahtarını korur. Jottery, sunucuyu işleten kişinin yedeklerindeki eski kopyaları silemez. Bunlar eski anahtarla hâlâ okunabilir.",
       "devices": "Cihaz listenize de bakın ve tanımadıklarınızı kaldırın.",
       "openDevices": "Cihazlarımı göster",
       "current": "Geçerli not parolası",

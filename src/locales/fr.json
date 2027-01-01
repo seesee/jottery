@@ -1673,7 +1673,9 @@
       "neverSynced": "Ces notes n'ont pas encore été mises à niveau. Si un autre de vos appareils l'a déjà fait, arrêtez : quelque chose ne va pas avec ce serveur.",
       "stopHere": "Ne pas mettre à niveau",
       "goAhead": "Mettre à niveau quand même",
-      "refused": "Le serveur ne synchronise plus sans cela. Vos notes sont en sécurité sur cet appareil."
+      "refused": "Le serveur ne synchronise plus sans cela. Vos notes sont en sécurité sur cet appareil.",
+      "begunOn": "{device} a déjà commencé leur mise à niveau. Si elle est toujours en cours, laissez-la se terminer là-bas.",
+      "begun": "Un autre appareil a déjà commencé leur mise à niveau. Si elle est toujours en cours, laissez-la se terminer là-bas."
     },
     "join": {
       "title": "Le mot de passe de vos notes est nécessaire",
@@ -1691,25 +1693,26 @@
       "done": "Vos notes se synchronisent à nouveau.",
       "doneDiffers": "Vos notes se synchronisent à nouveau. Cet appareil se déverrouille toujours avec son propre mot de passe.",
       "unknown": "Vous ne connaissez pas le mot de passe du compte ?",
-      "useOwnHint": "Cet appareil peut donner son propre mot de passe au compte. Vos autres appareils demanderont alors ce mot de passe.",
+      "useOwnHint": "Cet appareil peut donner son propre mot de passe au compte. Les appareils que vous ajoutez, ou qui doivent se reconnecter, demanderont ce mot de passe.",
       "devicePassword": "Le mot de passe qui déverrouille cet appareil",
       "useOwn": "Utiliser le mot de passe de cet appareil",
-      "enter": "Saisir le mot de passe"
+      "enter": "Saisir le mot de passe",
+      "givingOwn": "Votre compte reçoit le mot de passe de cet appareil…"
     },
     "password": {
       "differsTitle": "Votre compte a un autre mot de passe des notes",
-      "differs": "Ce n'est pas celui qui déverrouille cet appareil. Vos notes se synchronisent toujours, mais les autres appareils demandent le mot de passe du compte.",
+      "differs": "Ce n'est pas celui qui déverrouille cet appareil. Vos notes se synchronisent toujours, mais un appareil que vous ajoutez demande le mot de passe du compte.",
       "cannotOpenTitle": "Le mot de passe de cet appareil n'ouvre pas la clé de votre compte",
       "cannotOpen": "Il n'a pas permis d'ouvrir la clé de chiffrement du serveur. Vos notes se synchronisent toujours, mais vous ne pourrez peut-être pas ajouter d'appareil avec ce mot de passe.",
       "damagedTitle": "La clé de votre compte sur le serveur est illisible",
       "damaged": "En l'état, aucun mot de passe ne l'ouvre. Vos notes se synchronisent toujours, mais vous ne pouvez pas ajouter d'appareil tant que celui-ci n'a pas redonné la clé au serveur.",
-      "fixHint": "Pour avoir le même mot de passe partout, donnez au compte celui de cet appareil. Vos autres appareils demanderont alors ce mot de passe.",
+      "fixHint": "Pour avoir un seul mot de passe pour les deux, donnez au compte celui de cet appareil. Les appareils que vous ajoutez, ou qui doivent se reconnecter, demanderont ce mot de passe.",
       "fixed": "Votre compte a maintenant le mot de passe de cet appareil.",
-      "owed": "Le serveur a encore votre ancien mot de passe. Cela changera à la prochaine synchronisation. D'ici là, il faut l'ancien pour ajouter un appareil.",
-      "takesOver": "Votre compte a maintenant un autre mot de passe des notes. Le nouveau le remplace aussi, et vos autres appareils demanderont alors ce mot de passe.",
+      "owed": "La copie de votre clé de chiffrement sur le serveur s'ouvre encore avec votre ancien mot de passe. Cela changera la prochaine fois que vous déverrouillerez Jottery en ligne. D'ici là, il faut l'ancien pour ajouter un appareil.",
+      "takesOver": "Votre compte a maintenant un autre mot de passe des notes. Le nouveau le remplace aussi. Les appareils que vous ajoutez, ou qui doivent se reconnecter, demanderont ce mot de passe.",
       "limits": "Les anciennes sauvegardes, et toute personne qui a déjà votre clé de chiffrement, ne sont pas concernées.",
       "limitsReplace": "Les anciennes sauvegardes, et toute personne qui a déjà votre clé de chiffrement, ne sont pas concernées. Si vous pensez que votre mot de passe a fuité, remplacez plutôt la clé de chiffrement.",
-      "owedTitle": "Votre compte a encore votre ancien mot de passe"
+      "owedTitle": "Votre compte s'ouvre encore avec votre ancien mot de passe"
     },
     "emptied": {
       "title": "La synchronisation est en pause",
@@ -1756,7 +1759,13 @@
       "vaultPassword": "Le mot de passe a changé entre-temps. Saisissez celui qui déverrouille cet appareil maintenant.",
       "passwordTitle": "Saisissez le mot de passe de vos notes",
       "progress": "{percent} % lu",
-      "switched": "Votre compte a déjà basculé. Cet appareil suivra à sa prochaine synchronisation, et demandera le mot de passe de vos notes s'il en a besoin."
+      "switched": "Votre compte a déjà basculé. Cet appareil suivra à sa prochaine synchronisation, et demandera le mot de passe de vos notes s'il en a besoin.",
+      "uncertainTitle": "La dernière réponse du serveur n'est pas arrivée",
+      "uncertain": "On ne sait pas encore si vos notes ont été basculées. Saisissez le mot de passe de vos notes pour le savoir.",
+      "giveUpTitle": "Abandon en cours",
+      "givingUp": "Ce qui avait été préparé est en cours de suppression, ici et sur le serveur. Vous pouvez continuer à écrire.",
+      "notGivenUp": "Ce n'est pas encore abandonné. Vous pouvez réessayer, ou continuer à la place.",
+      "passwordChanged": "Le mot de passe de vos notes a déjà changé. Utilisez le nouveau sur cet appareil."
     },
     "left": {
       "title": "Certaines choses ne peuvent pas être converties",
@@ -1802,7 +1811,7 @@
     "replace": {
       "title": "Remplacer la clé de chiffrement",
       "what": "Toutes vos notes synchronisées sont envoyées à nouveau avec une nouvelle clé. Vos autres appareils demanderont le mot de passe de vos notes.",
-      "limits": "Les copies que quelqu'un possède déjà restent lisibles, et le stockage de chaque appareil garde sa propre clé. Les anciennes copies dans les sauvegardes de la personne qui gère le serveur sont hors d'atteinte.",
+      "limits": "Les copies que quelqu'un possède déjà restent lisibles, et le stockage de chaque appareil garde sa propre clé. Jottery ne peut pas supprimer les anciennes copies dans les sauvegardes de la personne qui gère le serveur. Elles restent lisibles avec l'ancienne clé.",
       "devices": "Vérifiez aussi la liste de vos appareils, et retirez ceux que vous ne connaissez pas.",
       "openDevices": "Afficher mes appareils",
       "current": "Mot de passe actuel des notes",

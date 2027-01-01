@@ -1673,7 +1673,9 @@
       "neverSynced": "Te notatki nie zostały jeszcze uaktualnione. Jeśli inne Twoje urządzenie już je uaktualniło, przerwij: z tym serwerem jest coś nie tak.",
       "stopHere": "Nie uaktualniaj",
       "goAhead": "Uaktualnij mimo to",
-      "refused": "Serwer nie synchronizuje już bez tego. Twoje notatki są bezpieczne na tym urządzeniu."
+      "refused": "Serwer nie synchronizuje już bez tego. Twoje notatki są bezpieczne na tym urządzeniu.",
+      "begunOn": "Urządzenie {device} zaczęło już je uaktualniać. Jeśli nadal to robi, pozwól mu tam skończyć.",
+      "begun": "Inne urządzenie zaczęło już je uaktualniać. Jeśli nadal to robi, pozwól mu tam skończyć."
     },
     "join": {
       "title": "Potrzebne jest hasło do notatek",
@@ -1691,25 +1693,26 @@
       "done": "Twoje notatki znów się synchronizują.",
       "doneDiffers": "Twoje notatki znów się synchronizują. To urządzenie nadal odblokowuje się własnym hasłem.",
       "unknown": "Nie znasz hasła konta?",
-      "useOwnHint": "To urządzenie może zamiast tego nadać kontu własne hasło. Inne Twoje urządzenia poproszą wtedy o to hasło.",
+      "useOwnHint": "To urządzenie może zamiast tego nadać kontu własne hasło. Urządzenia, które dodasz lub które muszą zalogować się ponownie, poproszą o to hasło.",
       "devicePassword": "Hasło odblokowujące to urządzenie",
       "useOwn": "Użyj hasła tego urządzenia",
-      "enter": "Wpisz hasło"
+      "enter": "Wpisz hasło",
+      "givingOwn": "Nadawanie kontu hasła tego urządzenia…"
     },
     "password": {
       "differsTitle": "Twoje konto ma inne hasło do notatek",
-      "differs": "Nie jest to hasło odblokowujące to urządzenie. Notatki nadal się synchronizują, ale inne urządzenia proszą o hasło konta.",
+      "differs": "Nie jest to hasło odblokowujące to urządzenie. Notatki nadal się synchronizują, ale urządzenie, które dodasz, poprosi o hasło konta.",
       "cannotOpenTitle": "Hasło tego urządzenia nie otwiera klucza Twojego konta",
       "cannotOpen": "Nie udało się nim otworzyć klucza szyfrowania na serwerze. Notatki nadal się synchronizują, ale dodanie urządzenia z tym hasłem może się nie udać.",
       "damagedTitle": "Nie można odczytać klucza Twojego konta na serwerze",
       "damaged": "W obecnym stanie nie otwiera go żadne hasło. Notatki nadal się synchronizują, ale nie można dodać urządzenia, dopóki to urządzenie nie przekaże klucza serwerowi ponownie.",
-      "fixHint": "Aby wszędzie mieć jedno hasło, nadaj kontu hasło tego urządzenia. Inne Twoje urządzenia poproszą wtedy o to hasło.",
+      "fixHint": "Aby mieć jedno hasło do obu, nadaj kontu hasło tego urządzenia. Urządzenia, które dodasz lub które muszą zalogować się ponownie, poproszą o to hasło.",
       "fixed": "Twoje konto ma teraz hasło tego urządzenia.",
-      "owed": "Serwer ma jeszcze stare hasło. Zmieni się to przy następnej synchronizacji. Do tego czasu dodanie urządzenia wymaga starego.",
-      "takesOver": "Twoje konto ma teraz inne hasło do notatek. Nowe zastąpi także je, a inne Twoje urządzenia poproszą wtedy o to hasło.",
+      "owed": "Kopia Twojego klucza szyfrowania na serwerze nadal otwiera się starym hasłem. Zmieni się to, gdy następnym razem odblokujesz Jottery z połączeniem. Do tego czasu dodanie urządzenia wymaga starego.",
+      "takesOver": "Twoje konto ma teraz inne hasło do notatek. Nowe zastąpi także je. Urządzenia, które dodasz lub które muszą zalogować się ponownie, poproszą o to hasło.",
       "limits": "Nie dotyczy to starych kopii zapasowych ani osób, które już mają Twój klucz szyfrowania.",
       "limitsReplace": "Nie dotyczy to starych kopii zapasowych ani osób, które już mają Twój klucz szyfrowania. Jeśli podejrzewasz, że hasło wyciekło, wymień zamiast tego klucz szyfrowania.",
-      "owedTitle": "Twoje konto ma jeszcze stare hasło"
+      "owedTitle": "Twoje konto nadal otwiera się starym hasłem"
     },
     "emptied": {
       "title": "Synchronizacja jest wstrzymana",
@@ -1756,7 +1759,13 @@
       "vaultPassword": "Hasło zostało w międzyczasie zmienione. Wpisz to, które teraz odblokowuje to urządzenie.",
       "passwordTitle": "Wpisz hasło do notatek",
       "progress": "Odczytano {percent}%",
-      "switched": "Twoje konto zostało już przełączone. To urządzenie dołączy przy następnej synchronizacji i w razie potrzeby poprosi o hasło do notatek."
+      "switched": "Twoje konto zostało już przełączone. To urządzenie dołączy przy następnej synchronizacji i w razie potrzeby poprosi o hasło do notatek.",
+      "uncertainTitle": "Ostatnia odpowiedź serwera nie dotarła",
+      "uncertain": "Nie ma jeszcze pewności, czy notatki zostały przełączone. Wpisz hasło do notatek, aby się dowiedzieć.",
+      "giveUpTitle": "Rezygnowanie",
+      "givingUp": "To, co przygotowano, jest usuwane, tutaj i na serwerze. Możesz dalej pisać.",
+      "notGivenUp": "Rezygnacja jeszcze się nie powiodła. Możesz spróbować ponownie albo zamiast tego kontynuować.",
+      "passwordChanged": "Twoje hasło do notatek już się zmieniło. Na tym urządzeniu używaj nowego."
     },
     "left": {
       "title": "Niektórych rzeczy nie można przekonwertować",
@@ -1802,7 +1811,7 @@
     "replace": {
       "title": "Wymień klucz szyfrowania",
       "what": "Wszystkie zsynchronizowane notatki zostaną przesłane ponownie z nowym kluczem. Inne Twoje urządzenia poproszą o hasło do notatek.",
-      "limits": "Kopie, które ktoś już ma, nadal można odczytać, a pamięć każdego urządzenia zachowuje swój klucz. Stare kopie w kopiach zapasowych osoby prowadzącej serwer są poza zasięgiem.",
+      "limits": "Kopie, które ktoś już ma, nadal można odczytać, a pamięć każdego urządzenia zachowuje swój klucz. Jottery nie może usunąć starych kopii z kopii zapasowych osoby prowadzącej serwer. Nadal można je odczytać starym kluczem.",
       "devices": "Sprawdź też listę swoich urządzeń i usuń te, których nie znasz.",
       "openDevices": "Pokaż moje urządzenia",
       "current": "Obecne hasło do notatek",

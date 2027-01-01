@@ -1659,7 +1659,9 @@
       "neverSynced": "These notes haven't been upgraded yet. If another of your devices has already upgraded them, stop: something is wrong with this server.",
       "stopHere": "Don't upgrade",
       "goAhead": "Go ahead",
-      "refused": "The server no longer syncs without it. Your notes are safe on this device."
+      "refused": "The server no longer syncs without it. Your notes are safe on this device.",
+      "begunOn": "{device} has already begun to upgrade them. If it's still at it, let it finish there.",
+      "begun": "Another device has already begun to upgrade them. If it's still at it, let it finish there."
     },
     "join": {
       "title": "Your notes password is needed",
@@ -1677,25 +1679,26 @@
       "done": "Your notes are syncing again.",
       "doneDiffers": "Your notes are syncing again. This device still unlocks with its own password.",
       "unknown": "Don't know the account's password?",
-      "useOwnHint": "This device can give the account its own password instead. Your other devices will ask for this password.",
+      "useOwnHint": "This device can give the account its own password instead. Devices that you add, or that have to sign in again, will ask for this password.",
       "devicePassword": "The password that unlocks this device",
       "useOwn": "Use this device's password",
-      "enter": "Enter password"
+      "enter": "Enter password",
+      "givingOwn": "Giving your account this device's password…"
     },
     "password": {
       "differsTitle": "Your account has another notes password",
-      "differs": "It isn't the one that unlocks this device. Your notes still sync, but other devices ask for the account's password.",
+      "differs": "It isn't the one that unlocks this device. Your notes still sync, but a device that you add asks for the account's password.",
       "cannotOpenTitle": "This device's password doesn't open your account's key",
       "cannotOpen": "The encryption key on the server couldn't be opened with it. Your notes still sync, but you may not be able to add a device with this password.",
       "damagedTitle": "Your account's key on the server can't be read",
       "damaged": "No password opens it as it is. Your notes still sync, but you can't add a device until this one gives the server the key again.",
-      "fixHint": "To have one password everywhere, give the account this device's. Your other devices will ask for this password.",
+      "fixHint": "To have one password for both, give the account this device's. Devices that you add, or that have to sign in again, will ask for this password.",
       "fixed": "Your account now has this device's password.",
-      "owed": "The server still has your old password. That changes with the next sync. Until then, adding a device needs the old one.",
-      "takesOver": "Your account has another notes password now. The new one replaces that too, and your other devices will ask for this password.",
+      "owed": "The server's copy of your encryption key still opens with your old password. That changes the next time you unlock Jottery online. Until then, adding a device needs the old one.",
+      "takesOver": "Your account has another notes password now. The new one replaces that too. Devices that you add, or that have to sign in again, will ask for this password.",
       "limits": "Old backups, and anyone who already has your encryption key, aren't affected.",
       "limitsReplace": "Old backups, and anyone who already has your encryption key, aren't affected. If you think your password has leaked, replace the encryption key instead.",
-      "owedTitle": "Your account still has your old password"
+      "owedTitle": "Your account still opens with your old password"
     },
     "emptied": {
       "title": "Sync is paused",
@@ -1742,7 +1745,13 @@
       "vaultPassword": "The password was changed meanwhile. Enter the one that unlocks this device now.",
       "passwordTitle": "Enter your notes password",
       "progress": "{percent}% read",
-      "switched": "Your account has been switched over already. This device follows with its next sync, and asks for your notes password if it needs it."
+      "switched": "Your account has been switched over already. This device follows with its next sync, and asks for your notes password if it needs it.",
+      "uncertainTitle": "The server's last answer didn't arrive",
+      "uncertain": "It isn't certain yet whether your notes were switched over. Enter your notes password to find out.",
+      "giveUpTitle": "Giving up",
+      "givingUp": "What was prepared is being deleted, here and on the server. You can go on writing.",
+      "notGivenUp": "It isn't given up yet. You can try that again, or carry on instead.",
+      "passwordChanged": "Your notes password has changed already. Use the new one on this device."
     },
     "left": {
       "title": "Some things can't be converted",
@@ -1788,7 +1797,7 @@
     "replace": {
       "title": "Replace encryption key",
       "what": "All your synced notes are uploaded again under a new key. Your other devices will ask for your notes password.",
-      "limits": "Copies that someone already has can still be read, and each device's own storage keeps its key. Old copies in the backups of whoever runs the server are out of reach.",
+      "limits": "Copies that someone already has can still be read, and each device's own storage keeps its key. Jottery can't delete old copies in the backups of whoever runs the server. They can still be read with the old key.",
       "devices": "Check the list of your devices too, and remove any that you don't know.",
       "openDevices": "Show my devices",
       "current": "Current notes password",

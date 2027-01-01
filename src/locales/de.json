@@ -1673,7 +1673,9 @@
       "neverSynced": "Diese Notizen wurden noch nicht umgestellt. Falls ein anderes Ihrer Geräte sie bereits umgestellt hat, brechen Sie ab: Mit diesem Server stimmt etwas nicht.",
       "stopHere": "Nicht umstellen",
       "goAhead": "Trotzdem umstellen",
-      "refused": "Ohne die Umstellung synchronisiert der Server nicht mehr. Ihre Notizen sind auf diesem Gerät sicher."
+      "refused": "Ohne die Umstellung synchronisiert der Server nicht mehr. Ihre Notizen sind auf diesem Gerät sicher.",
+      "begunOn": "{device} hat bereits begonnen, sie umzustellen. Falls das noch läuft, lassen Sie es dort zu Ende gehen.",
+      "begun": "Ein anderes Gerät hat bereits begonnen, sie umzustellen. Falls das noch läuft, lassen Sie es dort zu Ende gehen."
     },
     "join": {
       "title": "Ihr Notizen-Passwort wird benötigt",
@@ -1691,25 +1693,26 @@
       "done": "Ihre Notizen werden wieder synchronisiert.",
       "doneDiffers": "Ihre Notizen werden wieder synchronisiert. Dieses Gerät wird weiterhin mit seinem eigenen Passwort entsperrt.",
       "unknown": "Sie kennen das Passwort des Kontos nicht?",
-      "useOwnHint": "Dieses Gerät kann dem Konto stattdessen sein eigenes Passwort geben. Ihre anderen Geräte fragen dann nach diesem Passwort.",
+      "useOwnHint": "Dieses Gerät kann dem Konto stattdessen sein eigenes Passwort geben. Geräte, die Sie hinzufügen oder die sich neu anmelden müssen, fragen dann nach diesem Passwort.",
       "devicePassword": "Das Passwort, das dieses Gerät entsperrt",
       "useOwn": "Passwort dieses Geräts verwenden",
-      "enter": "Passwort eingeben"
+      "enter": "Passwort eingeben",
+      "givingOwn": "Ihr Konto erhält das Passwort dieses Geräts…"
     },
     "password": {
       "differsTitle": "Ihr Konto hat ein anderes Notizen-Passwort",
-      "differs": "Es ist nicht das, das dieses Gerät entsperrt. Ihre Notizen werden weiterhin synchronisiert, aber andere Geräte fragen nach dem Passwort des Kontos.",
+      "differs": "Es ist nicht das, das dieses Gerät entsperrt. Ihre Notizen werden weiterhin synchronisiert, aber ein Gerät, das Sie hinzufügen, fragt nach dem Passwort des Kontos.",
       "cannotOpenTitle": "Das Passwort dieses Geräts öffnet den Schlüssel Ihres Kontos nicht",
       "cannotOpen": "Der Verschlüsselungsschlüssel auf dem Server ließ sich damit nicht öffnen. Ihre Notizen werden weiterhin synchronisiert, aber möglicherweise können Sie mit diesem Passwort kein Gerät hinzufügen.",
       "damagedTitle": "Der Schlüssel Ihres Kontos auf dem Server ist nicht lesbar",
       "damaged": "So, wie er ist, öffnet ihn kein Passwort. Ihre Notizen werden weiterhin synchronisiert, aber Sie können kein Gerät hinzufügen, bis dieses dem Server den Schlüssel erneut gibt.",
-      "fixHint": "Damit überall dasselbe Passwort gilt, geben Sie dem Konto das Passwort dieses Geräts. Ihre anderen Geräte fragen dann nach diesem Passwort.",
+      "fixHint": "Damit für beide dasselbe Passwort gilt, geben Sie dem Konto das Passwort dieses Geräts. Geräte, die Sie hinzufügen oder die sich neu anmelden müssen, fragen dann nach diesem Passwort.",
       "fixed": "Ihr Konto hat jetzt das Passwort dieses Geräts.",
-      "owed": "Der Server hat noch Ihr altes Passwort. Das ändert sich mit der nächsten Synchronisation. Bis dahin brauchen Sie das alte, um ein Gerät hinzuzufügen.",
-      "takesOver": "Ihr Konto hat inzwischen ein anderes Notizen-Passwort. Das neue ersetzt auch dieses, und Ihre anderen Geräte fragen dann nach diesem Passwort.",
+      "owed": "Die Kopie Ihres Schlüssels auf dem Server lässt sich noch mit Ihrem alten Passwort öffnen. Das ändert sich, wenn Sie Jottery das nächste Mal mit Verbindung entsperren. Bis dahin brauchen Sie das alte, um ein Gerät hinzuzufügen.",
+      "takesOver": "Ihr Konto hat inzwischen ein anderes Notizen-Passwort. Das neue ersetzt auch dieses. Geräte, die Sie hinzufügen oder die sich neu anmelden müssen, fragen dann nach diesem Passwort.",
       "limits": "Alte Backups und alle, die Ihren Verschlüsselungsschlüssel bereits haben, sind davon nicht betroffen.",
       "limitsReplace": "Alte Backups und alle, die Ihren Verschlüsselungsschlüssel bereits haben, sind davon nicht betroffen. Wenn Sie glauben, dass Ihr Passwort bekannt geworden ist, ersetzen Sie stattdessen den Verschlüsselungsschlüssel.",
-      "owedTitle": "Ihr Konto hat noch Ihr altes Passwort"
+      "owedTitle": "Ihr Konto lässt sich noch mit Ihrem alten Passwort öffnen"
     },
     "emptied": {
       "title": "Die Synchronisation ist pausiert",
@@ -1756,7 +1759,13 @@
       "vaultPassword": "Das Passwort wurde inzwischen geändert. Geben Sie das ein, das dieses Gerät jetzt entsperrt.",
       "passwordTitle": "Geben Sie Ihr Notizen-Passwort ein",
       "progress": "{percent} % gelesen",
-      "switched": "Ihr Konto wurde bereits umgeschaltet. Dieses Gerät folgt mit der nächsten Synchronisation und fragt nach Ihrem Notizen-Passwort, falls es nötig ist."
+      "switched": "Ihr Konto wurde bereits umgeschaltet. Dieses Gerät folgt mit der nächsten Synchronisation und fragt nach Ihrem Notizen-Passwort, falls es nötig ist.",
+      "uncertainTitle": "Die letzte Antwort des Servers ist nicht angekommen",
+      "uncertain": "Es ist noch nicht sicher, ob Ihre Notizen umgeschaltet wurden. Geben Sie Ihr Notizen-Passwort ein, um es herauszufinden.",
+      "giveUpTitle": "Wird aufgegeben",
+      "givingUp": "Was vorbereitet wurde, wird gelöscht, hier und auf dem Server. Sie können weiterschreiben.",
+      "notGivenUp": "Es ist noch nicht aufgegeben. Sie können es erneut versuchen oder stattdessen fortfahren.",
+      "passwordChanged": "Ihr Notizen-Passwort hat sich bereits geändert. Verwenden Sie auf diesem Gerät das neue."
     },
     "left": {
       "title": "Manches lässt sich nicht umwandeln",
@@ -1802,7 +1811,7 @@
     "replace": {
       "title": "Verschlüsselungsschlüssel ersetzen",
       "what": "Alle Ihre synchronisierten Notizen werden unter einem neuen Schlüssel erneut hochgeladen. Ihre anderen Geräte fragen dann nach Ihrem Notizen-Passwort.",
-      "limits": "Kopien, die jemand bereits hat, bleiben lesbar, und der Speicher jedes Geräts behält seinen eigenen Schlüssel. Alte Kopien in den Backups des Serverbetreibers sind nicht erreichbar.",
+      "limits": "Kopien, die jemand bereits hat, bleiben lesbar, und der Speicher jedes Geräts behält seinen eigenen Schlüssel. Alte Kopien in den Backups des Serverbetreibers kann Jottery nicht löschen. Sie lassen sich weiterhin mit dem alten Schlüssel lesen.",
       "devices": "Prüfen Sie auch die Liste Ihrer Geräte, und entfernen Sie alle, die Sie nicht kennen.",
       "openDevices": "Meine Geräte anzeigen",
       "current": "Aktuelles Notizen-Passwort",

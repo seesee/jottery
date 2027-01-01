@@ -1665,20 +1665,22 @@
     "later": "Más tarde",
     "openSettings": "Abrir los ajustes de sincronización",
     "upgrade": {
-      "title": "Actualiza tus notas sincronizadas",
+      "title": "Convierte tus notas sincronizadas",
       "body": "Esta versión las protege mejor, y tus otros dispositivos tendrán que actualizarse antes de poder sincronizar de nuevo. Puede tardar unos minutos. Mantén Jottery abierto.",
       "oldVersion": "Después, no abras una versión anterior de Jottery en este dispositivo.",
       "amount": "Notas en el servidor: {count}",
-      "start": "Actualizar",
-      "neverSynced": "Estas notas aún no se han actualizado. Si otro de tus dispositivos ya las actualizó, detente: algo va mal en este servidor.",
-      "stopHere": "No actualizar",
+      "start": "Convertir",
+      "neverSynced": "Estas notas aún no se han convertido. Si otro de tus dispositivos ya las convirtió, detente: algo va mal en este servidor.",
+      "stopHere": "No convertir",
       "goAhead": "Actualizar de todos modos",
-      "refused": "El servidor ya no sincroniza sin esto. Tus notas están a salvo en este dispositivo."
+      "refused": "El servidor ya no sincroniza sin esto. Tus notas están a salvo en este dispositivo.",
+      "begunOn": "{device} ya ha empezado a convertirlas. Si aún está en ello, deja que termine allí.",
+      "begun": "Otro dispositivo ya ha empezado a convertirlas. Si aún está en ello, deja que termine allí."
     },
     "join": {
       "title": "Hace falta la contraseña de las notas",
-      "upgradedOn": "Tus notas sincronizadas se actualizaron en {device}. Introduce la contraseña de las notas para seguir sincronizando.",
-      "upgraded": "Tus notas sincronizadas se actualizaron en otro dispositivo. Introduce la contraseña de las notas para seguir sincronizando.",
+      "upgradedOn": "Tus notas sincronizadas se convirtieron en {device}. Introduce la contraseña de las notas para seguir sincronizando.",
+      "upgraded": "Tus notas sincronizadas se convirtieron en otro dispositivo. Introduce la contraseña de las notas para seguir sincronizando.",
       "replacedOn": "Tu clave de cifrado se sustituyó en {device}. Introduce la contraseña de las notas para seguir sincronizando.",
       "replaced": "Tu clave de cifrado se ha sustituido. Introduce la contraseña de las notas para seguir sincronizando.",
       "own": "Este dispositivo dio a tu cuenta su clave de cifrado. Introduce la contraseña de las notas para terminar.",
@@ -1691,25 +1693,26 @@
       "done": "Tus notas vuelven a sincronizarse.",
       "doneDiffers": "Tus notas vuelven a sincronizarse. Este dispositivo se sigue desbloqueando con su propia contraseña.",
       "unknown": "¿No sabes la contraseña de la cuenta?",
-      "useOwnHint": "Este dispositivo puede dar a la cuenta su propia contraseña. Tus otros dispositivos pedirán entonces esta contraseña.",
+      "useOwnHint": "Este dispositivo puede dar a la cuenta su propia contraseña. Los dispositivos que añadas, o que tengan que volver a iniciar sesión, pedirán esta contraseña.",
       "devicePassword": "La contraseña que desbloquea este dispositivo",
       "useOwn": "Usar la contraseña de este dispositivo",
-      "enter": "Introducir contraseña"
+      "enter": "Introducir contraseña",
+      "givingOwn": "Dando a tu cuenta la contraseña de este dispositivo…"
     },
     "password": {
       "differsTitle": "Tu cuenta tiene otra contraseña de las notas",
-      "differs": "No es la que desbloquea este dispositivo. Tus notas se siguen sincronizando, pero los otros dispositivos piden la contraseña de la cuenta.",
+      "differs": "No es la que desbloquea este dispositivo. Tus notas se siguen sincronizando, pero un dispositivo que añadas pedirá la contraseña de la cuenta.",
       "cannotOpenTitle": "La contraseña de este dispositivo no abre la clave de tu cuenta",
       "cannotOpen": "No se pudo abrir con ella la clave de cifrado del servidor. Tus notas se siguen sincronizando, pero quizá no puedas añadir un dispositivo con esta contraseña.",
       "damagedTitle": "La clave de tu cuenta en el servidor no se puede leer",
       "damaged": "Tal como está, ninguna contraseña la abre. Tus notas se siguen sincronizando, pero no puedes añadir un dispositivo hasta que este vuelva a dar la clave al servidor.",
-      "fixHint": "Para tener la misma contraseña en todas partes, da a la cuenta la de este dispositivo. Tus otros dispositivos pedirán entonces esta contraseña.",
+      "fixHint": "Para tener una sola contraseña para ambos, da a la cuenta la de este dispositivo. Los dispositivos que añadas, o que tengan que volver a iniciar sesión, pedirán esta contraseña.",
       "fixed": "Tu cuenta ya tiene la contraseña de este dispositivo.",
-      "owed": "El servidor aún tiene tu contraseña anterior. Cambiará con la próxima sincronización. Hasta entonces, para añadir un dispositivo hace falta la anterior.",
-      "takesOver": "Tu cuenta tiene ahora otra contraseña de las notas. La nueva también sustituye a esa, y tus otros dispositivos pedirán entonces esta contraseña.",
+      "owed": "La copia de tu clave de cifrado en el servidor aún se abre con tu contraseña anterior. Eso cambiará la próxima vez que desbloquees Jottery con conexión. Hasta entonces, para añadir un dispositivo hace falta la anterior.",
+      "takesOver": "Tu cuenta tiene ahora otra contraseña de las notas. La nueva también sustituye a esa. Los dispositivos que añadas, o que tengan que volver a iniciar sesión, pedirán esta contraseña.",
       "limits": "No afecta a las copias de seguridad antiguas ni a quien ya tenga tu clave de cifrado.",
       "limitsReplace": "No afecta a las copias de seguridad antiguas ni a quien ya tenga tu clave de cifrado. Si crees que tu contraseña se ha filtrado, sustituye la clave de cifrado en su lugar.",
-      "owedTitle": "Tu cuenta aún tiene tu contraseña anterior"
+      "owedTitle": "Tu cuenta aún se abre con tu contraseña anterior"
     },
     "emptied": {
       "title": "La sincronización está en pausa",
@@ -1721,7 +1724,7 @@
       "working": "Subiendo las notas de este dispositivo. Mantén Jottery abierto."
     },
     "move": {
-      "upgradeTitle": "Actualizando tus notas sincronizadas",
+      "upgradeTitle": "Convirtiendo tus notas sincronizadas",
       "replaceTitle": "Sustituyendo tu clave de cifrado",
       "starting": "Preparando…",
       "read": "Leído: {read}",
@@ -1737,7 +1740,7 @@
       "stop": "Detener",
       "stopping": "Deteniendo…",
       "waits": "Tus cambios esperan en este dispositivo hasta que termine.",
-      "unfinishedUpgrade": "La actualización no ha terminado",
+      "unfinishedUpgrade": "La conversión no ha terminado",
       "unfinishedReplace": "La clave de cifrado aún no se ha sustituido",
       "unfinished": "No se ha perdido nada. Introduce la contraseña de las notas para continuar.",
       "giveUp": "Abandonar",
@@ -1746,7 +1749,7 @@
       "mayBeDone": "Aún no se sabe si esto terminó. Continúa para averiguarlo.",
       "stopped": "Todavía no se ha cambiado nada. Lo preparado se conserva y puedes continuar más tarde.",
       "roomUsed": "La copia nueva necesita su propio espacio junto a la antigua. Hasta ahora ocupa {size}.",
-      "upgradeDone": "Tus notas sincronizadas están actualizadas",
+      "upgradeDone": "Tus notas sincronizadas están convertidas",
       "upgradeDoneBody": "Actualiza Jottery en tus otros dispositivos. Te pedirán la contraseña de las notas.",
       "replaceDone": "Tu clave de cifrado se ha sustituido",
       "replaceDoneBody": "Tus otros dispositivos pedirán la contraseña de las notas. Comprueba que conoces todos los dispositivos de tu cuenta.",
@@ -1756,7 +1759,13 @@
       "vaultPassword": "La contraseña cambió entretanto. Introduce la que desbloquea ahora este dispositivo.",
       "passwordTitle": "Introduce la contraseña de las notas",
       "progress": "{percent} % leído",
-      "switched": "Tu cuenta ya ha cambiado. Este dispositivo la seguirá en su próxima sincronización, y pedirá la contraseña de las notas si la necesita."
+      "switched": "Tu cuenta ya ha cambiado. Este dispositivo la seguirá en su próxima sincronización, y pedirá la contraseña de las notas si la necesita.",
+      "uncertainTitle": "No llegó la última respuesta del servidor",
+      "uncertain": "Aún no se sabe si tus notas se cambiaron a la nueva copia. Introduce la contraseña de las notas para averiguarlo.",
+      "giveUpTitle": "Abandonando",
+      "givingUp": "Se está borrando lo que se había preparado, aquí y en el servidor. Puedes seguir escribiendo.",
+      "notGivenUp": "Aún no se ha abandonado. Puedes volver a intentarlo o continuar.",
+      "passwordChanged": "Tu contraseña de las notas ya ha cambiado. Usa la nueva en este dispositivo."
     },
     "left": {
       "title": "Algunas cosas no se pueden convertir",
@@ -1802,7 +1811,7 @@
     "replace": {
       "title": "Sustituir la clave de cifrado",
       "what": "Todas tus notas sincronizadas se suben de nuevo con una clave nueva. Tus otros dispositivos pedirán la contraseña de las notas.",
-      "limits": "Las copias que alguien ya tenga se pueden seguir leyendo, y el almacenamiento de cada dispositivo conserva su propia clave. Las copias antiguas en las copias de seguridad de quien administra el servidor quedan fuera de alcance.",
+      "limits": "Las copias que alguien ya tenga se pueden seguir leyendo, y el almacenamiento de cada dispositivo conserva su propia clave. Jottery no puede borrar las copias antiguas que haya en las copias de seguridad de quien administra el servidor. Se pueden seguir leyendo con la clave anterior.",
       "devices": "Revisa también la lista de tus dispositivos y quita los que no conozcas.",
       "openDevices": "Mostrar mis dispositivos",
       "current": "Contraseña actual de las notas",
@@ -1869,8 +1878,8 @@
         "body": "Tu cuenta tiene otra clave de cifrado. Introduce la contraseña de las notas para seguir sincronizando."
       },
       "needsUpgrade": {
-        "title": "Hay que actualizar tus notas sincronizadas",
-        "body": "Actualízalas en los ajustes de sincronización para seguir sincronizando."
+        "title": "Hay que convertir tus notas sincronizadas",
+        "body": "Conviértelas en los ajustes de sincronización para seguir sincronizando."
       },
       "emptied": {
         "title": "Se han eliminado las notas del servidor",
@@ -1961,7 +1970,7 @@
         "body": "Tal como está, ninguna contraseña la abre. En un dispositivo que aún sincronice, cambia la contraseña de las notas: así el servidor recibe la clave de nuevo."
       },
       "alreadyMoved": {
-        "title": "Tus notas sincronizadas ya están actualizadas",
+        "title": "Tus notas sincronizadas ya están convertidas",
         "body": "No queda nada por hacer."
       },
       "noKey": {
@@ -1992,7 +2001,7 @@
         "title": "El servidor no terminó",
         "body": "Dijo que estaba hecho, y luego que no. Inténtalo más tarde."
       },
-      "restoredBefore": "Puede que se haya restaurado desde una copia de seguridad anterior a la actualización, así que la sincronización se ha detenido. Pide una copia de seguridad más reciente a quien administra el servidor."
+      "restoredBefore": "Puede que se haya restaurado desde una copia de seguridad anterior a la conversión, así que la sincronización se ha detenido. Pide una copia de seguridad más reciente a quien administra el servidor."
     },
     "close": "Cerrar",
     "kind": {

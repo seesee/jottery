@@ -1665,20 +1665,22 @@
     "later": "Nu niet",
     "openSettings": "Synchronisatie-instellingen openen",
     "upgrade": {
-      "title": "Werk je gesynchroniseerde notities bij",
+      "title": "Zet je gesynchroniseerde notities om",
       "body": "Deze versie beschermt ze beter, en je andere apparaten moeten worden bijgewerkt voordat ze weer kunnen synchroniseren. Het kan een paar minuten duren. Houd Jottery open.",
       "oldVersion": "Open daarna op dit apparaat geen oudere versie van Jottery meer.",
       "amount": "Notities op de server: {count}",
-      "start": "Bijwerken",
-      "neverSynced": "Deze notities zijn nog niet bijgewerkt. Heeft een ander apparaat van je ze al bijgewerkt, stop dan: er is iets mis met deze server.",
-      "stopHere": "Niet bijwerken",
+      "start": "Omzetten",
+      "neverSynced": "Deze notities zijn nog niet omgezet. Heeft een ander apparaat van je ze al omgezet, stop dan: er is iets mis met deze server.",
+      "stopHere": "Niet omzetten",
       "goAhead": "Toch bijwerken",
-      "refused": "De server synchroniseert zonder dit niet meer. Je notities staan veilig op dit apparaat."
+      "refused": "De server synchroniseert zonder dit niet meer. Je notities staan veilig op dit apparaat.",
+      "begunOn": "{device} is al begonnen ze om te zetten. Is het nog bezig, laat het daar dan afmaken.",
+      "begun": "Een ander apparaat is al begonnen ze om te zetten. Is het nog bezig, laat het daar dan afmaken."
     },
     "join": {
       "title": "Je notitiewachtwoord is nodig",
-      "upgradedOn": "Je gesynchroniseerde notities zijn bijgewerkt op {device}. Voer je notitiewachtwoord in om verder te synchroniseren.",
-      "upgraded": "Je gesynchroniseerde notities zijn op een ander apparaat bijgewerkt. Voer je notitiewachtwoord in om verder te synchroniseren.",
+      "upgradedOn": "Je gesynchroniseerde notities zijn omgezet op {device}. Voer je notitiewachtwoord in om verder te synchroniseren.",
+      "upgraded": "Je gesynchroniseerde notities zijn op een ander apparaat omgezet. Voer je notitiewachtwoord in om verder te synchroniseren.",
       "replacedOn": "Je versleutelingssleutel is vervangen op {device}. Voer je notitiewachtwoord in om verder te synchroniseren.",
       "replaced": "Je versleutelingssleutel is vervangen. Voer je notitiewachtwoord in om verder te synchroniseren.",
       "own": "Dit apparaat heeft je account zijn versleutelingssleutel gegeven. Voer je notitiewachtwoord in om het af te ronden.",
@@ -1691,25 +1693,26 @@
       "done": "Je notities synchroniseren weer.",
       "doneDiffers": "Je notities synchroniseren weer. Dit apparaat wordt nog steeds met zijn eigen wachtwoord ontgrendeld.",
       "unknown": "Weet je het wachtwoord van het account niet?",
-      "useOwnHint": "Dit apparaat kan het account in plaats daarvan zijn eigen wachtwoord geven. Je andere apparaten vragen dan om dit wachtwoord.",
+      "useOwnHint": "Dit apparaat kan het account in plaats daarvan zijn eigen wachtwoord geven. Apparaten die je toevoegt, of die opnieuw moeten inloggen, vragen dan om dit wachtwoord.",
       "devicePassword": "Het wachtwoord dat dit apparaat ontgrendelt",
       "useOwn": "Wachtwoord van dit apparaat gebruiken",
-      "enter": "Wachtwoord invoeren"
+      "enter": "Wachtwoord invoeren",
+      "givingOwn": "Je account krijgt het wachtwoord van dit apparaat…"
     },
     "password": {
       "differsTitle": "Je account heeft een ander notitiewachtwoord",
-      "differs": "Het is niet het wachtwoord dat dit apparaat ontgrendelt. Je notities synchroniseren nog steeds, maar andere apparaten vragen om het wachtwoord van het account.",
+      "differs": "Het is niet het wachtwoord dat dit apparaat ontgrendelt. Je notities synchroniseren nog steeds, maar een apparaat dat je toevoegt vraagt om het wachtwoord van het account.",
       "cannotOpenTitle": "Het wachtwoord van dit apparaat opent de sleutel van je account niet",
       "cannotOpen": "De versleutelingssleutel op de server kon er niet mee worden geopend. Je notities synchroniseren nog steeds, maar misschien kun je met dit wachtwoord geen apparaat toevoegen.",
       "damagedTitle": "De sleutel van je account op de server is onleesbaar",
       "damaged": "Zoals hij nu is, opent geen enkel wachtwoord hem. Je notities synchroniseren nog steeds, maar je kunt geen apparaat toevoegen totdat dit apparaat de server de sleutel opnieuw geeft.",
-      "fixHint": "Wil je overal één wachtwoord, geef het account dan dat van dit apparaat. Je andere apparaten vragen dan om dit wachtwoord.",
+      "fixHint": "Wil je één wachtwoord voor beide, geef het account dan dat van dit apparaat. Apparaten die je toevoegt, of die opnieuw moeten inloggen, vragen dan om dit wachtwoord.",
       "fixed": "Je account heeft nu het wachtwoord van dit apparaat.",
-      "owed": "De server heeft je oude wachtwoord nog. Dat verandert bij de volgende synchronisatie. Tot die tijd heb je het oude nodig om een apparaat toe te voegen.",
-      "takesOver": "Je account heeft nu een ander notitiewachtwoord. Het nieuwe vervangt ook dat, en je andere apparaten vragen dan om dit wachtwoord.",
+      "owed": "De kopie van je versleutelingssleutel op de server gaat nog open met je oude wachtwoord. Dat verandert de volgende keer dat je Jottery met verbinding ontgrendelt. Tot die tijd heb je het oude nodig om een apparaat toe te voegen.",
+      "takesOver": "Je account heeft nu een ander notitiewachtwoord. Het nieuwe vervangt ook dat. Apparaten die je toevoegt, of die opnieuw moeten inloggen, vragen dan om dit wachtwoord.",
       "limits": "Dit geldt niet voor oude back-ups, en niet voor wie je versleutelingssleutel al heeft.",
       "limitsReplace": "Dit geldt niet voor oude back-ups, en niet voor wie je versleutelingssleutel al heeft. Denk je dat je wachtwoord is uitgelekt, vervang dan de versleutelingssleutel.",
-      "owedTitle": "Je account heeft je oude wachtwoord nog"
+      "owedTitle": "Je account gaat nog open met je oude wachtwoord"
     },
     "emptied": {
       "title": "Synchronisatie is gepauzeerd",
@@ -1721,7 +1724,7 @@
       "working": "De notities van dit apparaat worden geüpload. Houd Jottery open."
     },
     "move": {
-      "upgradeTitle": "Je gesynchroniseerde notities worden bijgewerkt",
+      "upgradeTitle": "Je gesynchroniseerde notities worden omgezet",
       "replaceTitle": "Je versleutelingssleutel wordt vervangen",
       "starting": "Voorbereiden…",
       "read": "Gelezen: {read}",
@@ -1737,7 +1740,7 @@
       "stop": "Stoppen",
       "stopping": "Bezig met stoppen…",
       "waits": "Je wijzigingen wachten op dit apparaat tot dit klaar is.",
-      "unfinishedUpgrade": "Het bijwerken is niet klaar",
+      "unfinishedUpgrade": "Het omzetten is niet klaar",
       "unfinishedReplace": "De versleutelingssleutel is nog niet vervangen",
       "unfinished": "Er is niets verloren. Voer je notitiewachtwoord in om door te gaan.",
       "giveUp": "Opgeven",
@@ -1746,7 +1749,7 @@
       "mayBeDone": "Het is nog niet zeker of dit is afgerond. Ga door om dat te weten te komen.",
       "stopped": "Er is nog niets omgezet. Wat is voorbereid blijft bewaard, en je kunt later doorgaan.",
       "roomUsed": "De nieuwe kopie heeft eigen ruimte nodig naast de oude. Tot nu toe is dat {size}.",
-      "upgradeDone": "Je gesynchroniseerde notities zijn bijgewerkt",
+      "upgradeDone": "Je gesynchroniseerde notities zijn omgezet",
       "upgradeDoneBody": "Werk Jottery op je andere apparaten bij. Ze vragen dan om je notitiewachtwoord.",
       "replaceDone": "Je versleutelingssleutel is vervangen",
       "replaceDoneBody": "Je andere apparaten vragen om je notitiewachtwoord. Controleer of je elk apparaat in je account kent.",
@@ -1756,7 +1759,13 @@
       "vaultPassword": "Het wachtwoord is intussen gewijzigd. Voer het wachtwoord in dat dit apparaat nu ontgrendelt.",
       "passwordTitle": "Voer je notitiewachtwoord in",
       "progress": "{percent}% gelezen",
-      "switched": "Je account is al omgezet. Dit apparaat volgt bij de volgende synchronisatie en vraagt om je notitiewachtwoord als dat nodig is."
+      "switched": "Je account is al omgezet. Dit apparaat volgt bij de volgende synchronisatie en vraagt om je notitiewachtwoord als dat nodig is.",
+      "uncertainTitle": "Het laatste antwoord van de server is niet aangekomen",
+      "uncertain": "Het is nog niet zeker of je notities zijn overgezet. Voer je notitiewachtwoord in om dat te weten te komen.",
+      "giveUpTitle": "Bezig met opgeven",
+      "givingUp": "Wat was voorbereid wordt verwijderd, hier en op de server. Je kunt gewoon doorschrijven.",
+      "notGivenUp": "Het is nog niet opgegeven. Je kunt het opnieuw proberen, of in plaats daarvan doorgaan.",
+      "passwordChanged": "Je notitiewachtwoord is al veranderd. Gebruik op dit apparaat het nieuwe."
     },
     "left": {
       "title": "Sommige dingen kunnen niet worden omgezet",
@@ -1802,7 +1811,7 @@
     "replace": {
       "title": "Versleutelingssleutel vervangen",
       "what": "Al je gesynchroniseerde notities worden opnieuw geüpload met een nieuwe sleutel. Je andere apparaten vragen dan om je notitiewachtwoord.",
-      "limits": "Kopieën die iemand al heeft blijven leesbaar, en de opslag van elk apparaat houdt zijn eigen sleutel. Oude kopieën in de back-ups van de serverbeheerder blijven buiten bereik.",
+      "limits": "Kopieën die iemand al heeft blijven leesbaar, en de opslag van elk apparaat houdt zijn eigen sleutel. Jottery kan oude kopieën in de back-ups van de serverbeheerder niet verwijderen. Die zijn nog te lezen met de oude sleutel.",
       "devices": "Controleer ook de lijst van je apparaten, en verwijder alles wat je niet kent.",
       "openDevices": "Mijn apparaten tonen",
       "current": "Huidig notitiewachtwoord",
@@ -1869,8 +1878,8 @@
         "body": "Je account heeft een andere versleutelingssleutel. Voer je notitiewachtwoord in om verder te synchroniseren."
       },
       "needsUpgrade": {
-        "title": "Je gesynchroniseerde notities moeten worden bijgewerkt",
-        "body": "Werk ze bij in de synchronisatie-instellingen om verder te synchroniseren."
+        "title": "Je gesynchroniseerde notities moeten worden omgezet",
+        "body": "Zet ze om in de synchronisatie-instellingen om verder te synchroniseren."
       },
       "emptied": {
         "title": "De notities op de server zijn verwijderd",
@@ -1961,7 +1970,7 @@
         "body": "Zoals hij nu is, opent geen enkel wachtwoord hem. Wijzig je notitiewachtwoord op een apparaat dat nog synchroniseert: zo krijgt de server de sleutel opnieuw."
       },
       "alreadyMoved": {
-        "title": "Je gesynchroniseerde notities zijn al bijgewerkt",
+        "title": "Je gesynchroniseerde notities zijn al omgezet",
         "body": "Er is niets meer te doen."
       },
       "noKey": {
@@ -1992,7 +2001,7 @@
         "title": "De server is niet klaar gekomen",
         "body": "Hij meldde dat het klaar was, en daarna van niet. Probeer het later opnieuw."
       },
-      "restoredBefore": "Hij is misschien hersteld van een back-up van vóór het bijwerken, dus de synchronisatie is gestopt. Vraag de beheerder van de server om een nieuwere back-up."
+      "restoredBefore": "Hij is misschien hersteld van een back-up van vóór het omzetten, dus de synchronisatie is gestopt. Vraag de beheerder van de server om een nieuwere back-up."
     },
     "close": "Sluiten",
     "kind": {
