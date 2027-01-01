@@ -106,7 +106,7 @@ actor SyncService {
         lastError = nil
         lastPulled = SyncChanges()
 
-        defer { isSyncing = false }
+        defer { endTurn() }
 
         do {
             return try await syncInTurn()
@@ -146,7 +146,7 @@ actor SyncService {
         while isSyncing { try await Task.sleep(for: .milliseconds(50)) }
         guard !isShutDown else { throw CancellationError() }
         isSyncing = true
-        defer { isSyncing = false }
+        defer { endTurn() }
 
         let today: Void? = try await syncRepo.unlessJoined {
             _ = try await push()
@@ -228,7 +228,7 @@ actor SyncService {
         }
         isSyncing = true
         lastError = nil
-        defer { isSyncing = false }
+        defer { endTurn() }
         return await joinInTurn(by: means, watch)
     }
 
@@ -315,7 +315,7 @@ actor SyncService {
         if let wait = retryNotBefore?.timeIntervalSinceNow, wait > 0 { return stopped(.sync(.busy(retryAfter: wait))) }
         isSyncing = true
         lastError = nil
-        defer { isSyncing = false }
+        defer { endTurn() }
 
         guard let apiKey = await syncClient.apiKey else { return stopped(.sync(.revoked)) }
         let endpoint = await syncClient.endpoint
@@ -2201,7 +2201,7 @@ actor SyncService {
         lastError = nil
         lastPulled = SyncChanges()
         refusedBlobs = []
-        defer { isSyncing = false }
+        defer { endTurn() }
 
         do {
             let today: Void? = try await syncRepo.unlessJoined(syncAllToday)
@@ -2244,14 +2244,37 @@ actor SyncService {
     func startSSE() async {
         // Wire up the callback BEFORE starting so no early events are missed
         // Weak, or the service, and the key it holds, would never be released.
-        await sseClient.setOnSyncEvent { [weak self] in
-            do { try await self?.sync() } catch { await self?.failureHandler?(error) }
-        }
+        await sseClient.setOnSyncEvent { [weak self] in await self?.hearOfChange() }
         await sseClient.start()
     }
 
-    /// Stop SSE listener.
+    /// The sync that followed one in which the server told of a change, for tests to wait for.
+    private(set) var followUp: Task<Void, Never>?
+
+    /// The server told of a change while something ran here.
+    private var hasNews = false
+
+    /// Another device has changed something. The server tells of that once, and nothing else syncs by itself while it
+    /// can. What runs may have pulled before the change, so another sync follows it then.
+    func hearOfChange() async {
+        guard !isSyncing else {
+            hasNews = !isShutDown
+            return
+        }
+        do { try await sync() } catch { await failureHandler?(error) }
+    }
+
+    /// The end of a sync, or of what has the turn of one.
+    private func endTurn() {
+        isSyncing = false
+        guard hasNews else { return }
+        hasNews = false
+        followUp = Task { await hearOfChange() }
+    }
+
+    /// Stop SSE listener. Whoever starts it again syncs then.
     func stopSSE() async {
+        hasNews = false
         await sseClient.stop()
     }
 
@@ -2262,6 +2285,7 @@ actor SyncService {
     /// when the app locks or the account goes away.
     func stop() async {
         isShutDown = true
+        hasNews = false
         sealedSync?.stop()
         move?.stop(.locked)
         await sseClient.stop()
@@ -2274,6 +2298,7 @@ actor SyncService {
     /// a sync was still running when `timeout` ran out.
     func shutDown(timeout: Duration = .seconds(30)) async -> Bool {
         isShutDown = true
+        hasNews = false
         // It can end anywhere, and one file can take longer than that
         sealedSync?.stop()
         move?.stop(.locked)
