@@ -20,7 +20,7 @@ use crate::models::note_title;
 use crate::models::validation::is_uuid;
 use crate::repository::sealed::ItemKind;
 use crate::repository::sealed_move::{About, LeftReason};
-use crate::sealed_body::{Body, NoteBody, VersionBody};
+use crate::sealed_body::{is_token, Body, NoteBody, VersionBody};
 use crate::sealed_client::{SealedSyncError, VaultRef};
 use crate::sealed_convert::{
     convert_deletion, convert_note, convert_search, convert_version, CannotConvert, OpenedAttachment, OpenedDeletion, OpenedNote, OpenedSearch, OpenedVersion,
@@ -122,6 +122,8 @@ pub struct ItemCopy<T> {
     pub files: Vec<(String, String)>,
     /// For a version: a name that says nothing of its number, in case that is taken
     pub other_key: String,
+    /// For a version: whether it had a token before, and not only one that was made for it
+    pub has_token: bool,
 }
 
 pub fn hash_of(parts: &[&[u8]]) -> String {
@@ -548,7 +550,7 @@ impl<'a> Source<'a> {
         };
         let body = convert_note(&note, &self.items()).ok()?;
         self.items().seal_body(ItemKind::Note, &note.id, Body::Note(body.clone())).ok()?;
-        Some(ItemCopy { body, files, other_key: String::new() })
+        Some(ItemCopy { body, files, other_key: String::new(), has_token: true })
     }
 
     /// A version as one of the note `to`.
@@ -564,9 +566,10 @@ impl<'a> Source<'a> {
         version.version_key = number.map_or_else(|| other_key.clone(), |number| format!("{to}:{number}"));
         version.note_id = to.to_string();
         let files = self.copy_files(key, &mut version.content, &mut version.attachments);
+        let has_token = version.content_hash.as_deref().is_some_and(is_token);
         let body = convert_version(&version, &self.items()).ok()?;
         self.items().seal_body(ItemKind::Version, &version.version_key, Body::Version(body.clone())).ok()?;
-        Some(ItemCopy { body, files, other_key })
+        Some(ItemCopy { body, files, other_key, has_token })
     }
 }
 

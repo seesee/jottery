@@ -331,6 +331,11 @@ impl Meeting<'_, '_> {
     }
 
     fn conflict(mut self, body: &NoteBody, arrival: &Arrival<'_>) -> Result<()> {
+        // Two devices can have copied one note as they moved the account. There is nothing to choose between
+        if self.run.is_joining && self.own_body().is_some_and(|own| has_same_contents(&own, body) && has_same_flags(&own, body)) {
+            self.keep_lost_side()?;
+            return self.take_over(body);
+        }
         let theirs = self.their_side(body, arrival)?;
         // As the same side can come again, with the same token
         if self.held.conflict.as_ref().is_some_and(|conflict| is_from_here(conflict, self.run) && conflict.has_same_servers_side(&theirs)) {

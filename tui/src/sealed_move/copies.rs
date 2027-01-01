@@ -214,7 +214,12 @@ impl Moving<'_, '_, '_> {
         let note = Note { needs_sync: true, synced_at: None, accepted_token: None, sync_hash: None, ..note_from(&copy.body, held, now) };
         let items = SealedItems::new(self.run.joiner.key, &self.pending.keys);
         let versions = histories.iter()
-            .map(|(name, version)| Ok(((*name).clone(), items.version_from(&version.body, None)?, version.other_key.clone())))
+            .map(|(name, version)| {
+                let mut stored = items.version_from(&version.body, None)?;
+                // Each device that copies it would make another, and the history would have it once for each
+                stored.content_hash = stored.content_hash.filter(|_| version.has_token);
+                Ok(((*name).clone(), stored, version.other_key.clone()))
+            })
             .collect::<Result<_>>()?;
         Ok(Ready { versions, note })
     }

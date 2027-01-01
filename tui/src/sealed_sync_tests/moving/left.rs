@@ -391,6 +391,34 @@ fn the_files_of_a_copy_are_fetched_and_stored_one_by_one() {
     assert!(!log.windows(2).any(|two| two == ["fetched", "fetched"]), "{log:?}");
 }
 
+/// One made a copy and gave up, the other made the same one and moved the account.
+#[test]
+fn a_note_that_two_devices_copied_is_there_once_with_one_history_and_nobody_is_asked() {
+    for hash in [json!(hash_of_old("trip")), Value::Null] {
+        let world = OldWorld::new();
+        world.there("note", BAD, "trip", json!({ "contentHash": hash }));
+        world.there("version", &format!("{BAD}:1"), "trip before", json!({ "contentHash": hash }));
+        let (first, left) = (world.another(), left_of(world.ask().by(&world.device)));
+        assert!(matches!(give_up(&world.device, &move_id_of(&world.device).unwrap()), GaveUp::Done));
+        world.server.before(|seen| seen.is(COMMIT).then(|| Answer::coded(403, "sealed_sync_off")));
+        let [copy] = <[String; 1]>::try_from(copying(&world, &left).by(&first).copied_notes).unwrap();
+        world.server.behave();
+        assert!(matches!(give_up(&first, &move_id_of(&first).unwrap()), GaveUp::Done));
+
+        assert_done(&world.device, &copying(&world, &left).by(&world.device));
+        world.device.sync();
+        let joined = joiner(&first, |joiner| crate::sealed_sync::join(joiner, Some(&world.password), &mut |_, _| {}));
+        assert!(matches!(joined, JoinResult::Joined { .. }), "{joined:?}");
+        for device in [&first, &world.device] {
+            assert_eq!(device.sync().stopped, None);
+            assert!(!device.notes().is_in_conflict(&copy).unwrap(), "{hash}");
+            assert_eq!(device.history_texts(&copy), set(["trip before"]), "{hash}");
+            assert_eq!((device.count("notes"), device.count("note_versions")), (1, 1), "{hash}");
+        }
+        assert_eq!(texts_of(&world.account()), set(["note trip", "version trip before"]), "{hash}");
+    }
+}
+
 /// The note isn't made again, or the user would have to delete it after every stop.
 #[test]
 fn a_copy_that_the_user_has_deleted_for_good_stays_deleted() {
