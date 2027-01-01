@@ -8,7 +8,7 @@ import Foundation
 /// Everything here is pure. The random part, a new token, is an argument: make it with
 /// `SyncKeys.newToken()`.
 ///
-/// Nothing calls this until sealed sync is switched on
+/// Runs only for accounts of a server with `SEALED_SYNC`
 /// (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
 enum SealedJoinRules {
 

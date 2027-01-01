@@ -4,7 +4,7 @@ import Foundation
 // Between what this device stores, encrypted under the vault's key, and the sealed items
 // that version 2 of the sync protocol sends. Nothing here reads or writes the database.
 //
-// Nothing calls this until sealed sync is switched on
+// Runs only for accounts of a server with `SEALED_SYNC`
 // (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
 
 /// Anything synced, as the server has it (docs/sync-protocol.md, "Items"). Of a pulled one,

@@ -11,7 +11,7 @@ import Foundation
 // Fields this client doesn't know are kept in `extra` and written back, so that a
 // later version can add one without losing it here.
 //
-// Nothing calls this until sealed sync is switched on
+// Runs only for accounts of a server with `SEALED_SYNC`
 // (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
 
 /// Any JSON. Whole numbers of 64 bits are kept exactly, and all others as doubles.

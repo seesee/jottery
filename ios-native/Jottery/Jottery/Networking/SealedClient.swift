@@ -12,7 +12,7 @@ import os
 /// It makes its requests as `SyncClient` does: the same address, TLS rules and lack of a
 /// cache and cookies. Only the time limits differ, and that no redirect is followed.
 ///
-/// Nothing calls this until sealed sync is switched on
+/// Runs only for accounts of a server with `SEALED_SYNC`, but for the question how the account is kept
 /// (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
 actor SealedClient {
 

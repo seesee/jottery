@@ -7,7 +7,7 @@ import Foundation
 // What version 1 let through is put right here, and only here. Then the item is stored as any
 // other, in memory, and `SealedItems` makes its body, so that there is one way of making them.
 //
-// Nothing calls this until sealed sync is switched on
+// Runs only for accounts of a server with `SEALED_SYNC`
 // (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
 
 // MARK: - Decrypted items of version 1

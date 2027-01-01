@@ -8,7 +8,7 @@ import Foundation
 // Everything here is pure: no storage, network or clock. Much of what it reads is
 // chosen by the server, so every failure is a `SealedDataError`, never a trap.
 //
-// Nothing calls this until sealed sync is switched on
+// Runs only for accounts of a server with `SEALED_SYNC`
 // (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
 
 private let format = "jottery/2"
