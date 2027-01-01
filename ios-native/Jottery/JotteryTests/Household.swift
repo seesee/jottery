@@ -53,6 +53,9 @@ final class Household: @unchecked Sendable {
         /// The same of those that were put in the bin and nothing else. If one gets there before the deletion, that isn't
         /// built on it, and the note is in the bin again (row 7).
         let binnedElsewhere: Set<String>
+        /// It waited in a conflict on another device. Its side there is unsent, and as it joins it gets a token that may have
+        /// nothing of those above in its chain.
+        let waitsElsewhere: Bool
         /// That of the deletion itself, newest first. Nil if it has no token, as it was made before joining.
         let chain: [String]?
     }
@@ -1489,6 +1492,7 @@ final class Household: @unchecked Sendable {
             name: name, by: member.name, seen: states[name]?[member.name] ?? [], date: isIn ? nil : Date(), other: other,
             unsentElsewhere: Set(elsewhere.filter { !$0.onlyBinned }.compactMap(\.contentHash)),
             binnedElsewhere: Set(elsewhere.filter(\.onlyBinned).compactMap(\.contentHash)),
+            waitsElsewhere: try members.contains { one in try one !== member && conflicts(one).contains { "note \($0)" == name } },
             chain: try member.device.sync.deletions().first { "\($0.kind) \($0.id)" == name }
                 .flatMap { deletion in deletion.token == nil ? nil : deletion.decodedChain }
         ))
@@ -1537,6 +1541,10 @@ final class Household: @unchecked Sendable {
             let isOnTop = !purge.unsentElsewhere.isEmpty && purge.chain?.first.map(chain.dropFirst().contains) == true
             if unseen.isEmpty, isOnTop || !purge.unsentElsewhere.isDisjoint(with: chain) {
                 Self.count("allowed: back from a device that held it as unsent when it was deleted")
+                return nil
+            }
+            if unseen.isEmpty, purge.waitsElsewhere {
+                Self.count("allowed: back from a device where it waited in a conflict when it was deleted")
                 return nil
             }
             // Neither was built on the other. A note that is put back over its deletion has that in its chain
