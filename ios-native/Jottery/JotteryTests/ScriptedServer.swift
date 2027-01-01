@@ -104,11 +104,16 @@ private final class ScriptedTransport: URLProtocol, @unchecked Sendable {
             client.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
             return
         }
-        let reply = server.answer(ScriptedServer.Request(
+        let asked = ScriptedServer.Request(
             method: request.httpMethod ?? "", url: url.absoluteString, headers: request.allHTTPHeaderFields ?? [:],
             body: request.httpBody ?? request.httpBodyStream.map(Self.read) ?? Data(),
             timeout: request.timeoutInterval
-        ))
+        )
+        // All requests of all tests start on one thread: a script that holds one would hold every other
+        Thread.detachNewThread { self.send(server.answer(asked), from: url, to: client) }
+    }
+
+    private func send(_ reply: ScriptedServer.Reply, from url: URL, to client: any URLProtocolClient) {
         func respond(_ status: Int, _ headers: [String: String], _ parts: [Data]) {
             let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
             client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
