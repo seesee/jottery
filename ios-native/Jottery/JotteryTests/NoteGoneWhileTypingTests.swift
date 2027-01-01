@@ -412,8 +412,9 @@ struct NoteGoneWhileTypingTests {
     @Test(arguments: [true, false], [true, false])
     func aRestoreOverTheOpenNoteIsNotBlamedOnAnotherDevice(joined: Bool, isBinned: Bool) async throws {
         let (state, id) = try await app(joined: joined)
+        let untouched = try #require(state.noteRepo).create(content: "the same in the backup", key: key).id
         let flags = isBinned ? "deleted = 1, deleted_at = '2030-01-01T00:00:00.000Z'" : "locked = 1, locked_at = '2030-01-01T00:00:00.000Z'"
-        try TestVaults.execute(state, "UPDATE notes SET \(flags), modified_at = '2030-01-01T00:00:00.000Z'", [])
+        try TestVaults.execute(state, "UPDATE notes SET \(flags), modified_at = '2030-01-01T00:00:00.000Z' WHERE id = ?", [id])
         let backup = FileManager.default.temporaryDirectory.appendingPathComponent("jottery-open-note-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: backup) }
         // Names no key, so the vault's own is used
@@ -425,19 +426,22 @@ struct NoteGoneWhileTypingTests {
         )
         try TestVaults.execute(state, """
             UPDATE notes SET deleted = 0, deleted_at = NULL, locked = 0, locked_at = NULL, modified_at = '2026-01-01T00:00:00.000Z'
-            """, [])
+            WHERE id = ?
+            """, [id])
         try await state.loadNotes()
         let typed = try edit(id, "typed", state)
         #expect(try await state.restoreBackup(from: backup, password: "").notes == 1)
 
         #expect(state.saveEditorEdit(typed))
-        #expect(state.notes.contains { $0.id != id && $0.content == "typed" })
-        #expect(state.userErrorMessage == L.editorCannotChangeSavedAsNew)
+        let next = try #require(state.notes.first { $0.content == "typed" }?.id)
+        #expect(next != id && state.userErrorMessage == L.editorCannotChangeSavedAsNew)
         // Only of what it did itself
-        let next = try #require(state.notes.first { $0.id != id }?.id)
-        let more = try edit(next, "typed more", state)
-        try isDeletedElsewhere(next, state)
-        #expect(state.saveEditorEdit(more) && state.userErrorMessage == L.editorDeletedSavedAsNew)
+        for other in [next, untouched] {
+            state.userErrorMessage = nil
+            let more = try edit(other, "typed more", state)
+            try isDeletedElsewhere(other, state)
+            #expect(state.saveEditorEdit(more) && state.userErrorMessage == L.editorDeletedSavedAsNew)
+        }
     }
 
     /// All of it together: a sync stores the deletion while someone types.
