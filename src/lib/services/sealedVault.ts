@@ -86,11 +86,6 @@ export interface AccountSituation {
   highestGeneration: number;
 }
 
-/** The highest generation that this device knows of for this account, 0 for none */
-export async function seenGeneration(userId: string): Promise<number> {
-  return (await syncRepository.getSeenAccount(userId)).generation;
-}
-
 /**
  * Ask the server for the vault, and tell what that means for this device. The only place where it
  * is decided, for the sync as well as for whatever asks the person.

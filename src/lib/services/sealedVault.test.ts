@@ -20,7 +20,7 @@ import { noteService } from './noteService';
 import { deriveSyncKeys, unwrapSyncKey, wrapSyncKey } from './sealedFormat';
 import { startRun, SyncStopped } from './sealedRun';
 import { syncSealed } from './sealedSync';
-import { checkServerPassword, checkVault, putFirstKey, readSituation, rewrapSyncKey, seenGeneration, sendOwedKey } from './sealedVault';
+import { checkServerPassword, checkVault, putFirstKey, readSituation, rewrapSyncKey, sendOwedKey } from './sealedVault';
 import { startMoveIn, storedKeyOf, syncRepository } from './syncRepository';
 import { joinAtOnce } from '../../test/joinAtOnce';
 import { quickPasswords } from '../../test/movingVault';
@@ -35,6 +35,8 @@ let vault: JoinedVault;
 const theirs = () => vault.server.vaultOf(vault.account);
 const isKeyPut = ({ method, path }: FakeRequest) => method === 'PUT' && path === '/api/v2/vault/key';
 const keyPuts = () => vault.server.requests.filter(isKeyPut);
+/** The highest that this device knows of for an account, 0 for none */
+const seenGeneration = async (userId: string) => (await syncRepository.getSeenAccount(userId)).generation;
 const device = async () => (await syncRepository.getSealedDevice())!;
 const reasonOf = async (promise: Promise<unknown>) => {
   const error = await promise.then(() => { throw new Error('did not fail'); }, (thrown: unknown) => thrown);
