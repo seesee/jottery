@@ -30,9 +30,10 @@ export async function applySearch(run: SealedRun, id: string, body: SearchBody |
     const local = await searchAsLocal(run.keys, held);
     const { search, deletion } = held;
     const action = decidePull(local, remote);
-    // One from before there were tokens can differ under the same one, and so can its chain
+    // One from before there were tokens can differ under the same one, and so can its chain.
+    // And one that was lacked there has arrived since, with the answer lost
     if (search && local.state === 'live' && local.token === remote.token
-      && (action !== 'take' || body.type !== 'search' || (hasChainOf(search, local, remote) && await isSame(run, search, body)))) return undefined;
+      && (action !== 'take' || body.type !== 'search' || (!search.lackedToken && hasChainOf(search, local, remote) && await isSame(run, search, body)))) return undefined;
 
     const take = async (): Promise<Change | undefined> => {
       if (body.type !== 'search') return undefined;

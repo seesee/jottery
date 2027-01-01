@@ -666,6 +666,22 @@ describe('what goes up only because the account lacks it', () => {
     expect(await theirText(1)).toBe('typed');
   });
 
+  it('has no mark of that any more once the server took it, also if only a pull says so', async () => {
+    const marks = async () => [(await note(1))!, (await search(5))!].map(({ lackedToken, needsSync }) => [lackedToken, needsSync]);
+    const TAKEN = [[undefined, false], [undefined, false]];
+    await joined(await clean());
+    expect(await marks()).toEqual(TAKEN);
+
+    await closeVault();
+    vault = await oldVault();
+    await putRows(await clean());
+    // No push is ever answered. They go up one request after the other, and each sync ends with the first
+    vault.server.after = async ({ path }) => { if (path === '/api/v2/sync/push') throw new TypeError('lost'); return undefined; };
+    await join(PASSWORD);
+    for (let n = 0; n < 3; n++) await syncSealed(vault.account);
+    expect(await marks()).toEqual(TAKEN);
+  });
+
   it('in the state of a server that was put back, goes with a deletion, and into the bin if that knew another text', async () => {
     const chain = (n: number) => ({ hashChain: [hash(`note ${n}`), hash('before')] });
     await there(1, [hash('before')]);

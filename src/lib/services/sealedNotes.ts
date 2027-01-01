@@ -138,9 +138,10 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
           after: () => { keeps(replaced); shown(); },
         };
       }
-      // A flag from before there were tokens can differ under the same one, and so can its chain
+      // A flag from before there were tokens can differ under the same one, and so can its chain.
+      // And one that was lacked there has arrived since, with the answer lost
       const own = action === 'take' ? await ownBody(run, note) : undefined;
-      const isSame = own && hasChainOf(note, local, remote) && body.type === 'note' && contentsOf(own) === contentsOf(body) && flagsOf(own) === flagsOf(body)
+      const isSame = own && !note.lackedToken && hasChainOf(note, local, remote) && body.type === 'note' && contentsOf(own) === contentsOf(body) && flagsOf(own) === flagsOf(body)
         && !(run.isJoining && datesOf(own) !== datesOf(body)); // Nor did it move with every date
       if (action !== 'take' || body.type !== 'note' || isSame) {
         // Restored from a backup, it has no sync state. From here on the server is known to have had it
