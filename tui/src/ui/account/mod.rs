@@ -914,9 +914,7 @@ fn stop_moving(app: &mut App) {
             }
         }
         // It waits for an answer, so there is nothing to stop but that
-        Some(_) => {
-            end_stopped(app, StopReason::Locked.into(), None, false);
-        }
+        Some(_) => end_stopped(app, StopReason::Locked.into(), None, false),
         None => {}
     }
 }
