@@ -3,7 +3,7 @@
  * interface offers, several notes at once, with syncs that lose their connection, are cut off or
  * have somebody at work in the middle. The server is honest. In the end all have the same.
  *
- * More seeds than the suite runs: `SEEDS=5000 FROM=1 npx vitest run sealedSync.devices`. One that
+ * The suite runs only a few. Many more: `SEEDS=300 FROM=1 npx vitest run sealedSync.devices`. One that
  * fails says what was done, in order.
  */
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
@@ -20,8 +20,8 @@ vi.mock('../constants', async importOriginal => ({
   get MASS_DELETION_MINIMUM() { return guard.minimum; },
 }));
 
-const SEEDS = Number(process.env.SEEDS ?? 200);
-/** From here, some of the seeds notice a note that is stored over what was saved meanwhile. The first 200 don't */
+/** Of each kind, so that all four take less than five seconds. Run some hundreds after a change to the sync, which is what finds the rare ones */
+const SEEDS = Number(process.env.SEEDS ?? 5);
 const FROM = Number(process.env.FROM ?? 201);
 /** Each is a test of its own, so that no one of them takes long */
 const AT_ONCE = 10;

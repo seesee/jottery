@@ -2,6 +2,7 @@
  * A move with everything in it, stopped after each of its requests and each of its transactions,
  * as if the app was closed there, and then carried on by the same device or taken over by another.
  * Something else also happens at each point. They are counted in an undisturbed run, not listed here.
+ * Some take several seconds, as each has a whole account moved once or twice for every point.
  */
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
