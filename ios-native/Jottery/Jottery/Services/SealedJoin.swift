@@ -12,17 +12,17 @@ import GRDB
 /// What came of asking to join. `isIn`: whether this device is in the account all the same, by this try or an
 /// earlier one, and if only by a key that the account had before. Nothing of version 1 syncs then, and the next
 /// sync goes on with what is left, or `join` if that needs the key. If it isn't in, nothing has changed.
+/// `hasOwnKey`: this device holds the account's key itself, and can join with it (`SyncService.joinWithOwnKey`).
 enum SealedJoinAnswer: Sendable {
     /// Everything from before is held against what the account has. `sync` says what the sync that did so has
     /// done, and what else may be wrong. `passwordDiffers`: the account's password is another than this vault's
     /// (`KeyMark.changedElsewhere`).
     case joined(SealedSyncOutcome, passwordDiffers: Bool)
-    /// That of the account, which can have been given another key while this device joined. `hasOwnKey`: this
-    /// device holds the account's key itself, and can join with it (`SyncService.joinWithOwnKey`).
+    /// That of the account, which can have been given another key while this device joined.
     case needsPassword(hasOwnKey: Bool, isIn: Bool)
     case wrongPassword(hasOwnKey: Bool, isIn: Bool)
-    /// Nothing has changed. It can be asked for again.
-    case syncIsRunning
+    /// Nothing has changed by this try. It can be asked for again.
+    case syncIsRunning(isIn: Bool)
     /// `sync`: what the last one did, if it got to one.
     case stopped(SealedJoinStop, isIn: Bool, sync: SealedSyncOutcome?)
 }
@@ -35,7 +35,7 @@ enum SealedJoinStop: Error, Sendable {
     /// The connection doesn't say whose it is, and no key opens without that. Connecting again does.
     case unknownUser
     /// What the server has is no key that any password opens.
-    case unreadableKey
+    case unreadableKey(hasOwnKey: Bool)
     /// A fault of this client's, or of its database.
     case failed(any Error)
 
@@ -84,8 +84,8 @@ struct SealedJoiner: Sendable {
         case .needsUpgrade: return .stopped(.sync(.needsUpgrade))
         case .serverEmpty: return .stopped(.sync(.serverEmpty))
         }
-        guard let account = standing.vault, let there = account.key else { return .stopped(.unreadableKey) }
-        let own = standing.situation == .committed ? ownKey(named: there.id) : nil
+        guard let account = standing.vault, let there = account.key else { return .stopped(.unreadableKey(hasOwnKey: false)) }
+        let own = ownKey(for: standing)
         guard let lock = try EncryptionRepository(db: db).get() else { throw AppStateError.notInitialised }
 
         switch means {
@@ -103,7 +103,7 @@ struct SealedJoiner: Sendable {
                 guard let own, await lock.isOpened(with: password, giving: key) else { return .wrongPassword(hasOwnKey: own != nil) }
                 return try await confirm(own, standing, password, lock) ? nil : .wrongPassword(hasOwnKey: true)
             } catch is SealedDataError {
-                return .stopped(.unreadableKey)
+                return .stopped(.unreadableKey(hasOwnKey: own != nil))
             }
         case .ownKey(let password):
             guard let own else { return .needsPassword(hasOwnKey: false) }
@@ -117,8 +117,9 @@ struct SealedJoiner: Sendable {
     }
 
     /// Nil as well if it can't be read: then the account's password is the only way in.
-    private func ownKey(named id: String) -> PendingKey? {
-        (try? repository.pendingKey(key: key)).flatMap { $0.keyId == id ? $0 : nil }
+    func ownKey(for standing: SealedVaultService.Standing) -> PendingKey? {
+        guard standing.situation == .committed, let id = standing.vault?.key?.id else { return nil }
+        return (try? repository.pendingKey(key: key)).flatMap { $0.keyId == id ? $0 : nil }
     }
 
     /// See to it that the account's key opens with this vault's password, and join with it. Returns false if

@@ -251,6 +251,7 @@ extension SyncRepository {
             DELETE FROM sealed_move;
             DELETE FROM sealed_move_items;
             UPDATE notes SET is_brought = 0 WHERE is_brought != 0;
+            UPDATE notes SET lost_token = NULL WHERE lost_token IS NOT NULL;
             UPDATE saved_searches SET is_brought = 0 WHERE is_brought != 0;
             UPDATE note_deletions SET sent = 0 WHERE sent = 1;
             UPDATE note_versions SET sent = 0 WHERE sent = 1;

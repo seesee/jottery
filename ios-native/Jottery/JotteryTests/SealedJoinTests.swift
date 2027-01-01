@@ -20,7 +20,7 @@ struct SealedJoinTests {
             case .joined(let outcome, let differs): "joined\(differs ? ", another password" : "")\(outcome.error == nil ? "" : ", with an error")"
             case .needsPassword(let own, let isIn): "needs the password\(own ? ", has the key" : "")\(isIn ? ", is in" : "")"
             case .wrongPassword(let own, let isIn): "wrong password\(own ? ", has the key" : "")\(isIn ? ", is in" : "")"
-            case .syncIsRunning: "a sync is running"
+            case .syncIsRunning(let isIn): "a sync is running\(isIn ? ", is in" : "")"
             case .stopped(let stop, let isIn, _): "\(stop)\(isIn ? ", is in" : "")"
             }
         }
@@ -115,7 +115,7 @@ struct SealedJoinTests {
         }
         device.server.vault(of: device.account) { $0.write(text) }
         let before = try stored(device)
-        #expect(await joining(device) == "unreadableKey")
+        #expect(await joining(device) == "unreadableKey(hasOwnKey: false)")
         #expect(try stored(device) == before)
     }
 
@@ -199,7 +199,7 @@ struct SealedJoinTests {
         var arrived = came.stream.makeAsyncIterator()
         await arrived.next()
         #expect(try await device.service.sync().updatedIds.isEmpty)
-        #expect(Refusal(await device.service.join(password: SealedDevice.password)).description == "a sync is running")
+        #expect(Refusal(await device.service.join(password: SealedDevice.password)).description == "a sync is running, is in")
         let waiting = Task { try await device.service.syncAfterSetUp { _ in } }
         for _ in 0..<20 { go.signal() }
         #expect(Refusal(await joining.value).description == "joined")
@@ -367,6 +367,40 @@ struct SealedJoinTests {
         #expect(Refusal(await device.service.joinWithOwnKey()).description == "joined, another password")
         #expect(keyWrites(device) == 0)
         #expect(try device.sync.keyMark() == .changedElsewhere && device.sync.pendingKey(key: SealedDevice.key) == nil)
+    }
+
+    /// Nobody's password opens what is there, and this device's own key does.
+    @Test func anUnreadableKeyLeavesTheOwnOne() async throws {
+        let device = try withOwnKey(.first, on: MadeUp.thirdPassword, vaultsPassword: password, isKnown: false)
+        device.server.vault(of: device.account) { $0.write("no wrapped key") }
+        #expect(await joining(device) == "unreadableKey(hasOwnKey: true)")
+        #expect(Refusal(await device.service.joinWithOwnKey()).description == "joined, another password")
+    }
+
+    /// The account gets another key again and again while this device joins, the last one a key of its own.
+    @Test func anOwnKeyThatCameDuringTheJoiningIsNamed() async throws {
+        let device = try full()
+        let pulls = OSAllocatedUnfairLock(initialState: 0)
+        let others = (0..<3).map { _ in SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) } }
+        device.server.change {
+            $0.before = { request in
+                guard request.name == "v2/sync/pull" else { return nil }
+                let count = pulls.withLock { $0 += 1; return $0 }
+                guard count <= 3 else { return nil }
+                try? device.accountMoves(to: others[count - 1], generation: count + 1)
+                if count == 3 {
+                    let own = others[2]
+                    try? device.write {
+                        try SyncRepository.savePendingKey(
+                            PendingKey(purpose: .replace, syncKey: own, keyId: SyncKeys(syncKey: own).keyId, generation: 4, made: MadeKeys()),
+                            key: SealedDevice.key, lock: EncryptionRepository(db: device.db).lock(), in: $0
+                        )
+                    }
+                }
+                return nil
+            }
+        }
+        #expect(await joining(device) == "needs the password, has the key, is in")
     }
 
     @Test func theOtherDevicesPasswordJoinsWithAnOwnKeyToo() async throws {

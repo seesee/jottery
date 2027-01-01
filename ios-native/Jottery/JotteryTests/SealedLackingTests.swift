@@ -218,8 +218,76 @@ struct SealedLackingTests {
         device.server.change { $0.before = { _ in nil } }
         #expect(try device.stored(id)?.needsSync == true)
         try device.plantDeletion(id, chain: [Self.gone])
-        try await device.synced()
+        // The deletion wins, but the server had that text
+        #expect(try await device.synced().lostByServer == [id])
         #expect(try device.text(id) == "bin: more" && device.textOnServer(id) == "deleted")
+        try device.write(SyncRepository.beginFullPull)
+        #expect(try await device.synced().lostByServer.isEmpty)
+    }
+
+    /// The same with a server that was put back to what it had before. `binned`: when the note was put in the bin,
+    /// if it was: before this device saw the loss, or after.
+    @Test(arguments: ["not", "before", "after"]) func aStateThatTheServerLostIsNamedThoughADeletionWins(binned: String) async throws {
+        let device = try SealedDevice()
+        let id = try device.note("before")
+        try await device.synced()
+        let before = try #require(device.server.held("note", id, in: device.account))
+        let known = try #require(try device.stored(id)?.contentHash)
+        try device.edit(id, "after")
+        try await device.synced()
+        device.server.plant(before, in: device.account)
+        if binned == "before" { try device.notes.softDelete(id: id, key: SealedDevice.key) }
+        try await Self.withoutPush(device) { _ = try await device.syncing() }
+        #expect(try device.stored(id)?.lackedToken != nil)
+        if binned == "after" { try device.notes.softDelete(id: id, key: SealedDevice.key) }
+        try device.plantDeletion(id, chain: [Self.gone, known])
+        #expect(try await device.synced().lostByServer == [id])
+        #expect(try device.stored(id).map { try ChangeVault.opened($0.content) } == "after")
+    }
+
+    /// Of what this account never had, there's nothing to tell, though an earlier one had lost it.
+    @Test func whatTheAccountNeverHadIsNotNamed() async throws {
+        let (device, _, _) = try await Self.lacking()
+        try device.plantDeletion(Self.first, chain: [Self.gone])
+        #expect(try await device.synced().lostByServer.isEmpty)
+
+        let other = try SealedDevice()
+        let id = try other.note("text")
+        try await other.synced()
+        other.server.vault(of: other.account) { $0.items = [:] }
+        try await Self.withoutPush(other) {
+            try other.write(SyncRepository.beginFullPull)
+            _ = try await other.syncing()
+        }
+        try other.accountMoves()
+        try await Self.withoutPush(other) { _ = await other.service.join(password: SealedDevice.password) }
+        let keys = try SyncKeys(syncKey: ChangeVault.otherSyncKey)
+        let deletion = DeletionRecord(
+            kind: "note", id: id, deletedAt: "2026-05-03T10:00:00.000Z", token: Self.gone, chain: try NoteRecord.encoded([Self.gone])
+        )
+        let items = SealedItems(key: SealedDevice.key, keys: keys)
+        other.server.plant(WireItem(try items.outgoing(deletion).item), in: other.account)
+        #expect(try await other.synced().lostByServer.isEmpty)
+    }
+
+    // MARK: - Once the server has it
+
+    /// `isHeard`: whether the answer to the upload arrives, or the next sync has to find out.
+    @Test(arguments: [false, true]) func theMarkEndsAsTheServerTakesIt(isHeard: Bool) async throws {
+        let (device, search, _) = try await Self.lacking()
+        if !isHeard {
+            device.server.change { $0.after = { request, _ in request.name == "v2/sync/push" ? .failure(.networkConnectionLost) : nil } }
+            _ = try await device.syncing()
+            device.server.change { $0.after = { _, _ in nil } }
+        }
+        try await device.synced()
+        #expect(try device.stored(Self.first)?.lackedToken == nil && device.storedSearch(search)?.lackedToken == nil)
+        #expect(try device.stored(Self.first)?.needsSync == false && device.storedSearch(search)?.needsSync == false)
+
+        // So a loss after that is told, for a note in the bin too
+        try device.notes.softDelete(id: Self.first, key: SealedDevice.key)
+        try device.plantDeletion(Self.first, chain: [Self.gone])
+        #expect(try await device.synced().lostByServer == [Self.first])
     }
 
     // MARK: - After the account was left

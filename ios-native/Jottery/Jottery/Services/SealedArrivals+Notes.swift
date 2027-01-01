@@ -56,6 +56,9 @@ extension SealedArrivals {
             }
             // What is chosen in a conflict goes up on top of the side that it was with
             guard !isWaiting, let note, try push(note, local, over: remote) else { return }
+            if !isJoining, let had = note.isMarkedUnsent ? note.syncHash?.nonEmpty : local.token {
+                try db.execute(sql: "UPDATE notes SET lost_token = ? WHERE id = ? AND lacked_token = ?", arguments: [had, id, had])
+            }
             try markVersionsUnsent(of: id)
         case .conflict:
             guard let note, case .note(let theirs) = body else { return }
@@ -74,7 +77,7 @@ extension SealedArrivals {
             try markVersionsUnsent(of: id)
         case .delete:
             guard let note else { return }
-            if fate(of: note, local, remote) == .lost { nameAsLost(note) }
+            if fate(of: note, local, remote) == .lost { try nameAsLost(note) }
             try bin(note, remote)
         case .resendDeletion: try resend(deletion, local, over: remote)
         }
@@ -201,14 +204,20 @@ extension SealedArrivals {
         // It can be there already, and have been lost with the note
         try markVersionsUnsent(of: note.id)
         effects.hasMoreToPush = true
-        if fate == .lost { nameAsLost(note) }
+        if fate == .lost { try nameAsLost(note) }
     }
 
     /// Only what a server is known to have accepted. That isn't known of a state from a backup, and
-    /// what is here as this device joins was for another server. Of what the server lacks it was told before.
-    private mutating func nameAsLost(_ note: NoteRecord) {
-        if isJoining || note.lackedToken != nil { return }
-        if !note.isMarkedUnsent || note.syncHash?.nonEmpty != nil { effects.lostByServer.insert(note.id) }
+    /// what is here as this device joins was for another server. Nor is it of what the account merely lacks, unless
+    /// that was found to have had it: nobody was told then, as it was to go up again.
+    private mutating func nameAsLost(_ note: NoteRecord) throws {
+        if isJoining { return }
+        if let lacked = note.lackedToken {
+            let lost = try String.fetchOne(db, sql: "SELECT lost_token FROM notes WHERE id = ?", arguments: [note.id])
+            if lost == lacked { effects.lostByServer.insert(note.id) }
+        } else if !note.isMarkedUnsent || note.syncHash?.nonEmpty != nil {
+            effects.lostByServer.insert(note.id)
+        }
     }
 
     /// Whether nothing would change by storing what arrived, flags and all.

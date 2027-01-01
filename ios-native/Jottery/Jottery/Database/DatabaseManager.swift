@@ -374,6 +374,7 @@ final class DatabaseManager: Sendable {
         // `joining`: 'pull' while what was here before is held against what the account has, then null.
         // `is_brought`: whether the pull of that joining has brought the item.
         // `lacked_token`: the token of a state that is only unsent because the account lacks it.
+        // `lost_token`: the same, if the account had it before. It says so for as long as the two are equal.
         try db.execute(sql: """
             ALTER TABLE sealed_sync ADD COLUMN unrecorded INTEGER NOT NULL DEFAULT 0;
             ALTER TABLE sealed_sync ADD COLUMN key_updated_at TEXT;
@@ -386,6 +387,7 @@ final class DatabaseManager: Sendable {
             ALTER TABLE saved_searches ADD COLUMN is_brought INTEGER NOT NULL DEFAULT 0;
             ALTER TABLE notes ADD COLUMN lacked_token TEXT;
             ALTER TABLE saved_searches ADD COLUMN lacked_token TEXT;
+            ALTER TABLE notes ADD COLUMN lost_token TEXT;
             """)
 
         // `sealed_accounts` outlives the connection to an account: it's what gives away a server that was

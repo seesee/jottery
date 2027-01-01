@@ -282,6 +282,30 @@ struct SealedJoinItemsTests {
         #expect(try device.history(Self.id).allSatisfy { $0.reason != "pre-overwrite" })
     }
 
+    /// The same text with another chain and another date, while the note is open in the editor: nothing to ask about.
+    @Test(arguments: [false, true], [false, true])
+    func anOpenNoteTakesThemWithoutAQuestion(whileJoining: Bool, isTypedIn: Bool) async throws {
+        let device = try SealedDevice.before()
+        try device.old("the same", id: Self.id)
+        try device.plant(Self.id, "the same", chain: [Self.one, Self.zero])
+        if !whileJoining { try await device.joins() }
+        let chain = [Self.one, SealedDevice.hash("between"), Self.zero]
+        try device.plant(Self.id, "the same", chain: chain) { $0.modifiedAt = "2026-05-02T10:00:09.000Z" }
+        let isOver = OSAllocatedUnfairLock(initialState: !isTypedIn)
+        device.around.state.withLock {
+            $0.typing = { if !isOver.withLock({ let was = $0; $0 = true; return was }) { try? device.edit(Self.id, "typed") } }
+        }
+        try device.write { if !whileJoining { try SyncRepository.beginFullPull(in: $0) } }
+        let outcome = whileJoining ? try await device.joins() : try await device.synced()
+        #expect(try outcome.conflictNoteIds.isEmpty && device.conflict(Self.id) == nil)
+        // What was typed after the push goes with the next one
+        if isTypedIn { #expect(try await device.synced().conflictNoteIds.isEmpty) }
+        #expect(try device.text(Self.id) == (isTypedIn ? "typed" : "the same"))
+        #expect(try device.textOnServer(Self.id) == (isTypedIn ? "typed" : "the same"))
+        if !isTypedIn { #expect(try device.stored(Self.id)?.hashChain == NoteRecord.encoded(chain)) }
+        #expect(try device.stored(Self.id)?.needsSync == false && device.history(Self.id).allSatisfy { $0.reason != "pre-overwrite" })
+    }
+
     // MARK: - A deletion that doesn't say of what
 
     enum Since: String, CaseIterable, Sendable { case nothing, backAndBinned, backSentAndBinned, deleted }

@@ -56,11 +56,11 @@ extension SealedDevice {
     }
 
     /// The account got another key, and everything in it is gone but for what is planted after this.
-    func accountMoves(to syncKey: Data = ChangeVault.otherSyncKey, opensWith password: String = password) throws {
-        let text = try wrapped(syncKey, with: password, generation: 2)
+    func accountMoves(to syncKey: Data = ChangeVault.otherSyncKey, opensWith password: String = password, generation: Int = 2) throws {
+        let text = try wrapped(syncKey, with: password, generation: generation)
         let keyId = try SyncKeys(syncKey: syncKey).keyId
         server.vault(of: account) { vault in
-            (vault.generation, vault.keyId, vault.items) = (2, keyId, [:])
+            (vault.generation, vault.keyId, vault.items) = (generation, keyId, [:])
             vault.write(text)
         }
     }

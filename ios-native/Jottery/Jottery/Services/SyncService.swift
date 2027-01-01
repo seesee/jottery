@@ -204,7 +204,7 @@ actor SyncService {
     private func join(by means: SealedJoiner.Means) async -> SealedJoinAnswer {
         let isIn = { [syncRepo] in (try? syncRepo.isJoined()) == true }
         guard !isShutDown else { return .stopped(.sync(.locked), isIn: isIn(), sync: nil) }
-        guard !isSyncing else { return .syncIsRunning }
+        guard !isSyncing else { return .syncIsRunning(isIn: isIn()) }
         if let wait = retryNotBefore?.timeIntervalSinceNow, wait > 0 {
             return .stopped(.sync(.busy(retryAfter: wait)), isIn: isIn(), sync: nil)
         }
@@ -238,11 +238,15 @@ actor SyncService {
                 }
                 let outcome = try await runSealed()
                 if outcome.stop == .needsKey, tries < Self.joinTries { continue }
+                if outcome.stop == .needsKey {
+                    let hasOwnKey = (try? await vault.readSituation()).flatMap(joiner.ownKey) != nil
+                    return .needsPassword(hasOwnKey: hasOwnKey, isIn: isIn())
+                }
                 return try answer(after: outcome)
             }
             return .stopped(.sync(.moving), isIn: isIn(), sync: nil)
         } catch is SyncIsRunning {
-            return .syncIsRunning
+            return .syncIsRunning(isIn: isIn())
         } catch {
             noteFailure(error)
             return .stopped(SealedJoinStop(error), isIn: isIn(), sync: nil)
@@ -252,7 +256,6 @@ actor SyncService {
     private func answer(after outcome: SealedSyncOutcome) throws -> SealedJoinAnswer {
         if let error = outcome.error { noteFailure(error) }
         let isIn = try syncRepo.isJoined()
-        if outcome.stop == .needsKey { return .needsPassword(hasOwnKey: false, isIn: isIn) }
         guard try isIn && !syncRepo.isComparing() else {
             let stop = outcome.error.map(SealedJoinStop.init) ?? .sync(.left)
             return .stopped(stop, isIn: isIn, sync: outcome)

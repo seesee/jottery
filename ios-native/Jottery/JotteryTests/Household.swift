@@ -45,6 +45,9 @@ final class Household: @unchecked Sendable {
         let seen: Set<String>
         let date: Date?
         let other: String?
+        /// Another device held it as unsent then, if only because it never heard that its upload got through. That
+        /// outlives a deletion (rows 13 and 17 of docs/sync-rules-fixture.json).
+        let isUnsentElsewhere: Bool
     }
 
     enum Line { case good, bad, closes, busy }
@@ -1019,7 +1022,14 @@ final class Household: @unchecked Sendable {
 
     private func purged(_ name: String, _ member: Member, other: String? = nil) throws {
         let isIn = try member.device.sync.isJoined()
-        purges.append(Purge(name: name, by: member.name, seen: states[name]?[member.name] ?? [], date: isIn ? nil : Date(), other: other))
+        let isUnsentElsewhere = try members.contains { one in
+            guard one !== member else { return false }
+            return try notes(one).contains { "note \($0.id)" == name && $0.isMarkedUnsent && !$0.isOnlyLacked && !$0.onlyBinned }
+        }
+        purges.append(Purge(
+            name: name, by: member.name, seen: states[name]?[member.name] ?? [], date: isIn ? nil : Date(), other: other,
+            isUnsentElsewhere: isUnsentElsewhere
+        ))
     }
 
     private func tags(sealed text: String) throws -> String {
@@ -1059,6 +1069,10 @@ final class Household: @unchecked Sendable {
             var unseen = (states[purge.name] ?? [:]).values.reduce(into: Set<String>()) { $0.formUnion($1) }.subtracting(purge.seen)
             // The dates decide, and being put in the bin before that is no reason for it to come back
             if purge.date != nil { unseen = unseen.filter { !$0.hasSuffix(Self.binned) } }
+            if unseen.isEmpty, purge.isUnsentElsewhere {
+                Self.count("allowed: back from a device that held it as unsent when it was deleted")
+                return nil
+            }
             if unseen.isEmpty { return "\(purge.name), deleted by \(purge.by), who had seen \(purge.seen), and there is \(there[purge.name]!)" }
             Self.count("allowed: back with a change that who deleted it hadn't seen")
             return nil

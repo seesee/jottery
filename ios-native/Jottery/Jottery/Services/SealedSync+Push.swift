@@ -212,8 +212,11 @@ extension SealedSync {
                 guard try cleanToken(of: id, in: db) == token else { return }
                 guard let found else {
                     try db.execute(
-                        sql: "UPDATE notes SET needs_sync = 1, sync_hash = NULL, content_hash = ?, lacked_token = ? WHERE id = ?",
-                        arguments: [token, token, id]
+                        sql: """
+                            UPDATE notes SET needs_sync = 1, sync_hash = NULL, content_hash = ?, lacked_token = ?, lost_token = ?
+                            WHERE id = ?
+                            """,
+                        arguments: [token, token, token, id]
                     )
                     try db.execute(sql: "UPDATE note_versions SET sent = 0 WHERE note_id = ?", arguments: [id])
                     effects.hasMoreToPush = true
