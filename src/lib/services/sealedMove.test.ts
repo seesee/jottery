@@ -683,6 +683,7 @@ describe('a move that isn\'t this device\'s any more', () => {
     // And back
     expect(await upgrade({ takeOver: true })).toMatchObject({ state: 'inProgress' });
     world.server.forgetActivity(world.account);
+    expect(await upgrade()).toMatchObject({ state: 'inProgress' }); // it isn't taken unasked
     expect(await upgrade({ takeOver: true })).toMatchObject(done);
     await expectMoved(world);
   });
