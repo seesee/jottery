@@ -60,9 +60,12 @@ CREATE TABLE owed_keys (
 );
 
 -- Hashes of the last 20 wrapped keys that this device made, each stored before it's sent, so that
--- it knows its own on the server. Not the texts: they'd open with passwords that were given up.
+-- it knows its own on the server, and the vault that each is for. Only of those that were made with
+-- this vault's own password. Not the texts: they'd open with passwords that were given up.
 CREATE TABLE own_wrappings (
     number INTEGER PRIMARY KEY AUTOINCREMENT,
+    generation INTEGER NOT NULL,
+    key_id TEXT NOT NULL,
     hash TEXT NOT NULL
 );
 

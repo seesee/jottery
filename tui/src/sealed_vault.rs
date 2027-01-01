@@ -503,17 +503,17 @@ impl<'a> AccountVault<'a> {
                 .map_or_else(generate_sync_key, |pending| pending.sync_key);
             let wrapped = wrap_sync_key(&sync_key, password, &user_id, generation)?;
             let pending = PendingKey { user_id, purpose: KeyPurpose::First, sync_key, generation, move_id: None };
+            let vault = VaultRef { generation, key_id: pending.key_id() };
             let is_stored = self.store(|| {
                 if sealed.pending_key_id(&pending.user_id)? != id_before {
                     return Ok(false); // Another copy of the program is at it too
                 }
                 self.require_envelope(&envelope)?;
                 sealed.save_pending_key(&pending, self.local_key)?;
-                sealed.remember_wrapping(&wrapped)?;
+                sealed.remember_wrapping(&vault, &wrapped)?;
                 Ok(true)
             })?;
             if is_stored {
-                let vault = VaultRef { generation, key_id: pending.key_id() };
                 return Ok((pending, Wrapping { vault, wrapped_key: wrapped, envelope }));
             }
         }
@@ -588,8 +588,8 @@ impl<'a> AccountVault<'a> {
                 let is_current = Envelope::now(self.conn)? == wrapping.envelope;
                 if is_current {
                     // The one that is there first, so that it isn't forgotten before this one
-                    sealed.remember_wrapping(&key.wrapped_key)?;
-                    sealed.remember_wrapping(&wrapping.wrapped_key)?;
+                    sealed.remember_wrapping(&vault, &key.wrapped_key)?;
+                    sealed.remember_wrapping(&vault, &wrapping.wrapped_key)?;
                 }
                 Ok(is_current)
             })?;
@@ -619,11 +619,12 @@ impl<'a> AccountVault<'a> {
             return Ok(None);
         };
         let sealed = self.sealed();
+        let vault = VaultRef { generation: *generation, key_id: key.key_id.clone() };
         let opened = self.store(|| {
             if !sealed.is_own_wrapping(&key.wrapped_key)? {
-                sealed.drop_owed_to(&VaultRef { generation: *generation, key_id: key.key_id.clone() })?;
+                sealed.drop_owed_to(&vault)?;
             }
-            Ok(if sealed.is_last_wrapping(&key.wrapped_key)? { OpenedWith::Own(Envelope::now(self.conn)?) } else { OpenedWith::Another })
+            Ok(if sealed.is_last_wrapping(&vault, &key.wrapped_key)? { OpenedWith::Own(Envelope::now(self.conn)?) } else { OpenedWith::Another })
         })?;
         Ok(Some(AccountKey::of(pending.sync_key, *generation, Some(key.updated_at.clone()), opened)))
     }
@@ -723,7 +724,7 @@ impl<'a> AccountVault<'a> {
         }
         if self.read(|| sealed.is_own_wrapping(&key.wrapped_key))? {
             self.store(|| {
-                sealed.remember_wrapping(&key.wrapped_key)?;
+                sealed.remember_wrapping(&owed.vault, &key.wrapped_key)?;
                 sealed.owe_over_earlier(owed, &key.updated_at)
             })?;
             return Ok(KeySent::StillOwed);

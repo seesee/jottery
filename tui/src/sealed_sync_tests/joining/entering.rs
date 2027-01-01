@@ -12,7 +12,9 @@ use super::vault::{assert_joined, join, joiner, key_of, old, old_device, old_dev
 use crate::change_tests::vault::token;
 use crate::crypto::sealed::{generate_sync_key, wrap_sync_key};
 use crate::db::Database;
+use crate::repository::sealed_key::{KeyPurpose, PendingKey};
 use crate::repository::sync::SyncRepository;
+use crate::sealed_client::VaultRef;
 use crate::sealed_sync::lock;
 use crate::sealed_sync::run::StopReason;
 use crate::sealed_sync::{join as join_by_password, join_with, join_with_own_key, JoinResult, Joiner};
@@ -314,14 +316,46 @@ fn an_own_key_under_this_vault_s_password_is_said_to_be_that() {
             let key = device.sealed().pending_key(&device.account.user_id, &device.key).unwrap().unwrap().sync_key;
             let wrapped = wrap_sync_key(&key, &older, &device.account.user_id, 1).unwrap();
             let now = server.vault(&device.account, |vault| std::mem::replace(&mut vault.wrapped_key, wrapped.clone()));
-            device.sealed().remember_wrapping(&wrapped).unwrap();
-            device.sealed().remember_wrapping(&now).unwrap();
+            let vault = device.sealed().vault_to_come().unwrap().unwrap();
+            device.sealed().remember_wrapping(&vault, &wrapped).unwrap();
+            device.sealed().remember_wrapping(&vault, &now).unwrap();
         }
         server.seen();
         let result = join_unasked(&device);
         assert_eq!((has_other_password(&result), is_untold(&device)), (is_older, is_older), "older: {is_older}");
         assert_eq!(key_writes(&server), 0);
     }
+}
+
+/// The one that it wrapped last can be for the vault that it's leaving: an answer there was lost, so it
+/// finds its own text again. What it has of the other vault is still the password of now.
+#[test]
+fn a_wrapping_for_the_vault_before_makes_no_other_password_of_this_one() {
+    let account = Account::new();
+    let old = Old { device: old_device(&account), account };
+    join(&old.account, &old.device);
+    let (device, server, user_id) = (&old.device, &old.account.server, old.account.on_server.user_id.clone());
+    let (sync_key, generation) = (generate_sync_key(), old.account.on_server.generation + 1);
+    let pending = PendingKey { user_id: user_id.clone(), purpose: KeyPurpose::Replace, sync_key, generation, move_id: Some(made_up()) };
+    device.sealed().save_pending_key(&pending, &device.key).unwrap();
+
+    server.after(|seen, answer| if seen.is("PUT vault/key") { Answer::lost() } else { answer });
+    change_password(device, &made_up());
+    server.behave();
+    assert_eq!(change_password(device, &made_up()), None);
+    // The move goes through, with the key as the password of now has wrapped it
+    let vault = VaultRef { generation, key_id: pending.key_id() };
+    let wrapped = device.sealed().owed_key(&vault).unwrap().unwrap().wrapped_key;
+    device.sealed().drop_owed_to(&vault).unwrap();
+    server.vault(&old.account.on_server, |there| {
+        there.empty(0);
+        (there.state, there.generation, there.key_id) = (State::Ready, generation, vault.key_id);
+        there.wrap(&wrapped);
+    });
+    server.seen();
+    let result = join_unasked(device);
+    assert!(!has_other_password(&result) && !is_untold(device));
+    assert_eq!(key_writes(server), 0);
 }
 
 /// Another device joined with that key and has changed the password since.

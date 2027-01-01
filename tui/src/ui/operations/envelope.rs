@@ -636,8 +636,12 @@ fn send_sealed_key(app: &mut App, password: &str, master_key: &[u8; 32]) -> Resu
     match sent {
         Ok(KeySent::PasswordElsewhere) => app.error = super::sealed::take_password_notice(app),
         // The next sync says what else there is to it. A server that is old or behind is still owed it
-        Ok(_) => {
-            if SealedSyncRepository::new(db.connection()).owes_keys()? {
+        Ok(sent) => {
+            // What is owed to a key that is to be the account's goes up with the move, unless the
+            // account has that key by now
+            let sealed = SealedSyncRepository::new(db.connection());
+            let has_moved = matches!(sent, KeySent::VaultChanged(_));
+            if sealed.owed_to_own_vault()?.is_some() || has_moved && sealed.owes_keys()? {
                 app.error = Some(t!("envelope.server_update_pending").to_string());
             }
         }

@@ -147,12 +147,19 @@ impl SealedSyncRepository<'_> {
         Ok(())
     }
 
-    /// Remember a wrapped key that this device has made. This goes before sending it, in one
-    /// transaction with what it is sent for. One that it knows already is the last one again.
-    pub fn remember_wrapping(&self, wrapped_key: &str) -> Result<()> {
+    /// Remember a key of a vault that this device has wrapped with its own password. This goes before
+    /// sending it, in one transaction with what it is sent for. One that it knows already is the last
+    /// one again.
+    ///
+    /// Never one that was wrapped with any other password: what is remembered and doesn't open is
+    /// taken for an older one of this device's, and wrapped again with the password of now.
+    pub fn remember_wrapping(&self, vault: &VaultRef, wrapped_key: &str) -> Result<()> {
         let hash = hash_of(wrapped_key);
         self.conn.execute("DELETE FROM own_wrappings WHERE hash = ?1", params![hash])?;
-        self.conn.execute("INSERT INTO own_wrappings (hash) VALUES (?1)", params![hash])?;
+        self.conn.execute(
+            "INSERT INTO own_wrappings (generation, key_id, hash) VALUES (?1, ?2, ?3)",
+            params![i64::try_from(vault.generation)?, vault.key_id, hash],
+        )?;
         self.conn.execute(
             "DELETE FROM own_wrappings WHERE number NOT IN (SELECT number FROM own_wrappings ORDER BY number DESC LIMIT ?1)",
             params![OWN_WRAPPINGS],
@@ -167,17 +174,21 @@ impl SealedSyncRepository<'_> {
         )?)
     }
 
-    /// Whether it's the very last one that this device made
-    pub fn is_last_wrapping(&self, wrapped_key: &str) -> Result<bool> {
+    /// Whether it's the very last one that this device made for that vault
+    pub fn is_last_wrapping(&self, vault: &VaultRef, wrapped_key: &str) -> Result<bool> {
         let last: Option<String> = self.conn
-            .query_row("SELECT hash FROM own_wrappings ORDER BY number DESC LIMIT 1", [], |row| row.get(0))
+            .query_row(
+                "SELECT hash FROM own_wrappings WHERE generation = ?1 AND key_id = ?2 ORDER BY number DESC LIMIT 1",
+                params![i64::try_from(vault.generation)?, vault.key_id],
+                |row| row.get(0),
+            )
             .optional()?;
         Ok(last.is_some_and(|last| last == hash_of(wrapped_key)))
     }
 
     /// Store what the server is to hold from now on for a vault, in place of what it was owed before.
     pub fn owe_key(&self, vault: &VaultRef, wrapped_key: &str, key_updated_at: Option<&str>) -> Result<()> {
-        self.remember_wrapping(wrapped_key)?;
+        self.remember_wrapping(vault, wrapped_key)?;
         self.conn.execute(
             "INSERT OR REPLACE INTO owed_keys (generation, key_id, wrapped_key, key_updated_at) VALUES (?1, ?2, ?3, ?4)",
             params![i64::try_from(vault.generation)?, vault.key_id, wrapped_key, key_updated_at],

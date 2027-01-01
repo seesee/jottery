@@ -16,7 +16,7 @@ use crate::db::Database;
 use crate::repository::{atomically, sealed::SealedSyncRepository};
 use crate::repository::sealed_key::{KeyPurpose, PendingKey};
 use crate::repository::sync::SyncRepository;
-use crate::sealed_client::SealedSyncError;
+use crate::sealed_client::{SealedSyncError, VaultRef};
 use crate::sealed_join_rules::Situation;
 use crate::sealed_sync::run::{stop_for, Point, StopReason};
 use crate::sealed_vault::{owe_key, AccountKey, AccountVault, FirstKey, KeyOwed, KeySent, OpenedWith, Over, PasswordChanged, Reading};
@@ -1082,8 +1082,9 @@ fn a_wrapping_is_remembered_before_it_is_sent() {
 fn a_device_knows_its_last_twenty_wrappings() {
     let (_account, device) = joined();
     let made: Vec<String> = (0..22).map(|number| format!("made {number}")).collect();
+    let vault = VaultRef { generation: 2, key_id: super::server::KEY_ID.to_string() };
     for text in &made {
-        device.sealed().remember_wrapping(text).unwrap();
+        device.sealed().remember_wrapping(&vault, text).unwrap();
     }
     let known: Vec<bool> = made.iter().map(|text| device.sealed().is_own_wrapping(text).unwrap()).collect();
     assert_eq!(known, (0..22).map(|number| number >= 2).collect::<Vec<_>>());
@@ -1116,7 +1117,7 @@ fn a_password_that_changes_while_the_key_is_wrapped_is_not_undone() {
     device.conn().execute("UPDATE pending_key SET generation = 3", []).unwrap();
     server.vault(&device.account, |vault| vault.generation = 3);
     let wrapped = wrap_sync_key(&device.sealed().pending_key(&device.account.user_id, &device.key).unwrap().unwrap().sync_key, &first, &device.account.user_id, 3).unwrap();
-    device.sealed().remember_wrapping(&wrapped).unwrap();
+    device.sealed().remember_wrapping(&device.sealed().vault_to_come().unwrap().unwrap(), &wrapped).unwrap();
     server.vault(&device.account, |vault| vault.wrap(&wrapped));
     set_local_password(&device, &before);
     device.conn().execute("UPDATE sealed_accounts SET generation = 1", []).unwrap();
@@ -1202,7 +1203,7 @@ fn a_key_is_wrapped_once_for_each_call() {
     set_local_password(&device, &now);
     server.before(|seen| seen.is("PUT vault/key").then(|| Answer::coded(409, "key_changed")));
     for number in 0..18 {
-        device.sealed().remember_wrapping(&format!("made {number}")).unwrap();
+        device.sealed().remember_wrapping(&device.sealed().vault_to_come().unwrap().unwrap(), &format!("made {number}")).unwrap();
     }
     for _ in 0..3 {
         server.seen();
