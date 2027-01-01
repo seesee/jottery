@@ -344,7 +344,8 @@ export class Household {
     this.say(`  ${isClosed ? 'closed' : end}`);
     if (isClosed) await this.startAgain();
     else this.judgeMove(outcome, how);
-    await this.excuseStrays();
+    // A move ends with a joining, and can be closed right after that
+    await (await this.isIn() ? this.excuseFilesFromBefore() : this.excuseStrays());
     await this.lookAtTexts();
     if (!isClosed) await this.follow();
     if (how !== 'given up') return;

@@ -956,6 +956,25 @@ describe('the person', () => {
       await expectMoved(world);
     });
 
+    it('but the commit gets there only once it was asked: the key is kept', async () => {
+      world.old.blobs.delete(ID(44));
+      const { fetch } = world.server;
+      let commit: (() => Promise<Response>) | undefined;
+      vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        if (!String(url).endsWith('/commit')) return fetch(url, init);
+        commit ??= () => fetch(url, { ...init, signal: undefined });
+        throw new TypeError('offline');
+      });
+      expect(await upgrade()).toMatchObject({ state: 'stopped', reason: 'offline' });
+      vi.stubGlobal('fetch', fetch);
+      const record = (await syncRepository.getMove())!;
+      onceBefore(world, isEnd, async () => { expect((await commit!()).status).toBe(200); });
+      expect(await giveUpMove(record.moveId!, pace)).toEqual({ state: 'committed' });
+      expect(await syncRepository.getMove()).toMatchObject({ keyId: record.keyId });
+      expect(await upgrade()).toMatchObject(done);
+      await expectMoved(world);
+    });
+
     it('but the server can\'t be had: everything is kept', async () => {
       const moveId = await stopHalfway();
       const before = await rowsLeft();
