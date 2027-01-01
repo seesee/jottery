@@ -1100,16 +1100,33 @@ struct SealedVaultTests {
         #expect(try device.sync.owedKey() == nil && wrappedOwedOfPending(device) == nil && device.sync.keyMark() == nil)
     }
 
-    /// The account has neither of this device's keys, so there's no later for it to promise.
-    @Test func nothingIsPromisedToAnAccountWithAThirdKey() async throws {
-        let device = try SealedDevice()
-        try await device.synced()
+    /// The account has neither of this device's keys, or is empty and there is none to come. There's no later
+    /// to promise it then.
+    @Test(arguments: [true, false]) func nothingIsPromisedToAnAccountThatGetsNoKey(isEmpty: Bool) async throws {
+        let device = try isEmpty ? await emptiedAccount() : SealedDevice()
+        if !isEmpty { try await device.synced() }
         let state = try await app(device)
-        try device.pend(ChangeVault.otherSyncKey, .replace, generation: 2)
-        let id = try SyncKeys(syncKey: WrappedSyncKey.generate()).keyId
-        device.server.vault(of: device.account) { ($0.generation, $0.keyId) = (2, id) }
+        if !isEmpty {
+            try device.pend(ChangeVault.otherSyncKey, .replace, generation: 2)
+            let id = try SyncKeys(syncKey: WrappedSyncKey.generate()).keyId
+            device.server.vault(of: device.account) { ($0.generation, $0.keyId) = (2, id) }
+        }
         try await change(state)
         #expect(state.sealedKeySending == .vaultChanged && state.userErrorMessage == nil)
+    }
+
+    /// The vault was asked about the pending key, and there's another one by the time that it answers.
+    @Test func aVaultThatNamesAnotherKeyIsNotTakenForThePendingOnes() async throws {
+        let device = try await firstKeyWithoutAReply()
+        let service = try await device.service.sealedVault()
+        let standing = try await service.readSituation()
+        #expect(standing.situation == .committed)
+        try device.pend(ChangeVault.otherSyncKey, .first, generation: 1)
+        let (there, before) = (device.server.vault(of: device.account).wrappedKey, writes(device).count)
+        guard case .notEmpty = try await service.confirmPendingKey(
+            standing, password: MadeUp.nextPassword, lock: EncryptionRepository(db: device.db).lock()
+        ) else { Issue.record("it's the key of before"); return }
+        #expect(device.server.vault(of: device.account).wrappedKey == there && writes(device).count == before)
     }
 
     /// That the account's key can't be read is no reason to forget the one that takes its place.
