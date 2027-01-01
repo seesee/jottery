@@ -19,6 +19,9 @@ struct AccountCardTests {
     private static let offered = AccountNeed.upgrade(.init(isNew: false, neverSynced: false))
     private static let asked = AccountNeed.password(Asked(why: .replaced, isIn: true, hasOwnKey: false))
     private static let running = MoveView(kind: .upgrade, step: .running(.init()))
+    private static func stopped(_ known: MoveView.Stopped.Known, of kind: MoveKind = .upgrade) -> MoveView {
+        MoveView(kind: kind, step: .stopped(.init(reason: .offline, known: known)))
+    }
 
     private struct Case {
         let state: State
@@ -36,6 +39,13 @@ struct AccountCardTests {
         // It isn't said that it isn't finished
         Case(state: State(need: .unfinished(.upgrade, mayBeDone: true)),
              top: ["move.uncertainTitle | carryOn"], settings: ["move.uncertainTitle | carryOn"]),
+        // Hidden, a move that waits says what isn't finished, and not only what was in its way
+        Case(state: State(move: stopped(.isKept), need: .unfinished(.upgrade, mayBeDone: false)),
+             top: ["move.unfinishedUpgrade | move.show"], settings: ["move.unfinishedUpgrade | move.show"]),
+        Case(state: State(move: stopped(.isKept, of: .replaceKey)), top: ["move.unfinishedReplace | move.show"],
+             settings: ["move.unfinishedReplace | move.show"]),
+        Case(state: State(move: stopped(.mayBeDone)), top: ["move.uncertainTitle | move.show"], settings: ["move.uncertainTitle | move.show"]),
+        Case(state: State(move: stopped(.nothing)), top: ["stop.offline.title | move.show"], settings: ["stop.offline.title | move.show"]),
         // The sync that stopped over it says no more than the question
         Case(state: State(need: asked, stopped: .needsKey), top: ["join.title | join.enter"], settings: ["join.title | join.enter"]),
         Case(state: State(need: .emptied(isPaused: false), stopped: .emptied), top: ["emptied.title | emptied.keepPaused | emptied.upload"],

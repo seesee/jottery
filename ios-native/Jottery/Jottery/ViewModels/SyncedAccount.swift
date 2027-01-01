@@ -266,11 +266,13 @@ final class SyncedAccount {
 
     private func lookNow(password: String? = nil) async -> AccountNeed {
         let begun = session
+        let before = unsettledMove()
         do {
             let asker = try await asker()
             let found = try await self.need(asker, try await asker.vault.readSituation(), password)
             guard session == begun else { return .nothing }
             (need, hasAnswer) = (found, true)
+            tellIfDone(before)
             return found
         } catch {
             guard session == begun else { return .nothing }

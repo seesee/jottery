@@ -173,6 +173,33 @@ struct SyncedAccountMoveTests {
         #expect(later.account.moveSaid == "done" && later.account.need == .nothing)
     }
 
+    /// Hidden, it went on being called uncertain after it was known to be done, beside notes that sync.
+    @Test("A hidden upgrade whose end the next sync finds is never said to be done", arguments: [true, false])
+    func foundDoneByASync(isReplacing: Bool) async throws {
+        let app = isReplacing ? try await AccountApp(.toReplace()) : try await upgrading()
+        await app.account.look()
+        await app.device.losesTheReply {
+            _ = await app.account.startMove(isReplacing ? .replaceKey : .upgrade, password: Quick.password)
+            await app.isIdle()
+            return MoveOutcome(result: .stopped(.sync(.offline), mayBeDone: true), copiedNoteIds: [])
+        }
+        #expect(app.account.moveSaid == "stopped: offline, mayBeDone")
+        #expect(app.account.topCard?.title == AccountWords(.moveUncertainTitle))
+        app.device.isHonest()
+        for _ in 1...2 {
+            await app.state.triggerSync()
+            _ = await app.account.following?.value
+            await app.isIdle()
+        }
+        // The phone isn't in without the password, but no longer uncertain
+        #expect(app.account.moveSaid == "stopped: needsKey, isDone" && app.account.topCard?.body == [AccountWords(.moveSwitched)])
+        #expect(app.account.nextDialogue == .password)
+        _ = await app.account.startJoining(Quick.password).value
+        await app.isIdle()
+        #expect(app.account.moveSaid == "done" && app.account.need == .nothing)
+        #expect(app.account.topCard?.title == AccountWords(isReplacing ? .moveReplaceDone : .moveUpgradeDone))
+    }
+
     /// The answer to the commit was lost, and later the connection too, once the switch was found.
     @Test("The server has switched, but this phone isn't in yet: nobody is told that all is done, nor that nothing has happened")
     func cutOffAfterTheSwitch() async throws {

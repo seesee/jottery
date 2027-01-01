@@ -42,7 +42,7 @@ struct AccountCard: Equatable, Identifiable {
 
     let id: Kind
     let tone: Tone
-    let title: AccountWords
+    var title: AccountWords
     var body: [AccountWords] = []
     /// The last one is what most people want. One that is safe to press by mistake comes first.
     var buttons: [Button] = []
@@ -125,6 +125,11 @@ extension AccountCard {
         switch move.step {
         case .running: card.body = [AccountWords(.moveWaits)]
         case .gaveUp: card.buttons = [Button(deed: .dismissMove, label: .close)]
+        // Hidden, it says what waits, and then what was in its way: that can have gone by since
+        case .stopped(let stopped) where [.isKept, .mayBeDone].contains(stopped.known):
+            card.title = AccountWords(unfinishedWords(move.kind, mayBeDone: stopped.known == .mayBeDone).title)
+            card.body = [AccountWords(move.title)]
+        case .stopped(let stopped) where stopped.known == .isDone: card.body = [AccountWords(.moveSwitched)]
         default: break
         }
         if move.passwordChanged { card.body.append(AccountWords(.movePasswordChanged)) }

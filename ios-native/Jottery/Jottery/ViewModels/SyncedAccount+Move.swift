@@ -58,7 +58,7 @@ struct MoveView: Equatable {
             case nothing
         }
 
-        let reason: StopReason
+        var reason: StopReason
         var known = Known.nothing
         var wasGivingUp = false
         var copyBytes: Int?
@@ -167,15 +167,9 @@ extension SyncedAccount {
     /// was under way. Returns whether version 1's upkeep of the account's key would only be in the way.
     func followUp(password: String?) async -> Bool {
         let begun = session
-        let record = try? app.syncRepo?.moveRecord()
-        let leftBehind = record == nil ? 0 : (try? app.syncRepo?.countLeftBehind()) ?? 0
         let need = await look(password: password)
         guard begun == session else { return true }
         let isJoined = (try? app.syncRepo?.isJoined()) == true
-        // The app was closed as the server switched, and this device has just followed: that is the end of it
-        if let kind = record?.kind, need == .nothing, current == nil, isJoined, case .some(.none) = try? app.syncRepo?.moveRecord() {
-            move = MoveView(kind: kind, step: .done(MoveView.Done(leftBehind: leftBehind)))
-        }
         // Unless the person had stopped it, or the server can't be had just now
         if hasAnswer, case .unfinished(let kind, _) = need, let password, current == nil, (try? app.syncRepo?.accountNotes())?.isMoveStopped == false {
             begin(Moving(kind, password: password))
@@ -184,6 +178,28 @@ extension SyncedAccount {
         case .password, .emptied, .behind, .oldServer: true
         default: isJoined
         }
+    }
+
+    /// What was under way as a look at the account began.
+    func unsettledMove() -> (kind: MoveKind, leftBehind: Int)? {
+        if current == nil, let kind = (try? app.syncRepo?.moveRecord())?.kind {
+            return (kind, (try? app.syncRepo?.countLeftBehind()) ?? 0)
+        }
+        // This device no longer has a record of it
+        guard let move, case .stopped(let stopped) = move.step, [.mayBeDone, .isDone].contains(stopped.known) else { return nil }
+        return (move.kind, 0)
+    }
+
+    /// The app was closed, or the answer lost, as the server switched, and this device has followed since: that is the end of it,
+    /// whatever the move could say as it ended. If this device still needs the password for that, the switch is certain at least.
+    func tellIfDone(_ before: (kind: MoveKind, leftBehind: Int)?) {
+        if current == nil, case .password(let asked) = need, asked.why == .own, case .stopped(var stopped) = move?.step {
+            (stopped.reason, stopped.known) = (.needsKey, .isDone)
+            move?.step = .stopped(stopped)
+        }
+        guard let before, need == .nothing, current == nil, (try? app.syncRepo?.isJoined()) == true,
+              case .some(.none) = try? app.syncRepo?.moveRecord() else { return }
+        move = MoveView(kind: before.kind, step: .done(MoveView.Done(leftBehind: before.leftBehind)))
     }
 
     // MARK: - Running
