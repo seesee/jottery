@@ -48,6 +48,8 @@ pub struct Named {
     pub had: BTreeSet<String>,
     /// The key that the account had, and this device too, when this one's password was changed
     pub changed_for: Option<String>,
+    /// It is moving the account at this moment
+    pub is_moving: bool,
 }
 
 impl Household {
@@ -93,7 +95,7 @@ impl Household {
     /// The account stays under the password that somebody last named for it. A vault that gets another takes
     /// it along if that was the same one, or if the device is in the account by then, whatever it had.
     pub fn look_at_password(&self, home: &Home, named: Option<String>) {
-        if self.is_another_at_work(home) {
+        if self.is_another_moving(home) {
             return;
         }
         let (now, _) = self.read_password();
@@ -140,13 +142,13 @@ impl Household {
     }
 
     /// Then it can have given the account a new password that isn't noted yet. It is looked at when that one is done
-    fn is_another_at_work(&self, home: &Home) -> bool {
-        self.homes().iter().any(|other| !std::ptr::eq(&**other, home) && other.is_syncing.get())
+    fn is_another_moving(&self, home: &Home) -> bool {
+        self.homes().iter().any(|other| !std::ptr::eq(&**other, home) && other.named.borrow().is_moving)
     }
 
     /// By the password that the account has now
     pub fn join_by_password(&self, home: &Home) -> JoinResult {
-        let password = if self.is_another_at_work(home) { self.read_password().0 } else { self.account_password.borrow().clone() };
+        let password = if self.is_another_moving(home) { self.read_password().0 } else { self.account_password.borrow().clone() };
         joiner(&home.device, |joiner| join(joiner, Some(&password), &mut |_, _| {}))
     }
 
@@ -237,7 +239,9 @@ impl Household {
         home.is_syncing.set(true);
         let begun = self.comebacks.borrow_mut().now();
         let ask = Ask { purpose, password: password.clone(), new_password: new_password.clone(), take_over: true, agreed: Vec::new(), copy_notes: false };
+        home.named.borrow_mut().is_moving = true;
         let outcome = ask.at(&home.device, &Clockwork::default(), &mut |_| {});
+        home.named.borrow_mut().is_moving = false;
         home.is_syncing.set(false);
         Device::at_no_points();
         server.behave();
