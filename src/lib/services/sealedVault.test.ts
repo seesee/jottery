@@ -502,6 +502,16 @@ describe('a change of the password, once joined', () => {
     }
   });
 
+  it('twice over gives way to another device\'s too, even if that was seen in between', async () => {
+    offline();
+    await changePassword(PASSWORD, OTHER_PASSWORD);
+    online();
+    anotherPassword();
+    await readSituation();
+    expect(await changePassword(OTHER_PASSWORD, THIRD_PASSWORD)).toMatchObject({ passwordChangedElsewhere: true });
+    expect(theirs().wrappedKey).toBe('of another');
+  });
+
   it('made while the one before is being sent is sent after it, as what replaces that', async () => {
     vault.server.after = async () => {
       vault.server.after = undefined;
