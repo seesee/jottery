@@ -78,6 +78,8 @@ interface Typed {
   overLater?: 'a sitting that the app ended' | 'another device\'s sitting' | 'a version that went with a lost device';
   /** The notes that had it in their history on some device. Nothing may take it out again but their deletion */
   inHistoryOf: Set<string>;
+  /** Those, and the notes that said it */
+  seenIn: Set<string>;
   /** Its note went from the device where it was typed, and was the note's text there, without anybody there deleting it */
   isTaken: boolean;
   /**
@@ -463,7 +465,7 @@ export class Household {
 
   /** Text that is like no other */
   private text(): Typed {
-    const typed: Typed = { mark: `<${++this.count}>`, at: this.clock, by: this.device.name, isSaved: false, isUnsaved: false, isCutOff: false, inHistoryOf: new Set(), isTaken: false, isTypedOver: false, isDeleted: false, deletedFrom: new Set(), isLeft: false, isHistoryLeft: false };
+    const typed: Typed = { mark: `<${++this.count}>`, at: this.clock, by: this.device.name, isSaved: false, isUnsaved: false, isCutOff: false, inHistoryOf: new Set(), seenIn: new Set(), isTaken: false, isTypedOver: false, isDeleted: false, deletedFrom: new Set(), isLeft: false, isHistoryLeft: false };
     this.typed.push(typed);
     return typed;
   }
@@ -697,7 +699,7 @@ export class Household {
     const versions = await getDB().getAll(STORES.NOTE_VERSIONS) as NoteVersion[];
     for (const { noteId, content } of versions) {
       const text = await this.openText(content);
-      for (const typed of this.typed) if (text.includes(typed.mark)) typed.inHistoryOf.add(noteId);
+      for (const typed of this.typed) if (text.includes(typed.mark)) { typed.inHistoryOf.add(noteId); typed.seenIn.add(noteId); }
     }
     const now: Device['texts'] = new Map();
     for (const { id, content, modifiedAt } of await this.allNotes()) {
@@ -705,6 +707,7 @@ export class Household {
       const change = [...this.changesIn.get(`${id} ${modifiedAt}`) ?? []].at(-1);
       now.set(id, { text: await this.openText(content), changedAt: Date.parse(change?.slice(id.length + 1) ?? modifiedAt) });
     }
+    for (const [id, { text }] of now) for (const typed of this.typed) if (text.includes(typed.mark)) typed.seenIn.add(id);
     // Seen again, it has to stay from here on, or go for a reason of its own
     for (const typed of this.typed) if (typed.isTakenBefore && [...now.values()].some(({ text }) => text.includes(typed.mark))) typed.isTakenBefore = false;
     for (const [id, { text, changedAt }] of this.device.texts) {
@@ -1277,9 +1280,9 @@ export class Household {
         // Whether or not all of it had come to the device that deleted it
         // If a third device brings the note back, it has none of the versions that it never got
         const isGone = [...typed.inHistoryOf].every(id => there.get(`note ${id}`)?.type === 'deletion' || (this.deletedAt.get(id) ?? 0) > typed.at);
-        // Whoever deleted it had seen every change of the note, this one too, and may have typed over it
-        const isKnown = [...typed.inHistoryOf].every(id => this.isUnseen.get(id) === false);
-        if (isGone && typed.isTaken && isKnown) Household.count('an old version of somebody else\'s, that went with a note');
+        // Whoever deleted each note that ever had it had seen all of its changes, this one too, and may have typed over it
+        const isKnown = [...typed.seenIn].every(id => there.get(`note ${id}`)?.type === 'deletion' && this.isUnseen.get(id) === false);
+        if (typed.isTaken && isKnown) Household.count('an old version of somebody else\'s, that went with a note');
         else if (isGone && !typed.isTaken) Household.count('an old version that went with a note, unseen by who deleted it');
         else lost.push(`${typed.mark}, which was in a history`);
       } else if (typed.overLater) Household.count(`typed over: ${typed.overLater}`);
