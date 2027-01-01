@@ -324,16 +324,12 @@ fn what_was_only_missing_there_stays_that_through_another_key_and_the_bin() {
         old.note(1, &["a"]);
         let search = old.search("Clean");
         old.set_search(&search, json!({ "content_hash": token("s"), "hash_chain": [token("s")] }));
-        old.account.server.after(|seen, answer| if seen.is("POST sync/push") { Answer::lost() } else { answer });
-        // Nothing of it arrives either
+        // Nothing of it arrives
+        old.account.server.before(|seen| seen.is("POST sync/push").then(Answer::lost));
         let server = old.account.server.clone();
         let account = old.account.on_server.clone();
         try_to_join(&old.account, &old.device);
         old.account.server.behave();
-        server.vault(&account, |vault| {
-            vault.lose("note", &id(1));
-            vault.lose("search", &search);
-        });
         assert!(old.device.is_unsent(&id(1)) && !old.device.sealed().is_joining().unwrap());
         if is_binned {
             old.device.bin(&id(1));
