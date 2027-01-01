@@ -5,6 +5,7 @@
  */
 import { IDBFactory } from 'fake-indexeddb';
 import { get } from 'svelte/store';
+import { addMessages, locale } from 'svelte-i18n';
 import { vi } from 'vitest';
 import { attachmentService } from '../lib/services/attachmentService';
 import { createBatchedBackup, restoreFromBackup } from '../lib/services/backupService';
@@ -20,15 +21,18 @@ import * as savedSearches from '../lib/services/savedSearchRepository';
 import { asRead, type Body } from '../lib/services/sealedBody';
 import { deriveSyncKeys, type SyncKeys } from '../lib/services/sealedFormat';
 import { bodyOfNote, bodyOfSearch, bodyOfVersion, openSealed } from '../lib/services/sealedItems';
-import type { SealedOutcome } from '../lib/services/sealedRun';
+import { joinWith } from '../lib/services/sealedJoin';
+import { emptyOutcome, type SealedOutcome } from '../lib/services/sealedRun';
 import { syncSealed } from '../lib/services/sealedSync';
 import { isInConflict, syncRepository } from '../lib/services/syncRepository';
+import { syncService } from '../lib/services/syncService';
 import { isLocked, notes, settings } from '../lib/stores/appStore';
 import type { Attachment, ExportData, Note, NoteSyncMetadata, NoteVersion, SavedSearch, SealedItem } from '../lib/types';
 import { base64ToArrayBuffer } from '../lib/utils/base64';
 import { DRAWING_LANGUAGE, withPageAppended, withPageRemoved } from '../lib/utils/drawingNote';
 import { createSaveQueue, EditorSession, stateOf, type EditorState, type SaveQueue } from '../lib/utils/editorSession';
 import { registerPendingSave } from '../lib/utils/pendingSave';
+import { FakeOldServer } from './fakeOldServer';
 import { FakeSealedServer } from './fakeSealedServer';
 import { closeAt, points, reset } from './points';
 import type { TestAccount } from './sealedAcceptance';
@@ -69,6 +73,8 @@ interface Typed {
   inHistoryOf: Set<string>;
   /** Its note went from the device where it was typed, and was the note's text there, without anybody there deleting it */
   isTaken: boolean;
+  /** The same by version 1's rule, by which a deletion beats an older change that whoever deleted it never saw */
+  isTakenBefore?: boolean;
   /** Its note was deleted for good by somebody who had it in front of them */
   isDeleted: boolean;
   /** The notes that were deleted for good by somebody who had it in front of them there */
@@ -108,10 +114,14 @@ export interface Device {
   /** What each note said when it was last looked at, and the notes that were deleted for good here */
   texts: Map<string, string>;
   deleted: Set<string>;
+  /** The chain of each note when it was last looked at */
+  chains: Map<string, string[]>;
 }
 
 export class Household {
   readonly server = new FakeSealedServer();
+  /** What the account was synced with until it was moved */
+  readonly old?: FakeOldServer;
   readonly devices: Device[] = [];
   readonly log: string[] = [];
   readonly typed: Typed[] = [];
@@ -119,6 +129,8 @@ export class Household {
   readonly leaks: string[] = [];
   /** Notes that somebody deleted for good. One that others had changed meanwhile can be back */
   readonly deleted = new Set<string>();
+  /** All that each of them had been, as far as the device knew that deleted it. As that it may not be back */
+  private readonly deletedAs = new Map<string, Set<string>>();
   /** Files that were only on a device that then got an old backup */
   readonly leftFiles = new Set<string>();
   /** How often each thing was done, over all runs of a test */
@@ -135,7 +147,9 @@ export class Household {
     Household.done.set(what, (Household.done.get(what) ?? 0) + more);
   }
 
-  constructor(seed: number) {
+  /** @param isOld - All have synced with version 1 until now, and join as the account has been moved */
+  constructor(seed: number, { isOld = false } = {}) {
+    if (isOld) this.server.old = this.old = new FakeOldServer();
     this.roll = random(seed);
     this.rollKey = random(~seed);
   }
@@ -160,12 +174,14 @@ export class Household {
       const hex = [...bytes(new Uint8Array(16))].map(byte => byte.toString(16).padStart(2, '0')).join('');
       return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20)}`;
     });
+    addMessages('en-GB', {});
+    await locale.set('en-GB');
     isLocked.set(false);
     settings.update(all => ({ ...all, syncEnabled: true }));
     this.keys = await deriveSyncKeys(SYNC_KEY);
     for (let n = 0; n < count; n++) {
       const account = this.server.account(this.devices[0]?.account);
-      this.devices.push({ name: 'ABC'[n], factory: new IDBFactory(), keyBytes: new Uint8Array(32).fill(n + 1), account, strays: new Set(), texts: new Map(), deleted: new Set() });
+      this.devices.push({ name: 'ABC'[n], factory: new IDBFactory(), keyBytes: new Uint8Array(32).fill(this.old ? 1 : n + 1), account, strays: new Set(), texts: new Map(), deleted: new Set(), chains: new Map() });
       await this.use(this.devices[n]);
       await this.setUp();
     }
@@ -177,6 +193,7 @@ export class Household {
     closeDB();
     keyManager.clearMasterKey();
     notes.set([]);
+    syncService.cancelPendingBackgroundSync();
     isLocked.set(true);
     vi.unstubAllGlobals();
     vi.useRealTimers();
@@ -204,7 +221,43 @@ export class Household {
     }
     const apiKey = JSON.stringify(await cryptoService.encryptText(account.apiKey, requireMasterKey()));
     await syncRepository.updateMetadata({ syncEnabled: true, syncEndpoint: account.endpoint, userId: ID(900), clientId: ID(901), apiKey });
-    await joinAtOnce(SYNC_KEY, account.generation, account.keyId);
+    if (!this.old) await joinAtOnce(SYNC_KEY, account.generation, account.keyId);
+  }
+
+  /** Somebody moves the account, from a device that is then the first in it */
+  private async move(): Promise<void> {
+    await this.leaveEditor();
+    this.say('moves the account');
+    await this.syncInPeace();
+    await this.old!.moveInto(this.server, this.device.account, this.keys);
+    await this.syncInPeace();
+  }
+
+  /** What a sync is at a device that hasn't joined: version 1's, or as soon as the account was moved, joining */
+  private async syncToday(): Promise<SealedOutcome> {
+    const { generation, keyId } = this.device.account;
+    const nothing = emptyOutcome();
+    if (!this.old!.isSealed) {
+      const { success, error } = await syncService.syncNow();
+      if (!success) this.say(`can't sync: ${error}`);
+      await this.excuseStrays();
+      return { ...nothing, ...(!success && { stopped: 'offline' }) };
+    }
+    Household.count('joining');
+    const all = await this.allNotes();
+    const holds = {
+      'an unsent note': all.some(({ needsSync }) => needsSync), 'a conflict': (await this.conflicts()).length > 0, 'a held note': all.some(({ deletionHeld }) => deletionHeld),
+      'a deletion to send': (await getDB().getAll(STORES.DELETIONS)).some(({ synced }) => !synced),
+    };
+    for (const [what, isHeld] of Object.entries(holds)) if (isHeld) Household.count(`joining with ${what}`);
+    this.say('joins');
+    const result = await joinWith({ syncKey: SYNC_KEY, generation, keyId });
+    // Whether the server ever had a file isn't known from before, so one that a note lost elsewhere stays here
+    await this.excuseStrays();
+    if (result.state === 'joined') return result.sync;
+    if (result.state !== 'stopped') throw new Error(`it can't join: ${result.state}`);
+    Household.count(`joining stopped ${result.sync ? 'in the account' : 'before it was in'}`);
+    return result.sync ?? { ...nothing, stopped: result.reason as SealedOutcome['stopped'], error: result.error };
   }
 
   // -------------------------------------------------------------- Chance
@@ -410,21 +463,27 @@ export class Household {
     }
     const now = new Map<string, string>();
     for (const { id, content } of await this.allNotes()) now.set(id, await this.openText(content));
+    const isIn = await this.isIn();
     for (const [id, text] of this.device.texts) {
       if (now.has(id) || this.device.deleted.has(id)) continue;
-      for (const typed of this.typed) if (typed.by === this.device.name && text.includes(typed.mark)) typed.isTaken = true;
+      for (const typed of this.typed) if (typed.by === this.device.name && text.includes(typed.mark)) typed[isIn ? 'isTaken' : 'isTakenBefore'] = true;
     }
     this.device.texts = now;
+    this.device.chains = new Map((await this.allNotes()).map(({ id, contentHash, hashChain = [] }) => [id, [...(contentHash ? [contentHash] : []), ...hashChain]]));
   }
 
   /** Nothing that a person does, nor a sync that got to its end, leaves a file that nothing names any more */
   private async lookForLeaks(): Promise<void> {
+    if (!await this.isIn()) return this.excuseStrays();
     const { named, stored } = await this.files();
     const left = [...stored].filter(id => !named.has(id) && !this.device.strays.has(id));
     if (left.length === 0) return;
     this.say(`has files that nothing names: ${left.map(id => id.slice(0, 4))}`);
     this.leaks.push(...left.map(id => `${this.device.name} ${id}`));
   }
+
+  /** Until then it is as in today's app, and that leaves some */
+  private isIn = async () => !this.old || await syncRepository.isJoined();
 
   private async excuseStrays(): Promise<void> {
     const { named, stored } = await this.files();
@@ -494,7 +553,11 @@ export class Household {
       if (others.length === 0) typed.isDeleted = true;
       else if (others.every(id => typed.deletedFrom.has(id))) typed.deletedAfter = others;
     }
-    ids.forEach(id => { this.deleted.add(id); this.device.deleted.add(id); });
+    for (const id of ids) {
+      this.deleted.add(id);
+      this.device.deleted.add(id);
+      this.deletedAs.set(id, new Set(this.device.chains.get(id)));
+    }
   }
 
   // -------------------------------------------------------------- The editor
@@ -602,7 +665,7 @@ export class Household {
 
   /** @returns What came of it, for the caller to judge */
   async sync(): Promise<SealedOutcome> {
-    const outcome = await syncSealed(this.device.account);
+    const outcome = this.old && !await syncRepository.isJoined() ? await this.syncToday() : await syncSealed(this.device.account);
     if (!points.isClosed && !outcome.stopped) await this.lookForLeaks();
     await this.lookAtTexts();
     if (outcome.error && !points.isClosed) throw outcome.error;
@@ -710,6 +773,8 @@ export class Household {
     const here = [...(await this.textsHere()).map(({ text }) => text), device.editor?.held.content].join('\n');
     const historyHere = await this.historyHere();
     const { stored } = await this.files();
+    // What was deleted there and hadn't gone up by now is in the backup again, and nobody knows that it was deleted
+    for (const { id, synced } of await getDB().getAll(STORES.DELETIONS)) if (!synced) this.deletedAs.delete(id);
     if (device.editor) this.cutOff(device.editor);
     device.editor?.stop();
     device.editor = undefined;
@@ -718,6 +783,7 @@ export class Household {
     device.texts = new Map();
     device.strays = new Set();
     device.deleted = new Set();
+    device.chains = new Map();
     this.current = undefined;
     await this.use(device);
     await restoreFromBackup(device.backup, device.keyBytes);
@@ -751,11 +817,13 @@ export class Household {
       await this.syncInPeace();
     }
     let device = this.devices[0];
+    const isMoved = this.old ? this.below(steps) : -1;
     for (let step = 0; step < steps; step++) {
       // People stay at a device for a while
       if (step === 0 || this.chance(0.35)) device = this.pick(this.devices);
       if (device === away && step > 2 && step < isBack) device = this.devices.find(each => each !== away)!;
       await this.use(device);
+      if (step === isMoved) await this.move();
       if (this.chance(0.35)) await this.syncSomehow();
       else if (this.chance(0.03)) await this.restoreBackup();
       else if (this.chance(0.04)) await this.closeWhileTyping(this.devices.filter(each => each !== device && each !== away));
@@ -880,6 +948,10 @@ export class Household {
         continue;
       }
       if (typed.isDeleted || typed.isUnsaved || typed.isLeft || texts.includes(typed.mark)) continue;
+      if (typed.isTakenBefore) {
+        Household.count('a text that went with its note before they joined');
+        continue;
+      }
       // Unless one of those notes came back
       if (typed.deletedAfter?.every(id => there.get(`note ${id}`)?.type === 'deletion')) {
         Household.count('a text whose notes were deleted for good at several devices');
@@ -896,8 +968,18 @@ export class Household {
     return lost;
   }
 
+  /** Notes that were deleted for good and are back, although nobody had changed them, nor took them out of the bin since */
+  async broughtBack(): Promise<string[]> {
+    return [...await this.onServer()].flatMap(([name, body]) =>
+      body.type === 'note' && !body.deleted && body.contentHash && this.deletedAs.get(body.id)?.has(body.contentHash) ? [name] : []);
+  }
+
+  /** What version 1's server has, until the account is moved */
+  private onOldServer = async (held: Iterable<{ content: string }>): Promise<string[]> =>
+    this.old && !this.old.isSealed ? Promise.all([...held].map(({ content }) => this.openText(content))) : [];
+
   private async everyText(): Promise<string> {
-    const all: string[] = [];
+    const all = [...await this.onOldServer(this.old?.notes.values() ?? []), ...await this.onOldServer(this.old?.versions.values() ?? [])];
     for (const device of this.devices) {
       await this.use(device);
       all.push(...(await this.textsHere()).map(({ text }) => text));
@@ -912,7 +994,7 @@ export class Household {
   }
 
   private async everyHistory(): Promise<string> {
-    const all: string[] = [];
+    const all = await this.onOldServer(this.old?.versions.values() ?? []);
     for (const device of this.devices) {
       await this.use(device);
       all.push(await this.historyHere());

@@ -24,7 +24,7 @@ const SEEDS = Number(process.env.SEEDS ?? 200);
 /** From here, some of the seeds notice a note that is stored over what was saved meanwhile. The first 200 don't */
 const FROM = Number(process.env.FROM ?? 201);
 /** Each is a test of its own, so that no one of them takes long */
-const AT_ONCE = 25;
+const AT_ONCE = 10;
 
 let home: Household | undefined;
 afterEach(() => { home?.close(); home = undefined; });
@@ -32,11 +32,14 @@ afterEach(() => { home?.close(); home = undefined; });
 /**
  * Without the deletions, and the number that a note is at: each device counts for itself, which is no change
  */
-const comparable = (all: Map<string, Body>) => Object.fromEntries([...all].filter(([, { type }]) => type !== 'deletion')
-  .map(([name, body]) => [name, body.type === 'note' ? { ...body, version: 0 } : body] as const).sort(([a], [b]) => a.localeCompare(b)));
+const comparable = (all: Map<string, Body>, isOld = false) => Object.fromEntries([...all].filter(([, { type }]) => type !== 'deletion')
+  .map(([name, body]) => [name, body.type === 'note' ? { ...body, version: 0 } : body.type === 'version' && isOld ? { ...body, ...UNSHARED } : body] as const)
+  .sort(([a], [b]) => a.localeCompare(b)));
+/** Of a version from before they joined, devices have different dates, and version 1 never sent its colour */
+const UNSHARED = { createdAt: '', syncedAt: '', color: undefined, version: 0 };
 
-async function run(seed: number): Promise<void> {
-  home = new Household(seed);
+async function run(seed: number, isOld = false): Promise<void> {
+  home = new Household(seed, { isOld });
   guard.minimum = seed % 4 ? 10 : 1;
   await home.open(seed % 2 ? 2 : 3);
   await home.liveOn(20 + seed % 20);
@@ -54,7 +57,7 @@ async function run(seed: number): Promise<void> {
   let returned = 0;
   for (const device of home.devices) {
     await home.use(device);
-    const [here, there] = [comparable(await home.bodies()), comparable(await home.onServer())];
+    const [here, there] = [comparable(await home.bodies(), isOld), comparable(await home.onServer(), isOld)];
     expect(lacking(here, there), `what ${device.name} lacks at once`).toEqual([]);
     returned += lacking(here, there, false).length;
   }
@@ -63,10 +66,10 @@ async function run(seed: number): Promise<void> {
     await home.aMonthLater();
   }
 
-  const server = comparable(await home.onServer());
+  const server = comparable(await home.onServer(), isOld);
   for (const device of home.devices) {
     await home.use(device);
-    const here = comparable(await home.bodies());
+    const here = comparable(await home.bodies(), isOld);
     expect(lacking(here, server, false), `what ${device.name} lacks`).toEqual([]);
     expect(lacking(server, here), `what only ${device.name} has`).toEqual([]);
     const onlyHere = lacking(server, here, false);
@@ -100,6 +103,7 @@ async function run(seed: number): Promise<void> {
   }
   expect(home.leaks, 'files that something left behind').toEqual([]);
   expect(await home.lostTexts(), 'texts that are nowhere').toEqual([]);
+  expect(await home.broughtBack(), 'notes that were deleted for good').toEqual([]);
 }
 
 afterAll(() => {
@@ -107,12 +111,16 @@ afterAll(() => {
 });
 
 const firsts = Array.from({ length: Math.ceil(SEEDS / AT_ONCE) }, (_, n) => FROM + n * AT_ONCE);
-it.each(firsts)('every device ends with the same, and no text is lost (from seed %i)', async first => {
+it.each([
+  ...firsts.map(first => ['every device ends with the same, and no text is lost', first, false] as const),
+  // Each joins when it next syncs, whatever it holds by then, and is stopped as in any other sync
+  ...firsts.map(first => ['the same of devices that had synced with version 1, and join', first, true] as const),
+])('%s (from seed %i)', async (_, first, isOld) => {
   for (const level of ['log', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation(() => {});
   const failed: string[] = [];
   for (let seed = first; seed < Math.min(first + AT_ONCE, FROM + SEEDS); seed++) {
     try {
-      await run(seed);
+      await run(seed, isOld);
     } catch (error) {
       const { message, actual } = error as Error & { actual?: unknown };
       const found = Array.isArray(actual) ? `\n${actual.join('\n')}` : '';

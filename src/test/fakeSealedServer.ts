@@ -68,6 +68,8 @@ export class FakeSealedServer {
   isBad: (item: WireItem) => boolean = () => false;
   /** Its operator lets no account in */
   isSealedSyncOff = false;
+  /** What answers version 1's requests, if a test has any */
+  old?: { answer(request: FakeRequest): Response | undefined };
   private accounts = new Map<string, Account>();
   private keysWritten = 0;
 
@@ -138,9 +140,12 @@ export class FakeSealedServer {
     return seen;
   };
 
-  private answer({ method, path, query, body, apiKey, ifMatch }: FakeRequest): Response {
+  private answer(request: FakeRequest): Response {
+    const { method, path, query, body, apiKey, ifMatch } = request;
     const account = this.accounts.get(apiKey);
     if (!account) return refuse(401);
+    const old = this.old?.answer(request);
+    if (old) return old;
     if (path === '/api/v1/sync/status') return json({ clientId: apiKey, deviceName: 'test', serverLastModified: '', noteCount: 0 });
     if (path === '/api/v1/inbox') return json(account.inbox);
     if (path === '/api/v2/vault') {
