@@ -15,7 +15,7 @@ import os
 //
 // It can be stopped anywhere, the app's end included, and called again: what is stored says where it was.
 //
-// Nothing in the interface calls it until sealed sync is switched on
+// Runs only for accounts of a server with `SEALED_SYNC`
 // (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
 
 // MARK: - What is asked, and what comes of it

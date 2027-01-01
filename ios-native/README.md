@@ -116,10 +116,10 @@ The simulator needs none of this.
 
 ## Sealed sync
 
-[Sealed sync](../docs/ARCHITECTURE.md#two-ways-to-sync) isn't switched on. A device that
-syncs asks the server once at each unlock, and as the settings open, how its account is kept
-(`GET /v2/vault`, and a server without version 2 how many notes it has). Where sealed sync is
-off, nothing comes of the answer: no screen shows anything new.
+[Sealed sync](../docs/ARCHITECTURE.md#two-ways-to-sync) is off by default on a server, and the apps
+have it from 1.9.0. A device that syncs asks the server once at each unlock, and as the settings
+open, how its account is kept (`GET /v2/vault`, and a server without version 2 how many notes it
+has). Where sealed sync is off, nothing comes of the answer: no screen shows anything new.
 
 | Path | What it is |
 | --- | --- |

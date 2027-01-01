@@ -21,8 +21,9 @@ them; where it seems to disagree with them, they are right.
 - Each user can have many devices. Each device has its own API key.
 - Sync is push and pull. Each note carries a chain of content hashes, so the server can tell
   an edit made on top of its copy (accepted) from a conflicting one (rejected, for the client
-  to merge). Timestamps decide only when one side has no hash, and between two copies of a
-  note's first text. See "How a note is accepted" in the reference.
+  to merge). Timestamps decide only when one side has no hash, between two copies of a note's
+  first text, and when a first text has another hash but exactly the same time, which counts
+  as the same save. See "How a note is accepted" in the reference.
 
 ```
 ┌─────────────────┐     ┌─────────────────┐     ┌─────────────────┐

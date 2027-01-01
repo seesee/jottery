@@ -89,19 +89,19 @@ Settings (themes, colour names, shortcuts) are not synced.
 
 ### Two ways to sync
 
-What is described above is how every device syncs. The clients also contain a second way, **sealed sync**, in which a note goes to the server with all its fields as one encrypted item, which the server can't alter, swap or forge. [SECURITY.md](../SECURITY.md#sealed-sync-not-switched-on) says what that protects and what it doesn't. **It isn't switched on.** A server lets no account in unless its operator sets `SEALED_SYNC`. Where one does, web, iOS and the TUI can move an account over, join one, and replace its key.
+What is described above is how an account syncs unless it has moved. From 1.9.0 the clients and the server also have a second way, **sealed sync**, in which a note goes to the server with all its fields as one encrypted item, which the server can't alter, swap or forge. [SECURITY.md](../SECURITY.md#sealed-sync) says what that protects and what it doesn't. **It is off by default.** A server lets no account in unless its operator sets `SEALED_SYNC`. Where one does, web, iOS and the TUI can move an account over, join one, and replace its key.
 
 | | Today's sync | Sealed sync |
 |---|---|---|
 | Routes | `/api/v1` | `/api/v2`; sign-in, devices, the inbox and live events stay under `/api/v1` |
-| Used by | Every device | A device that has **joined** a sealed account, which means that it holds the account's sync key, encrypted under its vault's master key |
+| Used by | Every device of an account that hasn't moved | A device that has **joined** a sealed account, which means that it holds the account's sync key, encrypted under its vault's master key |
 | Key | The vault's master key | A sync key for each account, separate from the key of the device's own vault |
 | Unit | Encrypted fields beside plaintext ones | A note, version, saved search or deletion, sealed whole. A file is sealed by itself |
 | Revisions | `contentHash`, worked out from what the note holds | `contentHash`, a random token made at every change |
 
 A client chooses once, as a sync starts, by whether the device has joined: `syncNow` in `src/lib/services/syncService.ts` on web, `Services/SyncService.swift` on iOS and `sync_vault` in `tui/src/ui/operations/sync.rs` in the TUI. The sealed sync itself is in `sealed*.ts`, `Sealed*.swift` and `tui/src/sealed_sync/`. It never goes back to today's sync for a device that has joined. Each device's own vault is stored as before, whichever way it syncs.
 
-[The design](superpowers/specs/2026-12-30-sealed-sync-design.md) has the reasons and the format, and ["Version 2" in sync-protocol.md](sync-protocol.md#version-2-not-yet-in-use) the server's side.
+[The design](superpowers/specs/2026-12-30-sealed-sync-design.md) has the reasons and the format, and ["Version 2" in sync-protocol.md](sync-protocol.md#version-2-sealed-sync) the server's side.
 
 ## Shared contracts
 
@@ -123,7 +123,7 @@ The contracts in `docs/` define behaviour clients must share. Each client's suit
 | [backup-format.md](backup-format.md) | The encrypted `.jottery-backup` file | web `backupService.crossclient.test.ts` restores real iOS, TUI and Android backups; iOS restores the TUI's and Android's |
 | [ink-format.md](ink-format.md), [ink-fixture/](ink-fixture/cases.json) | The drawing file: a PNG with its pen strokes in a chunk | web `ink/src/fixture.test.ts` and `inkCodec.test.ts`, iOS `InkFixtureTests.swift` through its drawing page |
 
-The five `sealed-…` fixtures and `sync-rules-fixture.json` are the contract of [sealed sync](#two-ways-to-sync), which isn't switched on. No released client uses the format or its rules yet.
+The five `sealed-…` fixtures and `sync-rules-fixture.json` are the contract of [sealed sync](#two-ways-to-sync), which clients have from 1.9.0 and a server has to allow.
 
 Change behaviour in one client and you change the contract: update the fixture, and make every client pass it.
 
