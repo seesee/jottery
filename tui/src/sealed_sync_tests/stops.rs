@@ -187,7 +187,7 @@ const ACTS: &[Act] = &[
     ("keeps both of", IN_CONFLICT, |vault, id| vault.settle(id, Choice::Both)),
 ];
 
-fn purge(vault: &mut Vault, id: &str) {
+pub fn purge(vault: &mut Vault, id: &str) {
     bin(vault, id);
     notes::empty_trash(&mut vault.app).unwrap();
 }

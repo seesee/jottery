@@ -447,9 +447,18 @@ fn test_every_key_is_used_by_the_program() {
     let mut source = String::new();
     source_under(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"), &mut source);
 
+    // The screens of an account write theirs without what they all begin with, and some have a
+    // title and a body
+    let mut account = String::new();
+    source_under(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/ui/account"), &mut account);
+    let is_in_account = |key: &str| key.strip_prefix("account_sync.").is_some_and(|key| {
+        let name = [".title", ".body", "_title"].iter().find_map(|part| key.strip_suffix(part)).unwrap_or(key);
+        account.contains(&format!("\"{key}\"")) || account.contains(&format!("\"{name}\""))
+    });
+
     let unused: Vec<String> = extract_keys(&load_locale(PRIMARY_LOCALE), "")
         .into_iter()
-        .filter(|key| !source.contains(&format!("\"{key}\"")))
+        .filter(|key| !source.contains(&format!("\"{key}\"")) && !is_in_account(key))
         .collect();
 
     assert!(

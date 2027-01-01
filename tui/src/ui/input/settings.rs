@@ -47,13 +47,18 @@ pub fn handle_settings_key(app: &mut App, key: KeyEvent) -> Result<()> {
                     if app.selected_setting < 8 {
                         app.selected_setting += 1;
                     }
+                    app.settings_scroll.follow();
                 }
                 KeyCode::Up | KeyCode::Char('k') => {
                     // Move up through settings fields
                     if app.selected_setting > 0 {
                         app.selected_setting -= 1;
                     }
+                    app.settings_scroll.follow();
                 }
+                KeyCode::Char(letter) if crate::ui::account::cards::handle_settings_key(app, letter) => {}
+                KeyCode::PageDown => app.settings_scroll.page(1),
+                KeyCode::PageUp => app.settings_scroll.page(-1),
                 KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
                     // Edit selected field (backward for cyclic fields)
                     operations::settings::start_editing_setting_backward(app);
@@ -128,7 +133,9 @@ pub fn handle_settings_key(app: &mut App, key: KeyEvent) -> Result<()> {
                 }
                 KeyCode::Char('P') => {
                     // Change password (only when unlocked with envelope or legacy encryption)
-                    if app.key.is_some() {
+                    if let Some(why) = crate::ui::account::cards::why_not_now(app) {
+                        app.notify(why);
+                    } else if app.key.is_some() {
                         app.credential_input.clear();
                         let prev = std::mem::replace(&mut app.state, AppState::Quit);
                         app.state = AppState::ChangePasswordCurrent {

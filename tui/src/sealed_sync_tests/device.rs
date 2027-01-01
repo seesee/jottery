@@ -10,7 +10,7 @@ use chrono::{DateTime, Duration, Utc};
 use rusqlite::{types::Value, Connection};
 
 use super::server::{FakeServer, Seen, TestAccount, WireItem};
-use crate::change_tests::vault::{Choice, Vault, PASSWORD};
+use crate::change_tests::vault::{Choice, Vault};
 use crate::crypto::sealed::{generate_sync_key, SyncKeys};
 use crate::crypto::{CryptoService, EncryptedData};
 use crate::db::Database;
@@ -24,8 +24,10 @@ use crate::sealed_body::{AttachmentBody, Body, DeletionBody, NoteBody, SearchBod
 use crate::sealed_items::{SealedItem, SealedItems};
 use crate::sealed_sync::run::{Point, SealedOutcome, Start, StopReason, AT_POINT};
 use crate::sealed_sync::sync_sealed;
+use crate::sealed_vault::{AccountKey, Envelope, OpenedWith};
 use crate::ui::operations::sync::{servers_side, SyncLink};
 use crate::ui::operations::notes;
+use crate::test_support::database_password;
 
 pub const LONG_AGO: &str = "2020-01-01T00:00:00Z";
 
@@ -76,12 +78,7 @@ impl Account {
     }
 
     pub fn device_as(&self, account: TestAccount) -> Device {
-        let vault = Vault::empty();
-        let db = Database::open_another(&vault.path(), PASSWORD).unwrap();
-        db.connection().pragma_update(None, "synchronous", "OFF").unwrap();
-        let device = Device {
-            key: vault.key, vault: Rc::new(RefCell::new(vault)), db, account, link: SyncLink::default(), clock: Rc::new(Cell::new(Utc::now())),
-        };
+        let device = Device::apart(account);
         device.join(self);
         device
     }
@@ -120,6 +117,10 @@ impl Account {
         let chain: Vec<String> = chain.iter().map(|token| token.to_string()).collect();
         let body = DeletionBody { deleted_at: long_ago(), content_hash: chain[0].clone(), hash_chain: chain, extra: Default::default() };
         self.put(Body::Deletion(body), kind, id)
+    }
+
+    pub fn put_body_of_deletion(&self, id: &str, body: DeletionBody) -> WireItem {
+        self.put(Body::Deletion(body), ItemKind::Note, id)
     }
 
     /// Have another device change what the server has of a note.
@@ -267,8 +268,32 @@ pub struct Device {
 }
 
 impl Device {
+    /// One that hasn't joined its account
+    pub fn apart(account: TestAccount) -> Self {
+        let vault = Vault::empty();
+        let db = Database::open_another(&vault.path(), database_password()).unwrap();
+        db.connection().pragma_update(None, "synchronous", "OFF").unwrap();
+        Self {
+            key: vault.key, vault: Rc::new(RefCell::new(vault)), db, account, link: SyncLink::default(), clock: Rc::new(Cell::new(Utc::now())),
+        }
+    }
+
+    /// One whose notes are encrypted with the key that all devices of an account had until it was moved
+    pub fn with_key(account: TestAccount, key: [u8; 32]) -> Self {
+        let mut device = Self::apart(account);
+        {
+            let mut vault = device.vault.borrow_mut();
+            (vault.key, vault.app.key) = (key, Some(key));
+        }
+        device.key = key;
+        device
+    }
+
     pub fn join(&self, account: &Account) {
-        crate::sealed_sync::join_account(self.conn(), &account.sync_key, self.account.generation, account.keys.key_id(), &self.key).unwrap();
+        // As with the password that unlocks this vault
+        let opened = OpenedWith::Own(Envelope::now(self.conn()).unwrap());
+        let key = AccountKey::of(account.sync_key().into(), self.account.generation, None, opened);
+        crate::sealed_sync::join_account(self.conn(), &key, &self.key).unwrap();
     }
 
     pub fn conn(&self) -> &Connection {
@@ -371,7 +396,10 @@ impl Device {
     }
 
     pub fn at_no_points() {
-        AT_POINT.with(|at| *at.borrow_mut() = None);
+        // What is done there can hold a device, which comes here again as it goes. So it goes after it was taken
+        // out, and at the end of a thread there may be nothing left to take it out of
+        let act = AT_POINT.try_with(|at| at.try_borrow_mut().ok().and_then(|mut at| at.take()));
+        drop(act);
     }
 
     /// The same once, when what the server answered to a request like this is about to be stored

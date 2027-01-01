@@ -1,5 +1,5 @@
 use super::*;
-use crate::crypto::sealed::{generate_sync_key, SyncKeys};
+use crate::crypto::sealed::generate_sync_key;
 use crate::sealed_sync::join_account;
 use crate::sealed_sync::run::{StopReason, SyncStopped};
 
@@ -10,8 +10,7 @@ fn conn(app: &App) -> &Connection {
 }
 
 fn join(app: &App) -> Result<()> {
-    let sync_key = generate_sync_key();
-    join_account(conn(app), &sync_key, 1, SyncKeys::derive(&sync_key).key_id(), key())
+    join_account(conn(app), &crate::sealed_vault::AccountKey::of(generate_sync_key(), 1, None, crate::sealed_vault::OpenedWith::Another), key())
 }
 
 fn is_told_that_a_sync_runs(joining: Result<()>) -> bool {
@@ -28,20 +27,26 @@ fn thread(app: &mut App) -> std::thread::JoinHandle<()> {
     app.sync_job.as_mut().unwrap().thread.take().unwrap()
 }
 
-/// A vault with a server, and a note that names a file which isn't here
-fn lacking_a_file() -> (App, StubServer) {
+/// A vault with a server, and a note for each of these files, which aren't here
+fn lacking(files: &[&str]) -> (App, StubServer) {
     use base64::Engine as _;
     let payload = serde_json::to_vec(&CryptoService::new().encrypt_binary(b"abc", key()).unwrap()).unwrap();
     let data = base64::engine::general_purpose::STANDARD.encode(payload);
-    let server = StubServer::with_attachments(vec![], vec![json!({ "id": THEIR_FILE, "data": data })]);
+    let server = StubServer::with_attachments(vec![], files.iter().map(|id| json!({ "id": id, "data": data })).collect());
     let app = app_syncing_in_background(&server.endpoint);
-    let mut note = Note::new("Names a file".to_string());
-    note.attachments.push(Attachment {
-        id: THEIR_FILE.to_string(), filename: "a.txt".to_string(), mime_type: "text/plain".to_string(), size: 3,
-        data: THEIR_FILE.to_string(), thumbnail_data: None,
-    });
-    NoteRepository::new(conn(&app)).create(&note, key()).unwrap();
+    for id in files {
+        let mut note = Note::new("Names a file".to_string());
+        note.attachments.push(Attachment {
+            id: id.to_string(), filename: "a.txt".to_string(), mime_type: "text/plain".to_string(), size: 3, data: id.to_string(),
+            thumbnail_data: None,
+        });
+        NoteRepository::new(conn(&app)).create(&note, key()).unwrap();
+    }
     (app, server)
+}
+
+fn lacking_a_file() -> (App, StubServer) {
+    lacking(&[THEIR_FILE])
 }
 
 /// The acceptance would say of the sealed account that it has the note.
@@ -118,6 +123,84 @@ fn nor_while_a_missing_file_or_the_wrapped_key_does() {
     join(&app).unwrap();
 }
 
+/// A sync that waits for the person, who may write in `$EDITOR` all day, has nothing under way.
+#[test]
+fn a_device_can_join_while_a_sync_waits_for_an_open_editor() {
+    for joins in [true, false] {
+        let server = StubServer::start(remote_notes(1), vec![]);
+        let mut app = app_syncing_in_background(&server.endpoint);
+        let gate = app.sync_gate.clone();
+        let editing = gate.hold();
+        trigger_sync(&mut app);
+        // It waits once it has a page to store
+        while !gate.is_waited_for() {
+            std::thread::yield_now();
+        }
+        if joins {
+            join(&app).unwrap();
+        } else {
+            drop(crate::sealed_sync::lock::alone(conn(&app)).unwrap());
+        }
+        drop(editing);
+        finish_background_sync_now(&mut app);
+        // What today's sync had is for the account that was left, or else it goes on
+        assert_eq!(stored_note_count(&app), usize::from(!joins));
+        assert!(join(&app).is_ok(), "nothing holds the lock in the end");
+    }
+}
+
+/// It has the lock again for what comes after that, and stops if that can't be had.
+#[test]
+fn a_sync_that_has_waited_keeps_a_device_from_joining_again() {
+    let server = StubServer::start(vec![], vec![]);
+    let app = app_syncing_in_background(&server.endpoint);
+    for is_taken in [false, true] {
+        let link = SyncLink::default();
+        let lock = link.beside_others(conn(&app)).unwrap();
+        let alone = std::thread::scope(|scope| {
+            let editing = link.gate.hold();
+            let (path, password, waiting) = (app.db_path.clone(), app.unlock_password.clone().unwrap(), link.clone());
+            let waits = scope.spawn(move || {
+                let db = Database::open_another(&path, &password).unwrap();
+                waiting.hold_gate(db.connection()).map(|_| ()).map_err(|e| e.to_string())
+            });
+            while !link.gate.is_waited_for() {
+                std::thread::yield_now();
+            }
+            let alone = is_taken.then(|| crate::sealed_sync::lock::alone(conn(&app)).unwrap());
+            drop(editing);
+            assert_eq!(waits.join().unwrap().is_err(), is_taken);
+            alone
+        });
+        drop(alone);
+        assert_eq!(crate::sealed_sync::lock::alone(conn(&app)).is_some(), is_taken);
+        drop(lock);
+        assert!(crate::sealed_sync::lock::alone(conn(&app)).is_some());
+    }
+}
+
+/// The same where it stores a file that it fetched, which it can do without otherwise.
+#[test]
+fn a_sync_that_loses_the_lock_over_a_file_asks_for_no_other() {
+    // Whichever it asks for first
+    let (mut app, server) = lacking(&[THEIR_FILE, &format!("6{}", &THEIR_FILE[1..])]);
+    let held = server.hold_next(&THEIR_FILE[1..]);
+    trigger_sync(&mut app);
+    held.wait_until_reached();
+    let gate = app.sync_gate.clone();
+    let editing = gate.hold();
+    held.release();
+    while !gate.is_waited_for() {
+        std::thread::yield_now();
+    }
+    let joining = crate::sealed_sync::lock::alone(conn(&app)).unwrap();
+    drop(editing);
+    finish_background_sync_now(&mut app);
+    assert_eq!(server.blob_requests(), 1);
+    assert_eq!(sync_metadata(&app).last_sync_at, None, "it isn't finished");
+    drop(joining);
+}
+
 /// Two of today's, in two copies of the program, never kept each other out.
 #[test]
 fn syncs_of_today_run_beside_each_other_and_not_while_a_device_joins() {
@@ -142,7 +225,7 @@ fn syncs_of_today_run_beside_each_other_and_not_while_a_device_joins() {
 #[test]
 fn the_wrapped_key_is_not_looked_at_while_a_device_joins() {
     // Nobody answers there, which fails a check that asks
-    let app = app_syncing_in_background("http://127.0.0.1:9");
+    let app = app_syncing_in_background(no_server());
     let mut metadata = sync_metadata(&app);
     metadata.user_id = Some(note_id(7));
     metadata.last_sync_at = Some(Utc::now());
@@ -161,7 +244,7 @@ fn the_wrapped_key_is_not_looked_at_while_a_device_joins() {
 /// this one's.
 #[test]
 fn a_sealed_account_is_another_each_time_it_is_joined() {
-    let app = app_syncing_in_background("http://127.0.0.1:9");
+    let app = app_syncing_in_background(no_server());
     let now = || SyncRepository::new(conn(&app)).connection().unwrap();
     let before = now();
     join(&app).unwrap();

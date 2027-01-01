@@ -191,7 +191,7 @@ mod tests {
             text.replace([' ', '│'], "")
         };
         for locale in rust_i18n::available_locales!() {
-            let keys = ["note.kept_until_unlock", "note.closed_saved_as_new", "note.deleted_saved_as_new", "note.changed_saved_as_new", "password.change_cut_off", "password.change_cut_off_wrong", "password.wrong_or_cut_off"];
+            let keys = ["note.kept_until_unlock", "note.closed_saved_as_new", "note.deleted_saved_as_new", "note.changed_saved_as_new", "password.changed_in_another_window", "password.change_cut_off", "password.change_cut_off_wrong", "password.wrong_or_cut_off"];
             let reasons = ["password.change_no_space", "password.change_in_use", "password.change_disk_error"]
                 .map(|key| t!(key, locale = locale, size = 12345))
                 .map(|reason| t!("password.change_unfinished", locale = locale, reason = reason));

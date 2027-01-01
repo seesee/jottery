@@ -2,16 +2,22 @@
 //! what docs/sync-protocol.md says; `acceptance` holds it to that, and the real server to the
 //! same. A test can also have it misbehave, through `before`, `after` and what it stores.
 
+mod moving;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::test_support::read_request;
+use super::old_server::OldServer;
+use crate::test_support::{local_server, made_up, read_request};
+
+pub use moving::Moving;
 
 const MB: usize = 1024 * 1024;
 const PAGE_BYTES: usize = 16 * MB;
@@ -40,6 +46,8 @@ pub struct TestAccount {
     pub api_key: String,
     pub generation: u64,
     pub key_id: String,
+    #[serde(default)]
+    pub user_id: String,
 }
 
 #[derive(Debug, Clone)]
@@ -50,6 +58,9 @@ pub struct Seen {
     pub query: HashMap<String, String>,
     pub body: Vec<u8>,
     pub api_key: String,
+    pub if_match: Option<String>,
+    /// The header `Jottery-Format`
+    pub format: Option<String>,
 }
 
 impl Seen {
@@ -146,9 +157,16 @@ pub struct Vault {
     pub state: State,
     pub generation: u64,
     pub key_id: String,
+    pub wrapped_key: String,
+    /// How often that was written, which its time goes by
+    pub key_writes: u32,
     items: BTreeMap<(String, String), Held>,
     pub blobs: BTreeMap<String, Vec<u8>>,
     pub inbox: Vec<Value>,
+    /// The copy that a device is making
+    pub moving: Option<Moving>,
+    /// The highest generation that any copy of it was to have
+    highest: u64,
     seq: u64,
 }
 
@@ -158,11 +176,32 @@ impl Vault {
             state: State::Ready,
             generation,
             key_id: key_id.to_string(),
+            wrapped_key: "opaque".to_string(),
+            key_writes: 1,
             items: BTreeMap::new(),
             blobs: BTreeMap::new(),
             inbox: Vec::new(),
+            moving: None,
+            highest: generation,
             seq: 0,
         }
+    }
+
+    /// Opaque to a client, so it needn't be a time
+    pub fn key_updated_at(&self) -> String {
+        format!("write {}", self.key_writes)
+    }
+
+    /// Have another device wrap the key anew.
+    pub fn wrap(&mut self, wrapped_key: &str) {
+        self.wrapped_key = wrapped_key.to_string();
+        self.key_writes += 1;
+    }
+
+    /// Delete everything, as a user can.
+    pub fn empty(&mut self, at_least: u64) {
+        let writes = self.key_writes;
+        *self = Self { state: State::Empty, key_writes: writes, ..Self::new((self.generation + 1).max(at_least + 1), "") };
     }
 
     pub fn held(&self, kind: &str, id: &str) -> Option<&WireItem> {
@@ -194,6 +233,13 @@ impl Vault {
         self.after(0).into_iter().map(|held| held.item.clone()).collect()
     }
 
+    /// Where a cursor of this vault is. None if it has given none like it
+    fn place(&self, cursor: &str) -> Option<u64> {
+        let (generation, seq) = cursor.strip_prefix("v2.")?.split_once('.')?;
+        let (generation, seq): (u64, u64) = (generation.parse().ok()?, seq.parse().ok()?);
+        (generation == self.generation && seq <= self.seq).then_some(seq)
+    }
+
     fn after(&self, seq: u64) -> Vec<&Held> {
         let mut held: Vec<&Held> = self.items.values().filter(|held| held.seq > seq).collect();
         held.sort_by_key(|held| held.seq);
@@ -223,9 +269,23 @@ pub struct Store {
     devices: HashMap<String, usize>,
     /// Over its quota: takes deletions, and what it holds already
     pub is_full: bool,
+    /// Its administrator lets no account have a first key
+    pub is_switched_off: bool,
     pub upload_limit: usize,
+    /// Most items in an answer to a pull, if that is less than what was asked for
+    pub page_limit: usize,
+    /// What its only account is synced with, until that is moved
+    pub old: Option<OldServer>,
     /// Items that it refuses with a 400, by themselves or with others
     pub is_bad: IsBad,
+    /// And those that it finds too large for a new copy
+    pub is_too_large: IsBad,
+    /// Its clock, by which a move is abandoned
+    pub minutes: u32,
+    /// Most entries in a page of what a new copy has, how large that may become, and a file in it
+    pub list_limit: usize,
+    pub copy_quota: usize,
+    pub file_limit: usize,
 }
 
 type Before = Box<dyn FnMut(&Seen) -> Option<Answer> + Send>;
@@ -236,6 +296,8 @@ struct Shared {
     before: Mutex<Option<Before>>,
     after: Mutex<Option<After>>,
     seen: Mutex<Vec<Seen>>,
+    /// Requests that have arrived, and whose answer isn't made yet
+    at_work: AtomicUsize,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -250,15 +312,17 @@ pub struct FakeServer {
 
 impl FakeServer {
     pub fn new() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let (listener, endpoint) = local_server();
         let shared = Arc::new(Shared {
             store: Mutex::new(Store {
-                vaults: Vec::new(), devices: HashMap::new(), is_full: false, upload_limit: 5 * MB, is_bad: Box::new(|_| false),
+                vaults: Vec::new(), devices: HashMap::new(), is_full: false, is_switched_off: false, upload_limit: 5 * MB, page_limit: 500,
+                old: None, is_bad: Box::new(|_| false), is_too_large: Box::new(|_| false), minutes: 0, list_limit: usize::MAX,
+                copy_quota: usize::MAX, file_limit: 100 * MB,
             }),
             before: Mutex::default(),
             after: Mutex::default(),
             seen: Mutex::default(),
+            at_work: AtomicUsize::new(0),
         });
         let serving = shared.clone();
         std::thread::spawn(move || {
@@ -282,6 +346,21 @@ impl FakeServer {
         self.device(&mut store, index)
     }
 
+    /// A new account that has nothing yet
+    pub fn empty_account(&self) -> TestAccount {
+        let account = self.account_of(0, "");
+        self.vault(&account, |vault| vault.state = State::Empty);
+        account
+    }
+
+    /// The server's only account, from before sealed sync
+    pub fn old_account(&self) -> TestAccount {
+        let account = self.account_of(0, "");
+        self.vault(&account, |vault| vault.state = State::Legacy);
+        self.store().old = Some(OldServer::default());
+        account
+    }
+
     /// Another device of an account
     pub fn another(&self, account: &TestAccount) -> TestAccount {
         let mut store = self.store();
@@ -290,10 +369,13 @@ impl FakeServer {
     }
 
     fn device(&self, store: &mut Store, index: usize) -> TestAccount {
-        let api_key = format!("key-{}", store.devices.len() + 1);
+        let api_key = format!("{}-{}", store.devices.len() + 1, made_up());
         store.devices.insert(api_key.clone(), index);
         let vault = &store.vaults[index];
-        TestAccount { endpoint: self.endpoint.clone(), api_key, generation: vault.generation, key_id: vault.key_id.clone() }
+        TestAccount {
+            endpoint: self.endpoint.clone(), api_key, generation: vault.generation, key_id: vault.key_id.clone(),
+            user_id: format!("50000000-0000-4000-8000-{index:012}"),
+        }
     }
 
     pub fn store(&self) -> MutexGuard<'_, Store> {
@@ -327,6 +409,16 @@ impl FakeServer {
         *locked(&self.shared.after) = None;
     }
 
+    /// Have a request that was on its way get there after all.
+    pub fn send(&self, late: &Seen) {
+        assert!(answer(&mut self.store(), late).status < 300);
+    }
+
+    /// Whether it does nothing for a request that somebody doesn't wait for any more.
+    pub fn is_at_rest(&self) -> bool {
+        self.shared.at_work.load(Ordering::SeqCst) == 0
+    }
+
     /// Every request that arrived since this was last asked, in order
     pub fn seen(&self) -> Vec<Seen> {
         std::mem::take(&mut locked(&self.shared.seen))
@@ -342,14 +434,18 @@ fn serve(shared: &Shared, mut stream: TcpStream) {
             path: path.to_string(),
             query: reqwest::Url::parse(&format!("http://host/?{query}")).unwrap().query_pairs().into_owned().collect(),
             api_key: request.header("Authorization").unwrap_or_default().replace("Bearer ", ""),
+            if_match: request.header("If-Match").map(str::to_string),
+            format: request.header("Jottery-Format").map(str::to_string),
             body: request.body,
         };
+        shared.at_work.fetch_add(1, Ordering::SeqCst);
         locked(&shared.seen).push(request.clone());
         let given = locked(&shared.before).as_mut().and_then(|before| before(&request));
         let mut answer = given.unwrap_or_else(|| answer(&mut locked(&shared.store), &request));
         if let Some(after) = locked(&shared.after).as_mut() {
             answer = after(&request, answer);
         }
+        shared.at_work.fetch_sub(1, Ordering::SeqCst);
         if !answer.write(&mut stream) {
             return;
         }
@@ -378,6 +474,9 @@ fn answer(store: &mut Store, request: &Seen) -> Answer {
     let Some(index) = store.devices.get(&request.api_key).copied() else {
         return Answer::refused(401);
     };
+    if let Some(answer) = store.old.as_mut().and_then(|old| old.answer(request)) {
+        return answer;
+    }
     let vault = &store.vaults[index];
     match request.path.as_str() {
         "/api/v1/sync/status" => {
@@ -388,13 +487,18 @@ fn answer(store: &mut Store, request: &Seen) -> Answer {
             let ready = |value: &str| if vault.state == State::Ready { json!(value) } else { Value::Null };
             return Answer::json(json!({
                 "state": match vault.state { State::Ready => "ready", State::Empty => "empty", State::Legacy => "legacy" },
-                "generation": vault.generation, "keyId": ready(&vault.key_id), "wrappedKey": ready("opaque"),
-                "keyUpdatedAt": ready("2026-01-01T00:00:00Z"), "move": null, "sealedSync": true,
+                "generation": vault.generation, "keyId": ready(&vault.key_id), "wrappedKey": ready(&vault.wrapped_key),
+                "keyUpdatedAt": ready(&vault.key_updated_at()), "move": vault.moving.as_ref().map(|moving| moving.told(&request.api_key)), "sealedSync": !store.is_switched_off,
             }));
         }
+        "/api/v2/vault/key" => return put_key(store, index, request),
         _ => {}
     }
+    if let Some(answer) = moving::answer(store, index, request) {
+        return answer;
+    }
 
+    let vault = &store.vaults[index];
     let body = if request.method == "POST" { request.json() } else { Value::Null };
     let named = |field: &str| body[field].as_str().map(str::to_string).or_else(|| request.query.get(field).cloned());
     let generation = body["generation"].as_u64().or_else(|| request.query.get("generation")?.parse().ok());
@@ -411,12 +515,47 @@ fn answer(store: &mut Store, request: &Seen) -> Answer {
         ("GET", ["items", kind, id]) => vault.held(kind, &decoded(id))
             .map_or(Answer::refused(404), |item| Answer::json(json!(item))),
         ("POST", ["sync", "push"]) => push(store, index, request.items()),
-        ("POST", ["sync", "pull"]) => pull(vault, body["cursor"].as_str().unwrap_or(""), body["limit"].as_u64().unwrap_or(100) as usize),
+        ("POST", ["sync", "pull"]) => pull(vault, body["cursor"].as_str().unwrap_or(""), (body["limit"].as_u64().unwrap_or(100) as usize).min(store.page_limit)),
         _ => Answer::refused(404),
     }
 }
 
-fn percent_decoded(text: &str) -> String {
+fn put_key(store: &mut Store, index: usize, request: &Seen) -> Answer {
+    let (body, is_switched_off) = (request.json(), store.is_switched_off);
+    let vault = &mut store.vaults[index];
+    let (Some(generation), Some(key_id), Some(wrapped_key)) = (body["generation"].as_u64(), body["keyId"].as_str(), body["wrappedKey"].as_str()) else {
+        return Answer::refused(400);
+    };
+    if generation == 0 || generation >= 1 << 53 || !is_rev(key_id) || wrapped_key.is_empty() {
+        return Answer::refused(400);
+    }
+    if wrapped_key.len() > 8192 {
+        return Answer::refused(413);
+    }
+    let replace = body["replace"].as_bool();
+    if replace.is_none() && request.if_match.is_none() {
+        return Answer::refused(400);
+    }
+    let is_first = request.if_match.is_none() && replace == Some(false);
+    if is_first && vault.state == State::Empty && generation >= vault.generation {
+        if is_switched_off {
+            return Answer::coded(403, "sealed_sync_off");
+        }
+        (vault.state, vault.generation, vault.key_id) = (State::Ready, generation, key_id.to_string());
+    } else {
+        if vault.state != State::Ready || (generation, key_id) != (vault.generation, vault.key_id.as_str()) {
+            return Answer::coded(409, "vault_changed");
+        }
+        let is_over_another = request.if_match.as_ref().is_some_and(|at| at.trim_matches('"') != vault.key_updated_at());
+        if is_first || is_over_another {
+            return Answer::coded(409, "key_changed");
+        }
+    }
+    vault.wrap(wrapped_key);
+    Answer::json(json!({ "generation": generation, "keyUpdatedAt": vault.key_updated_at() }))
+}
+
+pub fn percent_decoded(text: &str) -> String {
     let mut bytes = Vec::new();
     let mut rest = text.as_bytes();
     while let Some((first, after)) = rest.split_first() {
@@ -575,12 +714,7 @@ fn put_blob(store: &mut Store, index: usize, id: &str, data: &[u8]) -> Answer {
 }
 
 fn pull(vault: &Vault, cursor: &str, limit: usize) -> Answer {
-    let place = |cursor: &str| {
-        let (generation, seq) = cursor.strip_prefix("v2.")?.split_once('.')?;
-        let (generation, seq): (u64, u64) = (generation.parse().ok()?, seq.parse().ok()?);
-        (generation == vault.generation && seq <= vault.seq).then_some(seq)
-    };
-    let from = place(cursor).unwrap_or(0);
+    let from = vault.place(cursor).unwrap_or(0);
     let waiting = vault.after(from);
     let mut size = 0;
     let page: Vec<&&Held> = waiting.iter()

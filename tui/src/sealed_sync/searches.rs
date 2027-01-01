@@ -25,7 +25,8 @@ pub fn apply_search(run: &mut Run<'_>, id: &str, body: &Body, is_answer: bool) -
                 return take(run, body);
             };
             if held.token == body.content_hash {
-                if !held.is_unsent && !says_the_same(run, &held.row, body) {
+                // What it lacked has arrived, if the answer to that was lost
+                if held.is_only_missing || (!held.is_unsent && !says_the_same(run, &held.row, body)) {
                     return take(run, body);
                 }
                 return searches.mark_known(id, &held.token);
@@ -89,12 +90,14 @@ fn push(run: &mut Run<'_>, held: HeldSearch, token: &str, is_answer: bool) -> Re
         return Ok(());
     }
     run.has_more_to_push = true;
+    let (id, is_unchanged) = (held.row.id.clone(), !held.is_unsent || held.is_only_missing);
     run.searches().put(&StoredSearch {
         content_hash: Some(held.token),
         sync_hash: Some(token.to_string()),
         needs_sync: true,
         ..held.row
-    })
+    })?;
+    if is_unchanged { run.searches().mark_only_missing(&id) } else { Ok(()) }
 }
 
 /// This device's own goes on, on top of the server's side.

@@ -12,7 +12,7 @@ Before you start: Node from `.nvmrc` (24), and rustup, which installs the compil
 | Web client, end to end | `npm run test:e2e` | about 380 | `test.yml` |
 | Admin dashboard and user portal | `cd admin && npm test` | about 280 | `admin-tests.yml` |
 | Sync server | `cd server && SQLX_OFFLINE=true cargo test --no-fail-fast` | about 880 | `server-tests.yml` |
-| TUI | `cd tui && cargo test --no-fail-fast` | about 1,425 | `tui-tests.yml` |
+| TUI | `cd tui && cargo test --no-fail-fast` | about 1,850 | `tui-tests.yml` |
 | iOS | `xcodebuild test`, see below | about 2,530 | `ios-tests.yml` |
 | Android (parked) | `cd android-native && ./gradlew :app:testDebugUnitTest` | | `android-tests.yml`, by hand only |
 | iOS and Android editor bundles | `cd webview-bundles && npm run typecheck && npm run check:dist` | | `webview-bundles.yml` |
@@ -111,7 +111,7 @@ The Markdown preview, calc and outliner pages that iOS and Android show in web v
 |---|---|---|
 | Web | `src/lib/services/sealedSync.hostile.test.ts`, 138 tests | `src/lib/services/sealedSync.devices.test.ts`, seeds 201 to 205 of each of its four kinds, and in CI 201 to 400 in a job of its own. Run some hundreds of others after a change to sync |
 | iOS | `JotteryTests/SealedSyncHostileTests.swift`, 18 tests, most with a table of cases | `JotteryTests/SealedSyncDevicesTests.swift`, seeds 1 to 8 of each of its four kinds, and in CI 1 to 200 in a job of its own. Run some hundreds of others after a change to sync |
-| TUI | `tui/src/sealed_sync_tests/hostile/`, 15 tests, most with a table of cases | `tui/src/sealed_sync_tests/random/`, seeds 0 to 199 |
+| TUI | `tui/src/sealed_sync_tests/hostile/`, 15 tests, most with a table of cases | `tui/src/sealed_sync_tests/random/`, seeds 0 to 4 of each of its four kinds, and in CI 0 to 199 in a job of its own. Run some hundreds of others after a change to sync |
 
 To run other seeds, or more of them, after a change to sync:
 
@@ -130,6 +130,12 @@ TEST_RUNNER_RANDOM_SEEDS=1001-6000 xcodebuild test -project Jottery.xcodeproj -s
 
 # TUI, from tui/: seeds 1001 to 6000. The end isn't included
 RANDOM_SEEDS=1001-6001 cargo test --bin jottery random_seeds -- --nocapture
+
+# The same of another kind: an account from version 1, one that the devices move themselves, or both
+RANDOM_JOINING=1 RANDOM_MOVING=1 RANDOM_SEEDS=1001-6001 cargo test --bin jottery random_seeds -- --nocapture
+
+# TUI: what CI runs, 200 of each kind
+SEEDS=200 cargo test --bin jottery agree_in_the_end
 ```
 
 All three also print how often each thing was done. Web's and iOS's variables also work for two smaller random suites, web's `sealedLongChains` and iOS's `SealedSyncRandomTests`.
@@ -164,7 +170,7 @@ All workflows are in `.github/workflows/` and can be started by hand.
 | `rust-caches.yml` | none: pushes to `main` that change the Rust dependencies, and twice a week | The TUI and server workflows, to save the compiled dependencies that pull requests start from. Pull requests don't save any |
 | `admin-tests.yml` | `admin/**`, `server/src/**`, `.nvmrc` | dashboard tests, type check, production build |
 | `server-tests.yml` | `server/**` | `cargo test`; clippy with warnings as errors (pull requests and `main` only) |
-| `tui-tests.yml` | `tui/**`, the fixtures, `scripts/smoke-test-tui.sh` | `cargo test` on Linux (default features, and the Windows release's) and macOS (SQLCipher); a Windows build and smoke test; clippy with warnings as errors (pull requests and `main` only) |
+| `tui-tests.yml` | `tui/**`, the fixtures, `scripts/smoke-test-tui.sh` | `cargo test` on Linux (default features, and the Windows release's) and macOS (SQLCipher); 200 random lives of each kind ([sealed sync](#sealed-sync)); a Windows build and smoke test; clippy with warnings as errors (pull requests and `main` only) |
 | `ios-tests.yml` | `ios-native/**`, `webview-bundles/**`, `ink/**`, the fixtures, the TUI's and Android's backups | `xcodebuild test` on the simulator, in four jobs (the workflow lists the suites of three of them, the fourth runs all others), one test at a time in each (`-parallel-testing-enabled NO`: the runner can't launch that many web pages at once); 200 random lives of each kind ([sealed sync](#sealed-sync)); an unsigned Release build |
 | `codeql-swift.yml` | none: started by hand | CodeQL for Swift |
 | `android-tests.yml` | nothing: started by hand only, as Android is parked | unit tests; a minified release build |

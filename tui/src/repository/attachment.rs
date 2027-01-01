@@ -195,8 +195,12 @@ impl<'a> AttachmentRepository<'a> {
 
     /// The attachments in the lists this query selects
     fn references(&self, query: &str) -> Result<Vec<crate::models::Attachment>> {
+        self.references_of(query, &[])
+    }
+
+    fn references_of(&self, query: &str, parameters: &[&dyn rusqlite::ToSql]) -> Result<Vec<crate::models::Attachment>> {
         let mut stmt = self.conn.prepare(query)?;
-        let lists = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let lists = stmt.query_map(parameters, |row| row.get::<_, String>(0))?;
 
         let mut references = Vec::new();
         for list in lists {
@@ -224,6 +228,19 @@ impl<'a> AttachmentRepository<'a> {
         let mut missing = self.references("SELECT attachments FROM notes WHERE attachments != '[]'")?;
         missing.retain(|attachment| !held.contains(&attachment.id) && seen.insert(attachment.id.clone()));
         Ok(missing)
+    }
+
+    /// The files that a note and its history name, and this device doesn't hold
+    pub fn lacking_of(&self, note_id: &str) -> Result<std::collections::HashSet<String>> {
+        let mut lacking = std::collections::HashSet::new();
+        for query in ["SELECT attachments FROM notes WHERE id = ?1", "SELECT attachments FROM note_versions WHERE note_id = ?1"] {
+            for file in self.references_of(query, params![note_id])? {
+                if !self.is_held(&file.id)? {
+                    lacking.insert(file.id);
+                }
+            }
+        }
+        Ok(lacking)
     }
 
     /// Delete an attachment

@@ -273,7 +273,7 @@ pub fn render_change_password(app: &App, frame: &mut Frame, step: &str) {
         "confirm" => t!("password.change_confirm_new").to_string(),
         _ => t!("password.enter").to_string(),
     };
-    let note = t!("password.change_keeps_key").to_string();
+    let note = crate::ui::account::cards::about_new_password(app).unwrap_or_else(|| t!("password.change_keeps_key").to_string());
     draw_input_modal(app, frame, &title, &instruction, &app.credential_input, true, Some(&note));
 }
 
@@ -302,7 +302,14 @@ fn draw_input_modal(
     let size = frame.area();
 
     let modal_width = (size.width as f32 * 0.6) as u16;
-    let modal_height = (size.height as f32 * 0.35) as u16;
+    // A note of any length is shown whole
+    let keys = t!("help.enter_confirm_esc_cancel");
+    let help = Paragraph::new(ratatui::text::Text::from_iter(note.map(|note| Line::styled(note, Style::default().fg(app.color_scheme.foreground))).into_iter().chain([Line::from(keys.to_string())])))
+        .alignment(Alignment::Center)
+        .wrap(ratatui::widgets::Wrap { trim: true })
+        .style(Style::default().fg(app.color_scheme.muted));
+    let help_height = (help.line_count(modal_width.saturating_sub(2)) as u16).max(3);
+    let modal_height = ((size.height as f32 * 0.35) as u16).max(help_height + 5).min(size.height);
     let modal_x = (size.width - modal_width) / 2;
     let modal_y = (size.height - modal_height) / 2;
 
@@ -328,7 +335,7 @@ fn draw_input_modal(
         .constraints([
             Constraint::Length(2),
             Constraint::Min(1),
-            Constraint::Length(3),
+            Constraint::Length(help_height),
         ])
         .split(block.inner(modal_area));
 
@@ -350,12 +357,6 @@ fn draw_input_modal(
     .style(Style::default().fg(app.color_scheme.foreground));
 
     frame.render_widget(input_widget, chunks[1]);
-
-    let keys = t!("help.enter_confirm_esc_cancel");
-    let help = Paragraph::new(note.map_or_else(|| keys.to_string(), |note| format!("{note}\n{keys}")))
-        .alignment(Alignment::Center)
-        .wrap(ratatui::widgets::Wrap { trim: true })
-        .style(Style::default().fg(app.color_scheme.muted));
 
     frame.render_widget(help, chunks[2]);
 }

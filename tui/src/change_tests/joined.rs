@@ -1049,6 +1049,54 @@ fn a_conflict_that_only_came_again_is_settled() {
     }
 }
 
+/// A server can send a side that doesn't open. The user can still say that theirs is to be kept, and
+/// nothing is stored of the other, as if it were an empty text.
+#[test]
+fn a_conflict_whose_other_side_cannot_be_read_opens_and_is_settled_by_keeping_mine() {
+    let under_another_key = |vault: &Vault| {
+        serde_json::to_string(&vault.app.crypto.encrypt_text("Theirs", &[9; 32]).unwrap()).unwrap()
+    };
+    for (is_joined, garbled) in [(false, false), (false, true), (true, false), (true, true)] {
+        for (choice, resolve) in CHOICES {
+            let about = format!("{choice}, joined: {is_joined}, garbled: {garbled}");
+            let mut vault = Vault::new();
+            let conflict = if is_joined {
+                let keys = vault.join(GENERATION);
+                sealed_conflict(&vault, CONFLICT, &keys)
+            } else {
+                vault.conflict(CONFLICT)
+            };
+            let server_content = if garbled { "{".to_string() } else { under_another_key(&vault) };
+            set_conflict(&vault, &ConflictData { server_content, ..conflict });
+            let (before, text) = (vault.rows(), vault.note(CONFLICT).content);
+
+            sync::open_conflict_resolution(&mut vault.app, CONFLICT).unwrap();
+            assert!(matches!(vault.app.view_mode, ViewMode::ConflictResolution), "{about}");
+            assert_eq!(vault.app.conflict_local_content, text, "{about}");
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(200, 40)).unwrap();
+            terminal.draw(|frame| crate::ui::rendering::conflict::render_conflict_modal(&vault.app, frame, frame.area())).unwrap();
+            let screen: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
+            assert!(screen.contains("can't be read on this device"), "{about}: it isn't an empty text");
+            let settled = resolve(&mut vault.app);
+            if let Err(e) = &settled {
+                assert_eq!(e.to_string(), rust_i18n::t!("conflict.server_unreadable"), "{about}");
+            }
+
+            assert_eq!(settled.is_ok(), choice == "keep mine", "{about}");
+            if settled.is_err() {
+                assert_eq!(vault.rows(), before, "{about}");
+                continue;
+            }
+            assert_settled(&vault, CONFLICT);
+            let after = vault.note(CONFLICT);
+            assert_eq!((&after.content, after.needs_sync), (&text, true), "{about}");
+            assert_eq!(after.parent_hash, Some(token("server")), "{about}: the server takes it");
+            let history = vault.versions().get_versions_for_note(CONFLICT, &vault.key).unwrap();
+            assert!(history.iter().all(|version| !version.content.is_empty()), "{about}");
+        }
+    }
+}
+
 #[test]
 fn only_a_settled_conflict_is_reported_as_one() {
     let (mut vault, keys) = Vault::joined();

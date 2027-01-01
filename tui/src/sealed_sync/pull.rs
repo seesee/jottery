@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use anyhow::Result;
 
 use super::files::may_have_arrived;
+use super::{join, FetchedAgain};
 use super::notes::{apply_note, Arrival, TheirNote};
 use super::run::{Run, StopReason, SyncStopped};
 use super::searches::apply_search;
@@ -16,7 +17,8 @@ use crate::repository::sealed_state::HeldNote;
 use crate::repository::sync::SyncRepository;
 use crate::sealed_body::Body;
 use crate::sealed_client::MAX_PAGE_ITEMS;
-use crate::sealed_items::{OpeningRefusal, SealedItem, SealedItems};
+use crate::sealed_join_rules::ServerItem;
+use crate::sealed_items::{stored_chain, OpeningRefusal, SealedItem, SealedItems};
 use crate::sealed_replies::UnreadableItem;
 use crate::ui::operations::sync::settle_held_deletions;
 
@@ -29,8 +31,8 @@ const DAYS_BETWEEN_FULL_PULLS: i64 = 30;
 
 /// A server says at first how much is left. It may get more meanwhile, but a pull ends, whatever
 /// it says later.
-fn items_at_most(remaining: u64) -> u64 {
-    2 * remaining + 10_000
+pub fn items_at_most(remaining: u64) -> u64 {
+    remaining.saturating_mul(2).saturating_add(10_000)
 }
 
 /// Where a pull goes on from
@@ -85,6 +87,7 @@ pub fn pull(run: &mut Run<'_>, on_page: &mut dyn FnMut(usize, u64)) -> Result<()
         }
         run.pull_answered()?;
         run.outcome.inbox_count = Some(page.inbox_count);
+        run.brought.clear();
         apply_items(run, page.items)?;
         let goes_on = run.store(|run| {
             for item in &page.unreadable {
@@ -95,6 +98,9 @@ pub fn pull(run: &mut Run<'_>, on_page: &mut dyn FnMut(usize, u64)) -> Result<()
                 return Ok(false);
             }
             run.sealed().set_cursor(Some(&page.next_cursor))?;
+            for (kind, id) in std::mem::take(&mut run.brought) {
+                run.sealed().mark_brought(kind, &id)?;
+            }
             if !page.has_more {
                 // One that was deleted here meanwhile and made again doesn't come from the server
                 for note_id in run.sealed().notes_no_longer_waited_for()? {
@@ -107,7 +113,11 @@ pub fn pull(run: &mut Run<'_>, on_page: &mut dyn FnMut(usize, u64)) -> Result<()
                 run.outcome.held_deletions = settled.waiting;
                 SyncRepository::new(run.conn).record_sealed_pull(run.now())?;
                 if is_whole {
-                    run.has_more_to_push |= run.notes().send_what_nobody_has()?;
+                    if run.is_joining {
+                        join::finish(run)?;
+                    } else {
+                        run.has_more_to_push |= run.notes().send_what_nobody_has()?;
+                    }
                     run.sealed().set_last_full_pull(run.now())?;
                 }
             }
@@ -132,7 +142,8 @@ pub fn pull(run: &mut Run<'_>, on_page: &mut dyn FnMut(usize, u64)) -> Result<()
 fn record_unreadable(run: &mut Run<'_>, item: &UnreadableItem) -> Result<()> {
     match (item.kind.as_deref().and_then(ItemKind::of), &item.id) {
         (Some(kind), Some(id)) if kind != ItemKind::File => {
-            run.sealed().report_unverified(kind, id, item.rev.as_deref(), "unreadable")
+            run.record_unverified(kind, id, item.rev.as_deref(), "unreadable")?;
+            came_from_server(run, kind, id)
         }
         _ => {
             run.outcome.nameless += 1;
@@ -172,12 +183,16 @@ fn apply_opened(run: &mut Run<'_>, (item, kind, body): &Opened) -> Result<bool> 
         Ok(None) => return Ok(false),
         Err(refusal) => {
             (run.log)(&format!("Sealed sync - {} {id} can't be verified: {refusal}", kind.as_str()));
-            run.sealed().report_unverified(kind, id, Some(&item.rev), &refusal.to_string())?;
+            run.record_unverified(kind, id, Some(&item.rev), &refusal.to_string())?;
             run.name_note(item)?;
+            came_from_server(run, kind, id)?;
             return Ok(false);
         }
     };
     run.store_item(kind, id, Some(&item.rev), |run| {
+        if run.is_joining {
+            settle_first(run, kind, id, body)?;
+        }
         match (kind, body) {
             (ItemKind::Version, Body::Version(body)) => apply_version(run, item, body)?,
             (ItemKind::Search, body) => apply_search(run, id, body, false)?,
@@ -195,7 +210,49 @@ fn apply_opened(run: &mut Run<'_>, (item, kind, body): &Opened) -> Result<bool> 
         run.sealed().forget_bad_copy(kind, id)
     })?;
     run.name_note(item)?;
+    came_from_server(run, kind, id)?;
     Ok(true)
+}
+
+/// See `join::settle_first`. A version doesn't wait for anything.
+fn settle_first(run: &mut Run<'_>, kind: ItemKind, id: &str, body: &Body) -> Result<()> {
+    let (modified_at, token, chain) = match body {
+        Body::Note(body) => (Some(body.modified_at), &body.content_hash, &body.hash_chain),
+        Body::Search(body) => ((!body.deleted).then_some(body.modified_at), &body.content_hash, &body.hash_chain),
+        Body::Deletion(body) => (None, &body.content_hash, &body.hash_chain),
+        Body::Version(_) => return Ok(()),
+    };
+    let chain = stored_chain(token, chain);
+    let modified_at = modified_at.map(|at| at.to_rfc3339());
+    let server = modified_at.as_deref().map_or(ServerItem::Gone, |modified_at| ServerItem::Live { modified_at, chain: &chain });
+    let note = match body {
+        Body::Note(body) => Some(body),
+        _ => None,
+    };
+    join::settle_first(run, kind, id, &server, &chain, note)
+}
+
+/// While this device joins, the server is known to have something under this id once the cursor is stored
+/// that says so. What still waits here for it waits for something that can't be read, or couldn't be stored.
+fn came_from_server(run: &mut Run<'_>, kind: ItemKind, id: &str) -> Result<()> {
+    if !run.is_joining || !matches!(kind, ItemKind::Note | ItemKind::Search) {
+        return Ok(());
+    }
+    join::settle_first(run, kind, id, &ServerItem::Unverified, &[], None)?;
+    run.brought.push((kind, id.to_string()));
+    Ok(())
+}
+
+/// Ask for one item again that couldn't be verified. If it can be now, it's stored by the rules of any pull.
+pub fn pull_one(run: &mut Run<'_>, kind: ItemKind, id: &str) -> Result<FetchedAgain> {
+    let Some(item) = run.client.item(&run.vault, kind.as_str(), id)? else {
+        run.store(|run| run.sealed().forget_bad_copy(kind, id))?;
+        return Ok(FetchedAgain::NotThere);
+    };
+    let keys = run.keys.clone();
+    let body = SealedItems::new(run.key, &keys).open(&item);
+    let is_stored = run.store(|run| apply_opened(run, &(item, kind, body)))? && !run.given_up.contains(&(kind, id.to_string()));
+    Ok(if is_stored { FetchedAgain::Stored } else { FetchedAgain::Failed })
 }
 
 // ---------------------------------------------------------------- Notes that a server lost
@@ -222,16 +279,16 @@ pub fn version_skipped(run: &mut Run<'_>, version: &SealedItem) -> Result<()> {
         Some(_) => {}
     }
     run.given_up.insert((ItemKind::Version, version.id.clone()));
-    run.sealed().report_unverified(ItemKind::Version, &version.id, None, NO_HEAD)?;
+    if !run.sealed().report_unverified(ItemKind::Version, &version.id, None, NO_HEAD)? {
+        run.outcome.unrecorded += 1;
+    }
     run.name_note(version)
 }
 
 /// Ask for those notes. One that the server doesn't have goes up again as it is. This comes after
 /// the pull, as that brings the deletion if there is one: marked as unsent before, a note that
-/// was deleted elsewhere would come back.
-///
-/// One can still come back that another device deletes just after the server said that it has
-/// none. No text is lost by that, and the user can delete it again.
+/// was deleted elsewhere would look as if the server lacked it. A deletion that comes after the
+/// server said so still wins, as nobody has edited the note.
 pub fn ask_for_skipped(run: &mut Run<'_>) -> Result<()> {
     for (id, token) in std::mem::take(&mut run.skipped) {
         if clean_token(&run.read(|| run.notes().held(&id, run.key))?) != Some(&token) {

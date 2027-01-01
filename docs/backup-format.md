@@ -190,7 +190,8 @@ When the TUI restores a note with `needsSync: true` and a `syncedAt`, the note s
 so that a deletion made on another device doesn't take the change with it. Any other note
 counts as sent, unless it changed after the device's last sync. That includes one that no
 server had at the time (`needsSync: true` without `syncedAt`): it can have been sent since,
-and then edited or deleted for good on another device.
+and then edited or deleted for good on another device. One whose `lackedToken` is its
+`contentHash` counts as sent too, and so does a saved search.
 
 `tags` normally has one entry: the whole list, encrypted as a JSON array. An empty list
 means no tags. Older notes can instead have one entry per tag, each an encrypted

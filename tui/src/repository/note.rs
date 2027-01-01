@@ -4,15 +4,16 @@ use tracing::warn;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::atomically;
+use super::joining::ONLY_MISSING;
 use super::sealed::{decrypt_extra, encrypt_extra, SealedSyncRepository};
 use crate::crypto::{update_hash_chain, CryptoService, EncryptedData};
-use crate::models::{Attachment, Note, SyntaxLanguage};
+use crate::models::{sync::SentDate, Attachment, Note, SyntaxLanguage};
 
 /// The columns every note query reads, in the order `StoredNote::read` expects.
 const NOTE_COLUMNS: &str = "id, created_at, modified_at, synced_at, content, tags, attachments,
     pinned, archived, archived_at, locked, locked_at, deleted, deleted_at, sync_hash, version,
     word_wrap, syntax_language, color, content_hash, parent_hash, hash_chain,
-    show_preview, needs_sync, attachments_complete, only_binned, deleted_elsewhere, accepted_token, extra";
+    show_preview, needs_sync, attachments_complete, only_binned, deleted_elsewhere, accepted_token, extra, sent_date";
 
 /// Notes that were read, and how many rows couldn't be.
 ///
@@ -55,6 +56,8 @@ pub struct StoredNote {
     pub deleted_elsewhere: bool,
     pub accepted_token: Option<String>,
     pub extra: Option<String>,
+    /// See `date_for_token`
+    pub sent_date: Option<String>,
 }
 
 impl StoredNote {
@@ -89,6 +92,7 @@ impl StoredNote {
             deleted_elsewhere: row.get::<_, i32>(26)? != 0,
             accepted_token: row.get(27)?,
             extra: row.get(28)?,
+            sent_date: row.get(29)?,
         })
     }
 
@@ -156,10 +160,11 @@ pub(super) const IN_CONFLICT: &str =
 
 /// A note with something the server hasn't got, which a deletion made on another device
 /// mustn't remove. Being put in the bin doesn't count, if that is all that is unsent:
-/// `delete` records the hash the server had in `sync_hash`, and `only_binned` for a token.
+/// `delete` records the hash the server had in `sync_hash`, and `only_binned` for a token. Nor does
+/// one that goes up only because the server lacks it.
 fn has_unsent_change_sql() -> String {
     format!(
-        "({IN_CONFLICT} OR (notes.needs_sync = 1 AND notes.only_binned = 0 AND (
+        "({IN_CONFLICT} OR (notes.needs_sync = 1 AND notes.only_binned = 0 AND NOT ({ONLY_MISSING}) AND (
             notes.deleted = 0 OR notes.content_hash IS NULL OR notes.content_hash IS NOT notes.sync_hash
         )))"
     )
@@ -301,6 +306,15 @@ impl<'a> NoteRepository<'a> {
     pub fn stored(&self, id: &str) -> Result<Option<StoredNote>> {
         let sql = format!("SELECT {NOTE_COLUMNS} FROM notes WHERE id = ?1");
         Ok(self.conn.query_row(&sql, params![id], StoredNote::read).optional()?)
+    }
+
+    /// Remember how the server wrote the date of a note that it just sent.
+    pub fn keep_sent_date(&self, id: &str, date: &SentDate) -> Result<()> {
+        self.conn.execute(
+            "UPDATE notes SET sent_date = ?1 WHERE id = ?2 AND sent_date IS NOT ?1",
+            params![date.text_to_keep(), id],
+        )?;
+        Ok(())
     }
 
     /// Run a note query, keeping every row that can be read and counting the rest.

@@ -6,6 +6,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tempfile::TempDir;
 
 /// Get the path to the jottery binary, wherever the build put it
@@ -551,7 +552,7 @@ fn account_server() -> (String, Seen) {
 }
 
 /// A server on a loopback address that answers each first line and body with a status
-/// and a body.
+/// and a body. Without a status it says nothing, as one that can't be reached.
 fn stub_server(answer: fn(&str, &str) -> (&'static str, String)) -> (String, Seen) {
     use std::io::Read;
 
@@ -587,6 +588,9 @@ fn stub_server(answer: fn(&str, &str) -> (&'static str, String)) -> (String, See
 
             let (status, reply) = answer(&line, &body);
             recorded.lock().unwrap().push((line, body));
+            if status.is_empty() {
+                continue;
+            }
 
             let response = format!(
                 "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
@@ -661,6 +665,106 @@ fn a_sync_that_leaves_a_file_behind_fails() {
     assert!(stderr.contains("Sync failed") && stderr.contains("500"), "{stderr}");
     assert!(!stdout.contains('✓'), "{stdout}");
     assert!(seen.lock().unwrap().iter().any(|(line, _)| line.contains("/sync/pull")), "the pull still went ahead");
+}
+
+/// By the sync itself, by a note that is added, and by a change to one
+#[test]
+fn a_command_whose_sync_fails_says_why_in_one_sentence() {
+    let (dir, db) = create_test_env();
+    let (endpoint, _) = stub_server(|line, body| match server_that_loses_files(line, body) {
+        _ if line.contains("/sync/") => ("500 Internal Server Error", "{}".to_string()),
+        answer => answer,
+    });
+    let password = uuid::Uuid::new_v4().to_string();
+    let account_password = uuid::Uuid::new_v4().to_string();
+    let id = vault_with_note(&db, &password, "A note");
+    let file = dir.path().join("plan.txt");
+    fs::write(&file, "the plan").unwrap();
+    run_on(&db, &["register-device", "-s", &endpoint, "-e", "someone@example.com", "-p", &account_password, "-k", &password]);
+
+    for (args, input) in [(vec!["sync"], ""), (vec!["note"], "Another"), (vec!["attach", &id, file.to_str().unwrap()], "")] {
+        let (_, _, stderr) = run_with_input(&db, &[&args[..], &["-p", &password]].concat(), input);
+        let said = stderr.lines().find(|line| line.contains("Sync failed")).unwrap_or_else(|| panic!("{args:?}: {stderr}"));
+        assert!(!said.contains(": :") && !said.trim_end().ends_with(':'), "{args:?}: {said}");
+    }
+}
+
+/// The commands that change something, and then sync
+fn changing_commands<'a>(id: &'a str, file: &'a str) -> [Vec<&'a str>; 4] {
+    [vec!["archive", id], vec!["unarchive", id], vec!["attach", id, file], vec!["note"]]
+}
+
+/// Another device has upgraded the account, and this one hasn't got its key yet. To update would help nobody
+#[test]
+fn a_command_that_changes_something_says_that_the_password_is_needed_and_not_an_update() {
+    static IS_UPGRADED: AtomicBool = AtomicBool::new(false);
+    let (dir, db) = create_test_env();
+    let (endpoint, seen) = stub_server(|line, body| match line {
+        _ if !IS_UPGRADED.load(Ordering::SeqCst) => server_that_loses_files(line, body),
+        _ if line.starts_with("GET /api/v2/vault ") => {
+            // Under a password that isn't this vault's
+            let shared: serde_json::Value = serde_json::from_str(include_str!("../../docs/sealed-item-fixture.json")).unwrap();
+            let vault = serde_json::json!({
+                "state": "ready", "generation": 1, "keyId": shared["keyId"], "wrappedKey": shared["wrapped"][0]["blob"],
+                "keyUpdatedAt": "2027-01-01T10:00:00Z", "move": null, "sealedSync": true,
+            });
+            ("200 OK", vault.to_string())
+        }
+        _ if line.contains("/sync/") => ("426 Upgrade Required", "{}".to_string()),
+        _ => server_that_loses_files(line, body),
+    });
+    let (password, account_password) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+    let id = vault_with_note(&db, &password, "A note");
+    let file = dir.path().join("plan.txt");
+    fs::write(&file, "the plan").unwrap();
+    run_on(&db, &["register-device", "-s", &endpoint, "-e", "someone@example.com", "-p", &account_password, "-k", &password]);
+    IS_UPGRADED.store(true, Ordering::SeqCst);
+
+    for args in changing_commands(&id, file.to_str().unwrap()) {
+        seen.lock().unwrap().clear();
+        let (ok, _, stderr) = run_with_input(&db, &[&args[..], &["-p", &password]].concat(), "Another");
+        assert!(ok, "{args:?}: {stderr}");
+        assert!(!stderr.contains("Jottery needs updating"), "{args:?}: {stderr}");
+        assert!(stderr.contains("Your notes password is needed") && stderr.contains("Start jottery without a command"), "{args:?}: {stderr}");
+        assert!(!seen.lock().unwrap().iter().any(|(line, _)| line.contains("/sync/push")), "{args:?}: it can't be taken");
+
+        let (show, stored) = match args[0] {
+            "archive" => (vec!["list", "--archived"], "A note"),
+            "unarchive" => (vec!["list"], "A note"),
+            "attach" => (vec!["show", &id], "plan.txt"),
+            _ => (vec!["list"], "Another"),
+        };
+        let (_, stdout, _) = run_on(&db, &[&show[..], &["-p", &password]].concat());
+        assert!(stdout.contains(stored), "{args:?} isn't stored: {stdout}");
+    }
+}
+
+/// With a server that knows no sealed sync and fails, and with none that can be reached
+#[test]
+fn a_command_that_changes_something_says_no_more_than_before_if_the_account_needs_nothing() {
+    static IS_DOWN: AtomicBool = AtomicBool::new(false);
+    let (dir, db) = create_test_env();
+    let (endpoint, _) = stub_server(|line, body| match line {
+        _ if IS_DOWN.load(Ordering::SeqCst) => ("", String::new()),
+        _ if line.contains("/api/v2/") => ("404 Not Found", "{}".to_string()),
+        _ if line.contains("/sync/push") => ("500 Internal Server Error", "{}".to_string()),
+        _ => server_that_loses_files(line, body),
+    });
+    let (password, account_password) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+    let id = vault_with_note(&db, &password, "A note");
+    let file = dir.path().join("plan.txt");
+    fs::write(&file, "the plan").unwrap();
+    run_on(&db, &["register-device", "-s", &endpoint, "-e", "someone@example.com", "-p", &account_password, "-k", &password]);
+
+    for is_down in [false, true] {
+        IS_DOWN.store(is_down, Ordering::SeqCst);
+        for args in changing_commands(&id, file.to_str().unwrap()) {
+            let (ok, _, stderr) = run_with_input(&db, &[&args[..], &["-p", &password]].concat(), "Another");
+            let lines: Vec<&str> = stderr.lines().filter(|line| !line.is_empty() && !line.contains("--password-stdin")).collect();
+            let expected = if args[0] == "note" { 2 } else { 1 };
+            assert!(ok && lines.len() == expected && lines[0].starts_with("⚠ Sync failed: "), "{args:?}, down: {is_down}: {stderr}");
+        }
+    }
 }
 
 #[test]

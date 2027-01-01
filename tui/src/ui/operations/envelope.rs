@@ -26,12 +26,18 @@ use crate::{
         rekey::rekey_vault, sealed::SealedSyncRepository,
         sync::{AccountConnection, SyncRepository}, EncryptionRepository,
     },
+    sealed_sync::run::{pass, Point},
+    sealed_client::{SealedClient, VaultRef},
+    sealed_replies::VaultState,
+    sealed_vault::{open_wrapped, AccountVault, KeyOwed, KeySent, Over, WrappedKeys},
     vault,
 };
 
+use super::super::account::texts::{stop_text, Text};
 use super::super::app::App;
 use super::sync::{write_for, SyncCancelled, SyncLink};
-use crate::sealed_sync::lock::beside_others;
+use crate::crypto::sealed::SealedDataError;
+use crate::sealed_sync::{lock::beside_others, run::StopReason};
 
 /// How many times to read the key again after losing a race for it. Each loss means
 /// another device has just written, so a few rounds is plenty.
@@ -196,7 +202,9 @@ fn settle_server_key(conn: &Connection, envelope: &Option<String>, seen: Option<
 /// Settle which master key this device uses now it's connected to `account`,
 /// returning that key.
 ///
-/// If the account has a key, the notes password must open it. Local notes move to
+/// A sealed account has a key of its own, and this device keeps its master key: see `keeps_own_key`.
+///
+/// If another account has a key, the notes password must open it. Local notes move to
 /// that key in the same transaction that stores it, so they stay readable, and a
 /// failure leaves the vault untouched. If the account has no key yet, this device's
 /// key becomes the account's.
@@ -207,6 +215,11 @@ pub fn adopt_account_key(
     notes_password: &str,
     local_key: &[u8; 32],
 ) -> Result<[u8; 32]> {
+    if keeps_own_key(server, notes_password)? {
+        vault::store_local_envelope(db.connection(), crypto, notes_password, local_key)?;
+        remember_server_key(db.connection(), None, false)?;
+        return Ok(*local_key);
+    }
     for _ in 0..KEY_WRITE_ATTEMPTS {
         let Some(wrapped) = server.client.get_wrapped_key(server.api_key)? else {
             // Older servers can't store a key. Sync still works there, so this isn't fatal.
@@ -240,6 +253,33 @@ pub fn adopt_account_key(
     }
 
     anyhow::bail!("{}", t!("envelope.key_keeps_changing"))
+}
+
+/// Whether the account is sealed, or is to be from the start, so that the first look at it after connecting
+/// joins it, or gives it its first key. Nothing is stored for that yet. An error if the notes password
+/// doesn't open the key that it has, or none does.
+///
+/// Whatever keeps the server from saying so, the old way is taken: a sealed account refuses that, and
+/// nothing is stored then either.
+fn keeps_own_key(server: &ServerLink<'_>, notes_password: &str) -> Result<bool> {
+    let Ok(vault) = SealedClient::new(server.client.base_url(), server.api_key, Default::default()).and_then(|client| client.vault()) else {
+        return Ok(false);
+    };
+    match &vault.state {
+        VaultState::Empty => Ok(vault.sealed_sync),
+        VaultState::Legacy => Ok(false),
+        VaultState::Ready(key) => {
+            let named = VaultRef { generation: vault.generation, key_id: key.key_id.clone() };
+            open_wrapped(&key.wrapped_key, notes_password, server.user_id, &named).map_err(|error| match error {
+                SealedDataError::WrongPassword => anyhow::anyhow!("{}", t!("envelope.unwrap_failed")),
+                _ => {
+                    let Text { title, body } = stop_text(StopReason::UnreadableKey);
+                    anyhow::anyhow!("{title}. {body}")
+                }
+            })?;
+            Ok(true)
+        }
+    }
 }
 
 /// This device's connection to its account, if it has one: endpoint, API key, userId.
@@ -276,7 +316,7 @@ fn connection_details(
 /// open it now means another device changed the password, and overwriting it would take
 /// that change back. The one exception is a re-wrap this device still owes after its own
 /// password change, as long as the blob is the very one it last knew.
-fn may_replace_unreadable(metadata: &SyncMetadata, fingerprint: Option<&str>) -> bool {
+pub(crate) fn may_replace_unreadable(metadata: &SyncMetadata, fingerprint: Option<&str>) -> bool {
     match metadata.server_key_seen.as_deref() {
         None => true,
         Some(seen) => metadata.server_key_stale && Some(seen) == fingerprint,
@@ -326,7 +366,7 @@ pub(crate) fn check_server_key(
 ) -> Result<Option<String>> {
     // A sealed account's key isn't the vault's, and has a route of its own. Nor does the device join
     // one until this is over
-    let Some(_lock) = beside_others(conn) else {
+    let Some(_lock) = link.beside_others(conn) else {
         return Ok(None);
     };
     if SealedSyncRepository::new(conn).is_joined()? {
@@ -477,6 +517,14 @@ pub(crate) struct Owed {
     envelope: Option<String>,
 }
 
+/// What a change of password has stored
+pub(crate) struct Changed {
+    /// For the vault's own key, if this device has an account of version 1
+    pub(crate) owed: Option<Owed>,
+    /// For a sealed account's
+    key: KeyOwed,
+}
+
 /// Note that the server's copy of the key has to be wrapped again, for a device with an
 /// account. This goes in the transaction that changes the password, so that the copy is
 /// still renewed if the program ends before the server has answered. Returns what was known
@@ -500,22 +548,37 @@ fn owe_server_key(conn: &Connection, crypto: &CryptoService, master_key: &[u8; 3
 
 /// Give this device's vault the password `new`, in place of `current`.
 ///
+/// A sealed account's key is wrapped anew as well, and so is one that is to be the account's. That
+/// is stored with the vault's own, so the password needn't be kept to send it later.
+///
 /// All of it is stored or none. After a failure the app has the vault open as it was, or has no
-/// database any more if it couldn't be opened again. Returns what is left to do on the server,
-/// if there's an account.
+/// database any more if it couldn't be opened again.
 pub(crate) fn change_local_password(
     app: &mut App,
     current: &str,
     new: &str,
     master_key: &[u8; 32],
-) -> Result<Option<Owed>> {
+) -> Result<Changed> {
+    let keys = {
+        let db = app.db.as_ref().ok_or_else(|| anyhow::anyhow!("Database not unlocked"))?;
+        WrappedKeys::make(db.connection(), master_key, new)?
+    };
+    pass(Point::BeforeStoring);
     let db = app.db.take().ok_or_else(|| anyhow::anyhow!("Database not unlocked"))?;
     let crypto = &app.crypto;
-    let (mut before, mut stored) = (None, None);
+    let (mut before, mut stored, mut key) = (None, None, KeyOwed::NotJoined);
     let (db, changed) = db.change_password(current, new, |conn| {
         vault::store_local_envelope(conn, crypto, new, master_key)?;
         stored = present_envelope(conn)?;
-        before = owe_server_key(conn, crypto, master_key)?;
+        key = match keys.owe(conn, Over::LastSeen)? {
+            Some(key) => key,
+            // Another copy of the program has joined or left meanwhile. It can't from here on
+            None => WrappedKeys::make(conn, master_key, new)?.owe(conn, Over::LastSeen)?.context("The account's key has changed")?,
+        };
+        // A sealed account has no use for the vault's own key
+        if key == KeyOwed::NotJoined {
+            before = owe_server_key(conn, crypto, master_key)?;
+        }
         // What is stored for the next start is the old password. The setting comes back with
         // the new one
         conn.execute("UPDATE settings SET remember_password = 0", [])?;
@@ -529,7 +592,7 @@ pub(crate) fn change_local_password(
         _ => changed,
     };
     app.db = db;
-    changed.map(|()| before.map(|before| Owed { before, envelope: stored }))
+    changed.map(|()| Changed { owed: before.map(|before| Owed { before, envelope: stored }), key })
 }
 
 /// Take back what `owe_server_key` noted, unless there has been another change since.
@@ -561,13 +624,21 @@ pub fn change_password(
     // A running sync holds the old password, and it may be about to use it on the server
     super::sync::cancel_background_sync(app);
 
-    let owed = change_local_password(app, current_password, new_password, master_key)?;
+    let changed = change_local_password(app, current_password, new_password, master_key)?;
     app.debug_log("[ChangePassword] This device's vault has the new password");
     app.unlock_password = Some(Zeroizing::new(new_password.to_string()));
     super::auth::renew_stored_password(app, new_password);
 
+    match changed.key {
+        KeyOwed::Owed => return send_sealed_key(app, new_password, master_key),
+        KeyOwed::Damaged => {
+            app.error = Some(t!("envelope.key_damaged").to_string());
+            return Ok(());
+        }
+        KeyOwed::NotJoined => {}
+    }
     // Without an account there's nobody to tell
-    let Some(owed) = owed else {
+    let Some(owed) = changed.owed else {
         return Ok(());
     };
     match rewrap_on_server(app, current_password, new_password, master_key, &owed) {
@@ -583,10 +654,40 @@ pub fn change_password(
         Err(e) if e.is::<SyncCancelled>() => {}
         Err(e) => {
             app.debug_log(&format!("[ChangePassword] Server wrapped key not updated: {}", e));
-            app.error = Some(t!("envelope.server_update_pending").to_string());
+            let db = app.db.as_ref().ok_or_else(|| anyhow::anyhow!("Database not unlocked"))?;
+            // Another copy of the program may have left the account meanwhile, and the debt with it
+            if SyncRepository::new(db.connection()).get_metadata()?.is_some_and(|metadata| metadata.server_key_stale) {
+                app.error = Some(t!("envelope.server_update_pending").to_string());
+            }
         }
     }
 
+    Ok(())
+}
+
+/// Send a sealed account's key as the change of password has wrapped it, or say that it's still owed.
+fn send_sealed_key(app: &mut App, password: &str, master_key: &[u8; 32]) -> Result<()> {
+    let db = app.db.as_ref().ok_or_else(|| anyhow::anyhow!("Database not unlocked"))?;
+    let link = SyncLink::default();
+    let sent = AccountVault::connected(db.connection(), master_key, &link)
+        .and_then(|account| account.context("Syncing is off")?.send_owed_key(Some(password)));
+    match sent {
+        Ok(KeySent::PasswordElsewhere) => app.error = super::sealed::take_password_notice(app),
+        // The next sync says what else there is to it. A server that is old or behind is still owed it
+        Ok(sent) => {
+            // What is owed to a key that is to be the account's goes up with the move, unless the
+            // account has that key by now
+            let sealed = SealedSyncRepository::new(db.connection());
+            let has_moved = matches!(sent, KeySent::VaultChanged(_));
+            if sealed.owed_to_own_vault()?.is_some() || has_moved && sealed.owes_keys()? {
+                app.error = Some(t!("envelope.server_update_pending").to_string());
+            }
+        }
+        Err(e) => {
+            app.debug_log(&format!("[ChangePassword] The sealed account's wrapped key is still owed: {e:#}"));
+            app.error = Some(t!("envelope.server_update_pending").to_string());
+        }
+    }
     Ok(())
 }
 
@@ -595,18 +696,12 @@ mod tests {
     use super::*;
     use crate::models::{sync::SyncMetadata, Note};
     use crate::repository::{EncryptionRepository, NoteRepository};
-    use crate::test_support::read_request;
+    use crate::test_support::{local_server, made_up, read_request};
     use serde_json::{json, Value};
     use std::io::Write;
-    use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
 
     const USER_ID: &str = "b3c1f5a2-8f0e-4c55-9d52-2f6a1c0e7a11";
-
-    /// A fresh random password, so no credential-like literals live in the tests
-    fn random_password() -> String {
-        uuid::Uuid::new_v4().to_string()
-    }
 
     fn blob_for(crypto: &CryptoService, password: &str, key: &[u8; 32]) -> String {
         let wrapping_key = crypto.derive_wrapping_key(password, USER_ID).unwrap();
@@ -642,8 +737,7 @@ mod tests {
 
     impl StubServer {
         fn start(blob: Option<String>) -> Self {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let (listener, endpoint) = local_server();
             let stored = Arc::new(Mutex::new(blob));
             let puts = Arc::new(Mutex::new(0));
             let seen = Arc::new(Mutex::new(Vec::new()));
@@ -664,6 +758,11 @@ mod tests {
                     let Some(request) = read_request(&mut stream) else {
                         continue;
                     };
+                    // It knows nothing of sealed sync, like every server until now
+                    if request.path.starts_with("/api/v2/") {
+                        stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                        continue;
+                    }
                     if let Some(act) = server_meanwhile.lock().unwrap().take() {
                         act();
                     }
@@ -752,7 +851,7 @@ mod tests {
     /// A vault holding one note, under a key of its own.
     fn local_vault(notes_password: &str) -> (Database, [u8; 32], Note) {
         let crypto = CryptoService::new();
-        let db = Database::in_memory(&random_password()).unwrap();
+        let db = Database::in_memory(&made_up()).unwrap();
         let key = vault::unlock(db.connection(), &crypto, notes_password).unwrap();
         let note = Note::new("Written before connecting".to_string());
         NoteRepository::new(db.connection()).create(&note, &key).unwrap();
@@ -761,14 +860,14 @@ mod tests {
 
     fn adopt(db: &Database, endpoint: &str, notes_password: &str, key: &[u8; 32]) -> Result<[u8; 32]> {
         let client = AuthClient::new(endpoint.to_string());
-        let server = ServerLink { client: &client, api_key: "device-api-key", user_id: USER_ID };
+        let server = ServerLink { client: &client, api_key: &made_up(), user_id: USER_ID };
         adopt_account_key(db, &CryptoService::new(), &server, notes_password, key)
     }
 
     #[test]
     fn a_blob_wrapped_with_the_notes_password_is_adopted() {
         let crypto = CryptoService::new();
-        let notes_password = random_password();
+        let notes_password = made_up();
         let account_key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &notes_password, &account_key)));
         let (db, local_key, _) = local_vault(&notes_password);
@@ -783,7 +882,7 @@ mod tests {
     #[test]
     fn a_blob_wrapped_with_the_account_password_is_refused() {
         let crypto = CryptoService::new();
-        let (notes_password, account_password) = (random_password(), random_password());
+        let (notes_password, account_password) = (made_up(), made_up());
         let planted_key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &account_password, &planted_key)));
         let (db, local_key, note) = local_vault(&notes_password);
@@ -803,7 +902,7 @@ mod tests {
     #[test]
     fn joining_an_account_keeps_local_notes_readable() {
         let crypto = CryptoService::new();
-        let notes_password = random_password();
+        let notes_password = made_up();
         let account_key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &notes_password, &account_key)));
         let (db, local_key, note) = local_vault(&notes_password);
@@ -820,7 +919,7 @@ mod tests {
     #[test]
     fn a_note_that_will_not_move_leaves_the_vault_as_it_was() {
         let crypto = CryptoService::new();
-        let notes_password = random_password();
+        let notes_password = made_up();
         let account_key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &notes_password, &account_key)));
         let (db, local_key, note) = local_vault(&notes_password);
@@ -837,7 +936,7 @@ mod tests {
     #[test]
     fn the_first_device_gives_the_account_its_key() {
         let crypto = CryptoService::new();
-        let notes_password = random_password();
+        let notes_password = made_up();
         let server = StubServer::start(None);
         let (db, local_key, _) = local_vault(&notes_password);
 
@@ -851,9 +950,9 @@ mod tests {
     /// An unlocked, connected app. `synced` says whether a sync has ever finished.
     fn connected_app(endpoint: &str, key: [u8; 32], synced: bool) -> App {
         let mut app = App::in_test_folder();
-        let db = Database::in_memory(&random_password()).unwrap();
+        let db = Database::in_memory(&made_up()).unwrap();
 
-        let api_key = app.crypto.encrypt_text("device-api-key", &key).unwrap();
+        let api_key = app.crypto.encrypt_text(&made_up(), &key).unwrap();
         let metadata = SyncMetadata {
             api_key: Some(serde_json::to_string(&api_key).unwrap()),
             user_id: Some(USER_ID.to_string()),
@@ -872,7 +971,7 @@ mod tests {
     #[test]
     fn a_synced_device_repairs_a_blob_its_password_cannot_open() {
         let crypto = CryptoService::new();
-        let (notes_password, account_password) = (random_password(), random_password());
+        let (notes_password, account_password) = (made_up(), made_up());
         let key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &account_password, &key)));
         let mut app = connected_app(&server.endpoint, key, true);
@@ -887,7 +986,7 @@ mod tests {
     #[test]
     fn a_device_that_has_never_synced_leaves_the_blob_alone() {
         let crypto = CryptoService::new();
-        let (notes_password, account_password) = (random_password(), random_password());
+        let (notes_password, account_password) = (made_up(), made_up());
         let key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &account_password, &key)));
         let mut app = connected_app(&server.endpoint, key, false);
@@ -900,7 +999,7 @@ mod tests {
     #[test]
     fn a_blob_that_opens_is_left_alone() {
         let crypto = CryptoService::new();
-        let notes_password = random_password();
+        let notes_password = made_up();
         let key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &notes_password, &key)));
         let mut app = connected_app(&server.endpoint, key, true);
@@ -914,7 +1013,7 @@ mod tests {
     #[test]
     fn a_blob_holding_another_key_is_never_overwritten() {
         let crypto = CryptoService::new();
-        let notes_password = random_password();
+        let notes_password = made_up();
         let (this_device, the_account) = (crypto.generate_master_key(), crypto.generate_master_key());
         let server = StubServer::start(Some(blob_for(&crypto, &notes_password, &the_account)));
         let mut app = connected_app(&server.endpoint, this_device, true);
@@ -928,7 +1027,7 @@ mod tests {
     #[test]
     fn changing_the_password_rewraps_the_servers_copy() {
         let crypto = CryptoService::new();
-        let (old_password, new_password) = (random_password(), random_password());
+        let (old_password, new_password) = (made_up(), made_up());
         let key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &old_password, &key)));
         let mut app = connected_app(&server.endpoint, key, true);
@@ -946,7 +1045,7 @@ mod tests {
     #[test]
     fn changing_the_password_never_overwrites_a_different_account_key() {
         let crypto = CryptoService::new();
-        let (old_password, new_password) = (random_password(), random_password());
+        let (old_password, new_password) = (made_up(), made_up());
         let (this_device, the_account) = (crypto.generate_master_key(), crypto.generate_master_key());
         let server = StubServer::start(Some(blob_for(&crypto, &old_password, &the_account)));
         let mut app = connected_app(&server.endpoint, this_device, true);
@@ -967,7 +1066,7 @@ mod tests {
     #[test]
     fn opening_the_blob_proves_it_is_not_in_the_old_format() {
         let crypto = CryptoService::new();
-        let notes_password = random_password();
+        let notes_password = made_up();
         let key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &notes_password, &key)));
         let mut app = connected_app(&server.endpoint, key, true);
@@ -981,7 +1080,7 @@ mod tests {
     #[test]
     fn joining_an_account_counts_as_having_opened_its_blob() {
         let crypto = CryptoService::new();
-        let notes_password = random_password();
+        let notes_password = made_up();
         let account_key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &notes_password, &account_key)));
         let (db, local_key, _) = local_vault(&notes_password);
@@ -994,7 +1093,7 @@ mod tests {
 
     #[test]
     fn giving_an_account_its_key_counts_as_having_seen_the_blob() {
-        let notes_password = random_password();
+        let notes_password = made_up();
         let server = StubServer::start(None);
         let (db, local_key, _) = local_vault(&notes_password);
 
@@ -1011,7 +1110,7 @@ mod tests {
     #[test]
     fn a_password_change_on_one_device_is_not_undone_by_another() {
         let crypto = CryptoService::new();
-        let (old_password, new_password) = (random_password(), random_password());
+        let (old_password, new_password) = (made_up(), made_up());
         let key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &old_password, &key)));
 
@@ -1041,7 +1140,7 @@ mod tests {
     #[test]
     fn a_device_only_heals_once() {
         let crypto = CryptoService::new();
-        let (notes_password, account_password) = (random_password(), random_password());
+        let (notes_password, account_password) = (made_up(), made_up());
         let key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &account_password, &key)));
         let mut app = connected_app(&server.endpoint, key, true);
@@ -1050,7 +1149,7 @@ mod tests {
         assert_eq!(server.put_count(), 1);
 
         // Another device has since changed the password
-        *server.stored.lock().unwrap() = Some(blob_for(&crypto, &random_password(), &key));
+        *server.stored.lock().unwrap() = Some(blob_for(&crypto, &made_up(), &key));
         repair_server_key(&mut app, &notes_password).unwrap();
 
         assert_eq!(server.put_count(), 1);
@@ -1060,14 +1159,14 @@ mod tests {
     #[test]
     fn changing_the_password_leaves_a_blob_changed_elsewhere_alone() {
         let crypto = CryptoService::new();
-        let (old_password, new_password) = (random_password(), random_password());
+        let (old_password, new_password) = (made_up(), made_up());
         let key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &old_password, &key)));
         let mut app = connected_app(&server.endpoint, key, true);
         repair_server_key(&mut app, &old_password).unwrap();
         vault::store_local_envelope(app.db.as_ref().unwrap().connection(), &crypto, &old_password, &key).unwrap();
 
-        *server.stored.lock().unwrap() = Some(blob_for(&crypto, &random_password(), &key));
+        *server.stored.lock().unwrap() = Some(blob_for(&crypto, &made_up(), &key));
         change_password(&mut app, &old_password, &new_password, &key).unwrap();
 
         assert_eq!(server.put_count(), 0);
@@ -1080,9 +1179,9 @@ mod tests {
     #[test]
     fn a_blob_known_to_be_another_devices_survives_a_password_change() {
         let crypto = CryptoService::new();
-        let (old_password, new_password) = (random_password(), random_password());
+        let (old_password, new_password) = (made_up(), made_up());
         let key = crypto.generate_master_key();
-        let elsewhere = blob_for(&crypto, &random_password(), &key);
+        let elsewhere = blob_for(&crypto, &made_up(), &key);
         let server = StubServer::start(Some(elsewhere.clone()));
         let mut app = connected_app(&server.endpoint, key, true);
         let conn = app.db.as_ref().unwrap().connection();
@@ -1100,7 +1199,7 @@ mod tests {
     #[test]
     fn a_change_that_never_reached_the_server_is_made_up_for() {
         let crypto = CryptoService::new();
-        let (old_password, new_password) = (random_password(), random_password());
+        let (old_password, new_password) = (made_up(), made_up());
         let key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &old_password, &key)));
         let mut app = connected_app(&server.endpoint, key, true);
@@ -1146,7 +1245,7 @@ mod tests {
     #[test]
     fn a_check_with_the_old_password_does_not_cancel_what_is_owed() {
         let crypto = CryptoService::new();
-        let (old_password, new_password) = (random_password(), random_password());
+        let (old_password, new_password) = (made_up(), made_up());
         let key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &old_password, &key)));
         let mut app = connected_app(&server.endpoint, key, true);
@@ -1165,7 +1264,7 @@ mod tests {
     #[test]
     fn a_check_during_which_the_password_changes_does_not_cancel_what_is_owed() {
         let crypto = CryptoService::new();
-        let (old_password, new_password) = (random_password(), random_password());
+        let (old_password, new_password) = (made_up(), made_up());
         let key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &old_password, &key)));
         let mut app = app_with_a_file(&server.endpoint, key, &old_password);
@@ -1185,7 +1284,7 @@ mod tests {
     fn a_second_change_is_still_owed_once_the_first_is_delivered() {
         for is_by_a_check in [true, false] {
             let crypto = CryptoService::new();
-            let [first, second, third] = [(); 3].map(|()| random_password());
+            let [first, second, third] = [(); 3].map(|()| made_up());
             let key = crypto.generate_master_key();
             let server = StubServer::start(Some(blob_for(&crypto, &first, &key)));
             let mut app = app_with_a_file(&server.endpoint, key, &first);
@@ -1214,7 +1313,7 @@ mod tests {
     #[test]
     fn a_change_that_is_cut_off_never_replaces_another_key() {
         let crypto = CryptoService::new();
-        let (old_password, new_password) = (random_password(), random_password());
+        let (old_password, new_password) = (made_up(), made_up());
         let (this_device, the_account) = (crypto.generate_master_key(), crypto.generate_master_key());
         let server = StubServer::start(Some(blob_for(&crypto, &old_password, &the_account)));
         let mut app = connected_app(&server.endpoint, this_device, true);
@@ -1230,7 +1329,7 @@ mod tests {
 
         // Nor can the next change open it with either password
         app.error = None;
-        change_password(&mut app, &new_password, &random_password(), &this_device).unwrap();
+        change_password(&mut app, &new_password, &made_up(), &this_device).unwrap();
         assert_eq!(server.put_count(), 0);
         assert!(app.error == Some(t!("envelope.diverged").to_string()), "after a change");
     }
@@ -1240,7 +1339,7 @@ mod tests {
     #[test]
     fn catching_up_with_a_password_changed_elsewhere_uploads_nothing() {
         let crypto = CryptoService::new();
-        let (old_password, new_password) = (random_password(), random_password());
+        let (old_password, new_password) = (made_up(), made_up());
         let key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &old_password, &key)));
         let mut app = connected_app(&server.endpoint, key, true);
@@ -1260,7 +1359,7 @@ mod tests {
     #[test]
     fn a_missing_blob_is_put_back_by_a_device_that_has_synced() {
         let crypto = CryptoService::new();
-        let notes_password = random_password();
+        let notes_password = made_up();
         let key = crypto.generate_master_key();
         let server = StubServer::start(None);
         let mut app = connected_app(&server.endpoint, key, true);
@@ -1276,7 +1375,7 @@ mod tests {
     #[test]
     fn a_failed_rewrap_is_remembered_and_retried() {
         let crypto = CryptoService::new();
-        let (old_password, new_password) = (random_password(), random_password());
+        let (old_password, new_password) = (made_up(), made_up());
         let key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &old_password, &key)));
         let mut app = connected_app(&server.endpoint, key, true);
@@ -1305,7 +1404,7 @@ mod tests {
     #[test]
     fn an_owed_upload_does_not_overwrite_a_newer_change() {
         let crypto = CryptoService::new();
-        let (old_password, new_password) = (random_password(), random_password());
+        let (old_password, new_password) = (made_up(), made_up());
         let key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &old_password, &key)));
         let mut app = connected_app(&server.endpoint, key, true);
@@ -1316,7 +1415,7 @@ mod tests {
         change_password(&mut app, &old_password, &new_password, &key).unwrap();
         server.refuse_puts(false);
 
-        let elsewhere = blob_for(&crypto, &random_password(), &key);
+        let elsewhere = blob_for(&crypto, &made_up(), &key);
         *server.stored.lock().unwrap() = Some(elsewhere.clone());
         repair_server_key(&mut app, &new_password).unwrap();
 
@@ -1327,7 +1426,7 @@ mod tests {
 
     #[test]
     fn a_first_upload_says_it_is_one() {
-        let notes_password = random_password();
+        let notes_password = made_up();
         let server = StubServer::start(None);
         let (db, local_key, _) = local_vault(&notes_password);
 
@@ -1341,7 +1440,7 @@ mod tests {
     #[test]
     fn a_device_that_loses_the_first_upload_adopts_the_winners_key() {
         let crypto = CryptoService::new();
-        let notes_password = random_password();
+        let notes_password = made_up();
         let winners_key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &notes_password, &winners_key)));
         *server.hide_next_get.lock().unwrap() = true;
@@ -1358,7 +1457,7 @@ mod tests {
     #[test]
     fn a_repair_names_the_blob_it_read() {
         let crypto = CryptoService::new();
-        let (notes_password, account_password) = (random_password(), random_password());
+        let (notes_password, account_password) = (made_up(), made_up());
         let key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &account_password, &key)));
         let mut app = connected_app(&server.endpoint, key, true);
@@ -1375,12 +1474,12 @@ mod tests {
     #[test]
     fn a_repair_that_loses_a_race_leaves_the_winner_alone() {
         let crypto = CryptoService::new();
-        let (notes_password, account_password) = (random_password(), random_password());
+        let (notes_password, account_password) = (made_up(), made_up());
         let key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &account_password, &key)));
         let mut app = connected_app(&server.endpoint, key, true);
 
-        let the_new_blob = blob_for(&crypto, &random_password(), &key);
+        let the_new_blob = blob_for(&crypto, &made_up(), &key);
         server.another_device_writes_first(the_new_blob.clone());
 
         repair_server_key(&mut app, &notes_password).unwrap();
@@ -1398,7 +1497,7 @@ mod tests {
     #[test]
     fn a_repair_that_loses_to_its_own_password_is_finished() {
         let crypto = CryptoService::new();
-        let (notes_password, account_password) = (random_password(), random_password());
+        let (notes_password, account_password) = (made_up(), made_up());
         let key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &account_password, &key)));
         let mut app = connected_app(&server.endpoint, key, true);
@@ -1414,7 +1513,7 @@ mod tests {
     #[test]
     fn a_password_change_says_it_means_to_replace() {
         let crypto = CryptoService::new();
-        let (old_password, new_password) = (random_password(), random_password());
+        let (old_password, new_password) = (made_up(), made_up());
         let key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &old_password, &key)));
         let mut app = connected_app(&server.endpoint, key, true);
@@ -1430,7 +1529,7 @@ mod tests {
     #[test]
     fn an_older_server_gets_no_if_match_and_a_repair_still_lands() {
         let crypto = CryptoService::new();
-        let (notes_password, account_password) = (random_password(), random_password());
+        let (notes_password, account_password) = (made_up(), made_up());
         let key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &account_password, &key)));
         *server.older.lock().unwrap() = true;
@@ -1446,7 +1545,7 @@ mod tests {
     #[test]
     fn an_owed_rewrap_names_the_blob_it_replaces() {
         let crypto = CryptoService::new();
-        let (old_password, new_password) = (random_password(), random_password());
+        let (old_password, new_password) = (made_up(), made_up());
         let key = crypto.generate_master_key();
         let server = StubServer::start(Some(blob_for(&crypto, &old_password, &key)));
         let mut app = connected_app(&server.endpoint, key, true);

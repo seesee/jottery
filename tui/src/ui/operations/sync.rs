@@ -11,10 +11,12 @@ use reqwest::blocking::Client;
 use rusqlite::Connection;
 use rust_i18n::t;
 use serde::Serialize;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
@@ -36,8 +38,12 @@ use crate::{
     },
 };
 
+use super::super::account::{self, LookFirst};
 use super::super::app::App;
-use crate::sealed_sync::lock::beside_others;
+use super::sealed::{look_and_sync, SyncHeld, Synced, Syncing};
+use crate::sealed_account::OnPage;
+use crate::sealed_sync::lock::{beside_others, SyncLock};
+use crate::sealed_sync::run::StopReason;
 
 /// Changes to ask for per pull request.
 const PULL_PAGE_SIZE: i64 = 100;
@@ -118,6 +124,12 @@ pub struct SyncOutcome {
     /// Notes with nothing unsent that a first sync sends anyway, and that the server hasn't
     /// accounted for yet
     pub(crate) undelivered: BTreeSet<String>,
+    /// What ended a sealed sync although it got through
+    pub(crate) stopped: Option<StopReason>,
+    /// Notes that the server had and lost, and files that neither side has, by note. Only a sealed
+    /// sync knows, and only the first is known just once
+    pub(crate) lost_notes: BTreeSet<String>,
+    pub(crate) lacking_files: Option<BTreeMap<String, Vec<String>>>,
 }
 
 impl SyncOutcome {
@@ -234,10 +246,60 @@ pub struct SyncCancelled;
 /// across a request to the server, so the wait is short.
 #[derive(Clone, Default)]
 pub struct VaultGate {
-    gate: Arc<Mutex<()>>,
+    gate: Arc<Gate>,
     /// A sync has changed the vault since the UI last looked
     changed: Arc<AtomicBool>,
     open_note: Arc<Mutex<Option<NoteAsOpened>>>,
+}
+
+/// A lock that whoever has it can let go of in the middle of what they do with it.
+#[derive(Default)]
+struct Gate {
+    holder: Mutex<Option<ThreadId>>,
+    let_go: Condvar,
+    #[cfg(test)]
+    is_waited_for: AtomicBool,
+}
+
+impl Gate {
+    fn holder(&self) -> MutexGuard<'_, Option<ThreadId>> {
+        self.holder.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn take(&self) {
+        let holder = self.holder();
+        #[cfg(test)]
+        self.is_waited_for.fetch_or(holder.is_some(), Ordering::SeqCst);
+        let mut holder = self.let_go.wait_while(holder, |holder| holder.is_some())
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        #[cfg(test)]
+        self.is_waited_for.store(false, Ordering::SeqCst);
+        *holder = Some(thread::current().id());
+    }
+
+    /// Whether this thread had it to let go of
+    fn give(&self) -> bool {
+        let mut holder = self.holder();
+        let is_ours = *holder == Some(thread::current().id());
+        if is_ours {
+            *holder = None;
+            self.let_go.notify_one();
+        }
+        is_ours
+    }
+}
+
+/// The gate is held while this is kept, on the thread that took it.
+pub struct HeldGate<'a> {
+    gate: &'a Gate,
+    /// Not to be sent to another thread
+    _of_this_thread: PhantomData<*const ()>,
+}
+
+impl Drop for HeldGate<'_> {
+    fn drop(&mut self) {
+        self.gate.give();
+    }
 }
 
 /// The note the user has open. Its text is in an input buffer, so a pull that replaced the note
@@ -266,17 +328,36 @@ impl NoteAsOpened {
 impl VaultGate {
     /// Wait for the gate. A panic while it was held can't have left anything to protect
     /// but the database, whose transactions look after themselves.
-    pub fn hold(&self) -> MutexGuard<'_, ()> {
-        self.gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    pub fn hold(&self) -> HeldGate<'_> {
+        self.gate.take();
+        HeldGate { gate: &self.gate, _of_this_thread: PhantomData }
+    }
+
+    /// Whether anybody has come to wait for it since it was taken
+    #[cfg(test)]
+    pub fn is_waited_for(&self) -> bool {
+        self.gate.is_waited_for.load(Ordering::SeqCst)
     }
 
     /// Take the gate if it's free.
-    pub fn try_hold(&self) -> Option<MutexGuard<'_, ()>> {
-        match self.gate.try_lock() {
-            Ok(held) => Some(held),
-            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
-            Err(TryLockError::WouldBlock) => None,
+    pub fn try_hold(&self) -> Option<HeldGate<'_>> {
+        let mut holder = self.gate.holder();
+        if holder.is_some() {
+            return None;
         }
+        *holder = Some(thread::current().id());
+        Some(HeldGate { gate: &self.gate, _of_this_thread: PhantomData })
+    }
+
+    /// Let go of the gate, if this thread has it, for as long as `task` takes. What was read before
+    /// can be out of date after it.
+    pub fn let_go_during<T>(&self, task: impl FnOnce() -> T) -> T {
+        let had_it = self.gate.give();
+        let done = task();
+        if had_it {
+            self.gate.take();
+        }
+        done
     }
 
     /// Say which note is open. Only call this holding the gate.
@@ -312,11 +393,63 @@ pub(crate) struct SyncLink {
     pub(crate) gate: VaultGate,
     pub(crate) cancelled: Arc<AtomicBool>,
     refused_uploads: RefusedUploads,
+    /// Kept by a sync of version 1 for as long as it runs, but for when it waits for the person
+    beside_others: Arc<Mutex<Option<SyncLock>>>,
+}
+
+/// The lock that keeps a device from joining is held while this is kept, by the link, which lets
+/// go of it in between.
+pub(super) struct BesideOthers<'a>(&'a SyncLink);
+
+impl Drop for BesideOthers<'_> {
+    fn drop(&mut self) {
+        self.0.lock_beside_others().take();
+    }
 }
 
 impl SyncLink {
+    /// For a thread of the app's that isn't a sync of its own. `is_apart`: it takes turns at the vault
+    /// with the keys, which whoever runs it at once has already
+    pub(crate) fn of(app: &App, is_apart: bool) -> Self {
+        let gate = if is_apart { app.sync_gate.clone() } else { VaultGate::default() };
+        Self { gate, refused_uploads: app.refused_uploads.clone(), ..Self::default() }
+    }
+
+    fn lock_beside_others(&self) -> MutexGuard<'_, Option<SyncLock>> {
+        self.beside_others.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Keep this device from joining while the answers of version 1 are stored. None if it's
+    /// joining, or a sealed sync runs.
+    pub(super) fn beside_others(&self, conn: &Connection) -> Option<BesideOthers<'_>> {
+        *self.lock_beside_others() = Some(beside_others(conn)?);
+        Some(BesideOthers(self))
+    }
+
+    /// Wait for the gate. Whoever has it may keep it all day, with a note open in `$EDITOR`, and
+    /// nothing of this sync is under way meanwhile, so the device can join. What this sync then has
+    /// to store is for the account that was left, which `write_for` sees.
+    fn hold_gate(&self, conn: &Connection) -> Result<HeldGate<'_>> {
+        if let Some(held) = self.gate.try_hold() {
+            return Ok(held);
+        }
+        let had_lock = self.lock_beside_others().take().is_some();
+        let held = self.gate.hold();
+        if had_lock {
+            let lock = beside_others(conn).ok_or_else(super::sealed::another_is_syncing)?;
+            *self.lock_beside_others() = Some(lock);
+        }
+        Ok(held)
+    }
+
     pub(crate) fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// The same, which the user's stop doesn't end: for a request of which it has to be known whether
+    /// it went through
+    pub(crate) fn that_is_not_stopped(&self) -> Self {
+        Self { gate: self.gate.clone(), refused_uploads: self.refused_uploads.clone(), ..Default::default() }
     }
 
     pub(crate) fn refused_uploads(&self) -> MutexGuard<'_, Refusals> {
@@ -329,7 +462,10 @@ impl SyncLink {
     /// lets the UI thread lock the vault, or change the account, without waiting for a
     /// sync that may be stuck on a slow server.
     pub(crate) fn write<T>(&self, change: impl FnOnce() -> Result<T>) -> Result<T> {
-        let _held = self.gate.hold();
+        self.write_holding(self.gate.hold(), change)
+    }
+
+    fn write_holding<T>(&self, _held: HeldGate<'_>, change: impl FnOnce() -> Result<T>) -> Result<T> {
         if self.is_cancelled() {
             return Err(SyncCancelled.into());
         }
@@ -390,6 +526,12 @@ fn decrypt_tags(crypto: &CryptoService, key: &[u8; 32], tags: &[String]) -> Vec<
         .collect()
 }
 
+/// The same, or an error if one of them can't be read: without it, a note would lose it everywhere.
+fn read_all_tags(crypto: &CryptoService, key: &[u8; 32], tags: &[String]) -> Result<Vec<String>> {
+    let read: Result<Vec<_>> = tags.iter().map(|entry| read_tags(crypto, key, entry)).collect();
+    Ok(read.context("Some of the server's tags can't be read")?.concat())
+}
+
 /// The tags in one entry. Blank ones say nothing and are left out.
 fn read_tags(crypto: &CryptoService, key: &[u8; 32], entry: &str) -> Result<Vec<String>> {
     let encrypted: EncryptedData = serde_json::from_str(entry)?;
@@ -421,7 +563,7 @@ pub(super) fn write_for<T>(
     account: &AccountConnection,
     change: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
-    link.write(|| {
+    link.write_holding(link.hold_gate(conn)?, || {
         atomically(conn, || {
             if SyncRepository::new(conn).connection()? != *account {
                 return Err(SyncCancelled.into());
@@ -511,6 +653,8 @@ impl Run<'_> {
             413 => SyncRefused::TooLarge(format!("{} {}: {}", path, status, char_prefix(&body, 200))).into(),
             507 => SyncRefused::QuotaExceeded(t!("sync.quota_exceeded").to_string()).into(),
             401 => anyhow::anyhow!("{}", t!("sync.key_refused")),
+            // Another device has upgraded the account, or this version is too old for the server
+            426 => super::sealed::refused_old_sync(),
             _ => anyhow::anyhow!("{} {}: {}", path, status, char_prefix(&body, 200)),
         })
     }
@@ -525,7 +669,7 @@ fn read_api_key(crypto: &CryptoService, key: &[u8; 32], metadata: &SyncMetadata)
 }
 
 /// The server this vault is set up for, and this device's key there
-pub(super) fn credentials(conn: &Connection, crypto: &CryptoService, key: &[u8; 32]) -> Result<(String, String)> {
+pub(crate) fn credentials(conn: &Connection, crypto: &CryptoService, key: &[u8; 32]) -> Result<(String, String)> {
     let metadata = SyncRepository::new(conn).get_metadata()?.unwrap_or_default();
     let api_key = read_api_key(crypto, key, &metadata)?;
     Ok((metadata.sync_endpoint, api_key))
@@ -562,7 +706,7 @@ fn note_for_sync(run: &Run<'_>, note: &Note) -> Result<SyncNote> {
     Ok(SyncNote {
         id: note.id.clone(),
         created_at: note.created_at,
-        modified_at: note.modified_at,
+        modified_at: note.modified_at.into(),
         content: serde_json::to_string(&encrypted_content)?,
         tags: encrypt_tags(run.crypto, run.key, &note.tags)?,
         attachments: attachment_refs(run.crypto, &note.attachments, run.key)?,
@@ -742,7 +886,7 @@ fn conflict_from_pull(local: &Note, remote: &SyncNote) -> ConflictData {
         note_id: remote.id.clone(),
         server_content: remote.content.clone(),
         server_tags: remote.tags.clone(),
-        server_modified_at: remote.modified_at,
+        server_modified_at: *remote.modified_at,
         server_version: remote.version,
         server_attachments: remote.attachments.clone(),
         server_pinned: remote.pinned,
@@ -1227,7 +1371,7 @@ fn legacy_decide_pull(local: &Note, remote: &SyncNote, force: bool) -> LegacyPul
     }
 
     // Without hashes on both sides, the times are all there is to go on
-    let remote_is_newer = remote.modified_at > local.modified_at;
+    let remote_is_newer = *remote.modified_at > local.modified_at;
 
     if pending {
         return if remote_is_newer { LegacyPullAction::Conflict } else { LegacyPullAction::KeepLocal };
@@ -1248,7 +1392,7 @@ fn legacy_decide_pull(local: &Note, remote: &SyncNote, force: bool) -> LegacyPul
 struct Applied {
     changed: bool,
     conflict: bool,
-    unreadable_attachments: usize,
+    unreadable_parts: usize,
 }
 
 /// Replace a local note with what the server sent.
@@ -1261,9 +1405,10 @@ fn take_remote_note(
 ) -> Result<()> {
     let run = page.run;
 
-    // Decrypt first: a note that can't be read leaves this device's copy alone
+    // Decrypt first: a note that can't be read, or its tags, leaves this device's copy alone
     let encrypted_content: EncryptedData = serde_json::from_str(&remote_note.content)?;
     let decrypted_content = run.crypto.decrypt_text(&encrypted_content, run.key)?;
+    let tags = read_all_tags(run.crypto, run.key, &remote_note.tags)?;
 
     // A reference that couldn't be read keeps what this device knew about it
     if unreadable > 0 {
@@ -1288,10 +1433,10 @@ fn take_remote_note(
     }
 
     local_note.content = decrypted_content;
-    local_note.tags = decrypt_tags(run.crypto, run.key, &remote_note.tags);
+    local_note.tags = tags;
     local_note.attachments = attachments;
     local_note.attachments_complete = complete;
-    local_note.modified_at = remote_note.modified_at;
+    local_note.modified_at = *remote_note.modified_at;
     local_note.synced_at = Some(page.synced_at); // Mark as synced
     local_note.pinned = remote_note.pinned;
     local_note.archived = remote_note.archived;
@@ -1316,6 +1461,7 @@ fn take_remote_note(
     local_note.accepted_token = remote_note.content_hash.clone();
 
     run.note_repo().store_as_given(&local_note, run.key)?;
+    run.note_repo().keep_sent_date(&remote_note.id, &remote_note.modified_at)?;
     if remote_note.deleted {
         run.note_repo().mark_arrived_in_bin(&remote_note.id)?;
     }
@@ -1332,7 +1478,7 @@ fn create_remote_note(page: &PullPage<'_>, remote_note: &SyncNote, attachments: 
     let mut new_note = Note::new(decrypted_content);
     new_note.id = remote_note.id.clone();
     new_note.created_at = remote_note.created_at;
-    new_note.modified_at = remote_note.modified_at;
+    new_note.modified_at = *remote_note.modified_at;
     new_note.synced_at = Some(page.synced_at); // Mark as synced
     new_note.tags = decrypt_tags(run.crypto, run.key, &remote_note.tags);
     new_note.attachments_complete = attachments.len() == remote_note.attachments.len();
@@ -1358,6 +1504,7 @@ fn create_remote_note(page: &PullPage<'_>, remote_note: &SyncNote, attachments: 
     new_note.accepted_token = remote_note.content_hash.clone();
 
     run.note_repo().create_as_given(&new_note, run.key)?;
+    run.note_repo().keep_sent_date(&remote_note.id, &remote_note.modified_at)?;
     if remote_note.deleted {
         run.note_repo().mark_arrived_in_bin(&remote_note.id)?;
     }
@@ -1371,11 +1518,12 @@ fn apply_remote_note(page: &PullPage<'_>, remote_note: SyncNote) -> Result<Appli
     if !remote_note.deleted {
         run.note_repo().forget_held_deletion(&remote_note.id)?;
     }
-    let mut applied = Applied { unreadable_attachments: unreadable, ..Default::default() };
+    let mut applied = Applied { unreadable_parts: unreadable, ..Default::default() };
 
     let Some(local_note) = run.note_repo().get(&remote_note.id, run.key)? else {
         create_remote_note(page, &remote_note, attachments)?;
         applied.changed = true;
+        applied.unreadable_parts += remote_note.tags.iter().filter(|entry| read_tags(run.crypto, run.key, entry).is_err()).count();
         return Ok(applied);
     };
 
@@ -1384,7 +1532,7 @@ fn apply_remote_note(page: &PullPage<'_>, remote_note: SyncNote) -> Result<Appli
     // If the server has moved on, the conflict screen should show where it is now.
     let sync_repo = run.sync_repo();
     if let Some(conflict) = sync_repo.get_note_sync(&remote_note.id)?.and_then(|sync| sync.conflict_data) {
-        if conflict.server_modified_at < remote_note.modified_at {
+        if conflict.server_modified_at < *remote_note.modified_at {
             let mut newer = conflict_from_pull(&local_note, &remote_note);
 
             // A pull has no ancestor's text to offer, and the one a refused push brought
@@ -1405,6 +1553,7 @@ fn apply_remote_note(page: &PullPage<'_>, remote_note: SyncNote) -> Result<Appli
 
     match legacy_decide_pull(&local_note, &remote_note, page.force) {
         LegacyPullAction::Ignore => {
+            run.note_repo().keep_sent_date(&remote_note.id, &remote_note.modified_at)?;
             // A full pull that agrees with this device proves its list
             let same_list = !differs_despite_equal_hash(&local_note, &remote_note);
             if same_list && !local_note.attachments_complete && !local_note.needs_sync && unreadable == 0 {
@@ -1608,7 +1757,7 @@ fn push_saved_searches(run: &Run<'_>, server_now: Option<DateTime<Utc>>, outcome
     // The server skips these without saying so, and they'd look pushed
     let (ahead, searches): (Vec<_>, Vec<_>) = run.saved_search_repo().pending()?
         .into_iter()
-        .partition(|search| server_now.is_some_and(|now| beyond_server_clock(search.modified_at, now)));
+        .partition(|search| server_now.is_some_and(|now| beyond_server_clock(*search.modified_at, now)));
     outcome.clock_ahead |= !ahead.is_empty();
 
     if searches.is_empty() {
@@ -1650,20 +1799,21 @@ fn read_blobs(run: &Run<'_>, attachments: &[SyncAttachment]) -> HashMap<String, 
 /// A pull only sends the blobs of the notes in that page, so a page cut off part-way, an
 /// older pull or a conflict's server copy can leave a note naming a file that isn't here.
 /// Each sync fetches a few. One that can't be fetched stays listed, viewing it says so,
-/// and the next sync tries again.
-fn fetch_missing_blobs(run: &Run<'_>, limit: usize) {
+/// and the next sync tries again. Only a device that is joining a sealed account meanwhile ends
+/// the sync.
+fn fetch_missing_blobs(run: &Run<'_>, limit: usize) -> Result<()> {
     let missing = match run.attachment_repo().list_missing_blobs() {
         Ok(missing) => missing,
         Err(e) => {
             tracing::warn!("Could not list missing attachments: {e}");
-            return;
+            return Ok(());
         }
     };
 
     for attachment in missing.iter().take(limit) {
         // Nothing else stops this loop, and the key is in memory until the thread ends
         if run.link.is_cancelled() {
-            return;
+            return Ok(());
         }
 
         match fetch_blob(run, &attachment.id) {
@@ -1674,7 +1824,8 @@ fn fetch_missing_blobs(run: &Run<'_>, limit: usize) {
                     attachment_repo.mark_pushed(&attachment.id)
                 });
                 match stored {
-                    Err(e) if e.is::<SyncCancelled>() => return,
+                    Err(e) if e.is::<SyncCancelled>() => return Ok(()),
+                    Err(e) if super::sealed::is_another_syncing(&e) => return Err(e),
                     Err(e) => tracing::warn!("Could not store attachment {}: {e}", attachment.id),
                     Ok(()) => {}
                 }
@@ -1688,6 +1839,7 @@ fn fetch_missing_blobs(run: &Run<'_>, limit: usize) {
             }
         }
     }
+    Ok(())
 }
 
 /// One attachment's file from the server, if it has one that opens.
@@ -1768,7 +1920,7 @@ fn pull_changes(run: &Run<'_>, metadata: &mut SyncMetadata, force: bool, outcome
                     Ok(applied) => {
                         outcome.synced += applied.changed as usize;
                         outcome.rejected += applied.conflict as usize;
-                        outcome.skipped += applied.unreadable_attachments;
+                        outcome.skipped += applied.unreadable_parts;
                     }
                     Err(e) => {
                         tracing::warn!("Skipping note {note_id} from the server: {e}");
@@ -1847,7 +1999,7 @@ pub struct SyncReport {
 /// what is below, nor any other device what `sealed_sync` does.
 ///
 /// An error says what was too large as well, because the outcome that would is lost.
-fn sync_vault(
+pub(crate) fn sync_vault(
     conn: &Connection,
     crypto: &CryptoService,
     key: &[u8; 32],
@@ -1857,7 +2009,7 @@ fn sync_vault(
     now: Instant,
 ) -> Result<SyncReport> {
     // Held until this ends, so that the device can't join meanwhile. A sealed sync has its own.
-    let lock = beside_others(conn);
+    let lock = link.beside_others(conn);
     if SealedSyncRepository::new(conn).is_joined()? {
         drop(lock);
         return super::sealed::sync_sealed_vault(conn, crypto, key, force, log, link, now);
@@ -1914,7 +2066,7 @@ fn push_and_pull(
         .is_some_and(|(date, now)| beyond_server_clock(date, now));
 
     push_saved_searches(run, server_now, outcome)?;
-    fetch_missing_blobs(run, MAX_BLOB_FETCHES_PER_SYNC);
+    fetch_missing_blobs(run, MAX_BLOB_FETCHES_PER_SYNC)?;
 
     // last_sync_at stays on this device's clock. The pull position in last_pull_at
     // is the server's.
@@ -1936,18 +2088,23 @@ struct SyncJob {
     force: bool,
     /// Look at the server's copy of the key once the sync is done
     check_server_key: bool,
+    /// Find out first what the account is to this device
+    look_first: Option<LookFirst>,
     link: SyncLink,
     debug_log: Option<Arc<Mutex<std::fs::File>>>,
 }
 
 impl SyncJob {
     /// Do the work, on a database connection of this thread's own.
-    fn run(self) -> Result<SyncReport> {
+    fn run(self, on_page: OnPage<'_>) -> Result<Synced> {
         let db = Database::open_another(&self.db_path, &self.password)?;
         let crypto = CryptoService::new();
         let log = |message: &str| crate::ui::app::write_debug_log(&self.debug_log, message);
 
-        let mut report = sync_vault(db.connection(), &crypto, &self.key, self.force, &log, &self.link, Instant::now())?;
+        let conn = db.connection();
+        let syncing = Syncing { conn, crypto: &crypto, key: &self.key, force: self.force, log: &log, link: &self.link, now: Instant::now() };
+        let mut synced = look_and_sync(&syncing, self.look_first.as_ref(), on_page);
+        let Some(Ok(report)) = &mut synced.report else { return Ok(synced) };
 
         if self.check_server_key || report.server_key_stale {
             match super::envelope::check_server_key(db.connection(), &crypto, &self.key, &self.password, &self.link, &log) {
@@ -1957,13 +2114,20 @@ impl SyncJob {
             }
         }
 
-        Ok(report)
+        Ok(synced)
     }
+}
+
+/// What a sync's thread tells
+enum SyncNews {
+    /// It joins the account, and has stored a page of it: so many items, and so many are left
+    Page(usize, u64),
+    Ended(Box<Result<Synced>>),
 }
 
 /// A sync running on its own thread.
 pub struct BackgroundSync {
-    receiver: Receiver<Result<SyncReport>>,
+    receiver: Receiver<SyncNews>,
     cancelled: Arc<AtomicBool>,
     force: bool,
     #[cfg(test)]
@@ -1981,7 +2145,7 @@ impl BackgroundSync {
 
     /// Wait up to `patience` for it to finish, dropping the result.
     pub fn wait(&self, patience: Duration) {
-        let _ = self.receiver.recv_timeout(patience);
+        while let Ok(SyncNews::Page(..)) = self.receiver.recv_timeout(patience) {}
     }
 }
 
@@ -1996,6 +2160,7 @@ fn start_background_sync(
         gate: app.sync_gate.clone(),
         cancelled: Arc::default(),
         refused_uploads: app.refused_uploads.clone(),
+        beside_others: Arc::default(),
     };
     let cancelled = link.cancelled.clone();
     let (sender, receiver) = mpsc::channel();
@@ -2006,6 +2171,7 @@ fn start_background_sync(
         key: Zeroizing::new(key),
         force,
         check_server_key: app.server_key_check_owed,
+        look_first: account::look_first(app),
         link,
         debug_log: app.debug_log.clone(),
     };
@@ -2013,7 +2179,10 @@ fn start_background_sync(
     let thread = std::thread::Builder::new()
         .name("sync".to_string())
         .spawn(move || {
-            let _ = sender.send(job.run());
+            let result = job.run(&mut |stored, left| {
+                let _ = sender.send(SyncNews::Page(stored, left));
+            });
+            let _ = sender.send(SyncNews::Ended(Box::new(result)));
         })
         .context("Failed to start the sync thread")?;
     #[cfg(not(test))]
@@ -2059,18 +2228,20 @@ pub fn poll_background_sync(app: &mut App) {
         absorb_sync_changes(app);
     }
 
-    let Some(job) = app.sync_job.as_ref() else {
-        return;
-    };
-    let force = job.force;
-
-    let result = match job.receiver.try_recv() {
-        Ok(result) => result,
-        Err(TryRecvError::Empty) => return,
-        Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("{}", t!("sync.stopped_unexpectedly"))),
+    let (force, result) = loop {
+        let Some(job) = app.sync_job.as_ref() else {
+            return;
+        };
+        match job.receiver.try_recv() {
+            Ok(SyncNews::Page(stored, left)) => account::see_page(app, stored, left),
+            Ok(SyncNews::Ended(result)) => break (job.force, *result),
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => break (job.force, Err(anyhow::anyhow!("{}", t!("sync.stopped_unexpectedly")))),
+        }
     };
 
     app.sync_job = None;
+    let result = result.and_then(|synced| account::take_synced(app, synced));
     finish_background_sync(app, result, force);
 }
 
@@ -2091,7 +2262,7 @@ fn finish_background_sync(app: &mut App, result: Result<SyncReport>, force: bool
 
 /// Start the sync that's been asked for, if nothing stands in its way.
 pub fn start_requested_sync(app: &mut App) {
-    if app.sync_job.is_some() || app.is_editing() {
+    if app.sync_job.is_some() || app.is_editing() || account::holds_syncs(app) {
         return;
     }
     if let Some(force) = app.sync_requested.take() {
@@ -2119,6 +2290,15 @@ fn run_sync_from_ui(app: &mut App, force: bool) {
 
     if app.settings.sync_endpoint.is_none() {
         app.notify(t!("sync.endpoint_not_configured").to_string());
+        return;
+    }
+
+    // That is a sync of its own, and what was asked for goes once it's over
+    if account::holds_syncs(app) {
+        app.sync_requested = Some(force || app.sync_requested.unwrap_or(false));
+        if let Some(why) = account::cards::why_held(app) {
+            app.notify(why);
+        }
         return;
     }
 
@@ -2177,6 +2357,7 @@ pub(crate) fn report_finished_sync(
     };
     let failure = outcome.blob_failure.as_ref().map(|error| failure_message(error, force));
     app.notify(failure.clone().unwrap_or(status_msg));
+    let server_key_notice = server_key_notice.or_else(|| super::sealed::take_password_notice(app));
     report_problems(app, outcome, server_key_notice, failure, reload_failure);
     if let Some(seconds) = outcome.wait {
         app.sync_paused_until = Some(Instant::now() + Duration::from_secs(seconds));
@@ -2202,7 +2383,13 @@ fn failure_message(error: impl std::fmt::Display, force: bool) -> String {
 
 /// Show why a sync failed, and hold off automatic syncs if the server asked for that.
 fn report_failed_sync(app: &mut App, error: &anyhow::Error, force: bool) {
+    if super::auth::lock_if_password_changed(app, error) {
+        return;
+    }
     reload_after_failed_sync(app);
+    if let Some(held) = error.downcast_ref::<SyncHeld>() {
+        return app.notify(held.to_string());
+    }
 
     match error.downcast_ref::<SyncRefused>() {
         Some(SyncRefused::Wait { seconds, .. }) => {
@@ -2306,7 +2493,10 @@ fn perform_sync_at(app: &mut App, force: bool, now: Instant) -> Result<SyncOutco
     let log = move |message: &str| crate::ui::app::write_debug_log(&debug_log, message);
 
     let link = SyncLink { refused_uploads: app.refused_uploads.clone(), ..Default::default() };
-    let report = sync_vault(db.connection(), &app.crypto, key, force, &log, &link, now)?;
+    let look_first = account::look_first(app);
+    let syncing = Syncing { conn: db.connection(), crypto: &app.crypto, key, force, log: &log, link: &link, now };
+    let synced = look_and_sync(&syncing, look_first.as_ref(), &mut |_, _| {});
+    let report = account::take_synced(app, synced)?;
     if let Some(items) = report.inbox_items {
         app.inbox_items = items;
     }
@@ -2344,7 +2534,7 @@ pub fn fetch_all_missing_blobs(app: &App) -> Result<usize> {
         let metadata = SyncRepository::new(db.connection()).get_metadata()?.unwrap_or_default();
         let log = |_: &str| {};
         let run = open_run(db.connection(), &app.crypto, key, &metadata, &log, &link, Instant::now())?;
-        fetch_missing_blobs(&run, usize::MAX);
+        fetch_missing_blobs(&run, usize::MAX)?;
     }
     Ok(before.saturating_sub(files.list_missing_blobs()?.len()))
 }
@@ -2365,17 +2555,16 @@ pub fn open_conflict_resolution(app: &mut App, note_id: &str) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("Note not found"))?;
 
     // Get conflict data from sync metadata
-    let note_sync = sync_repo.get_note_sync(note_id)?
-        .ok_or_else(|| anyhow::anyhow!("No sync metadata for note"))?;
-
-    let conflict_data = note_sync.conflict_data
+    let conflict_data = sync_repo.get_note_sync(note_id)?
+        .and_then(|note_sync| note_sync.conflict_data)
         .ok_or_else(|| anyhow::anyhow!("No conflict data available"))?;
 
-    // Decrypt server content
+    // Decrypt server content. If it doesn't open, the user can still keep their own
     let server_content = if conflict_data.is_deletion() {
-        String::new()
+        Some(String::new())
     } else {
-        app.crypto.decrypt_text(&serde_json::from_str(&conflict_data.server_content)?, key)?
+        serde_json::from_str(&conflict_data.server_content).ok()
+            .and_then(|encrypted| app.crypto.decrypt_text(&encrypted, key).ok())
     };
 
     // Decrypt server tags
@@ -2396,7 +2585,8 @@ pub fn open_conflict_resolution(app: &mut App, note_id: &str) -> Result<()> {
     app.conflict_note_id = Some(note_id.to_string());
     app.conflict_data = Some(conflict_data);
     app.conflict_local_content = local_note.content;
-    app.conflict_server_content = server_content;
+    app.conflict_server_unreadable = server_content.is_none();
+    app.conflict_server_content = server_content.unwrap_or_default();
     app.conflict_local_tags = local_note.tags;
     app.conflict_server_tags = server_tags;
     app.conflict_ancestor_content = ancestor_content;
@@ -2459,11 +2649,7 @@ pub(crate) fn servers_side(crypto: &CryptoService, key: &[u8; 32], conflict: &Co
         return Ok(None);
     }
     let content = crypto.decrypt_text(&serde_json::from_str(&conflict.server_content)?, key)?;
-    let tags = conflict.server_tags.iter()
-        .map(|entry| read_tags(crypto, key, entry))
-        .collect::<Result<Vec<_>>>()
-        .context("Some of the server's tags can't be read")?
-        .concat();
+    let tags = read_all_tags(crypto, key, &conflict.server_tags)?;
     let (attachments, complete) = server_attachments(crypto, key, conflict);
     if !complete {
         anyhow::bail!("Some of the server's attachments can't be read");
@@ -2474,14 +2660,31 @@ pub(crate) fn servers_side(crypto: &CryptoService, key: &[u8; 32], conflict: &Co
     Ok(Some(ServersSide { content, tags, attachments, extra }))
 }
 
-/// The same as it's on screen, without what can't be read of its tags
-fn shown_servers_side(app: &App, attachments: Vec<Attachment>) -> ServersSide {
-    ServersSide {
+/// Whatever can be read of it, for a history: a text whose tags or files can't be read is still worth
+/// keeping. None without the text.
+pub(crate) fn readable_part(crypto: &CryptoService, key: &[u8; 32], conflict: &ConflictData) -> Option<ServersSide> {
+    let content = crypto.decrypt_text(&serde_json::from_str(&conflict.server_content).ok()?, key).ok()?;
+    let tags = conflict.server_tags.iter().filter_map(|entry| read_tags(crypto, key, entry).ok()).flatten().collect();
+    let (attachments, _) = server_attachments(crypto, key, conflict);
+    Some(ServersSide { content, tags, attachments, extra: None })
+}
+
+/// For a choice that needs the server's text
+fn require_readable(app: &App) -> Result<()> {
+    anyhow::ensure!(!app.conflict_server_unreadable, "{}", t!("conflict.server_unreadable"));
+    Ok(())
+}
+
+/// The same as it's on screen, without what can't be read of its tags. A text that can't be read
+/// isn't an empty one.
+fn shown_servers_side(app: &App, attachments: Vec<Attachment>) -> Result<ServersSide> {
+    require_readable(app)?;
+    Ok(ServersSide {
         content: app.conflict_server_content.clone(),
         tags: app.conflict_server_tags.clone(),
         attachments,
         extra: None,
-    }
+    })
 }
 
 /// When the server deleted a note in conflict, if it has. A sync can hear of that while
@@ -2528,8 +2731,13 @@ pub fn resolve_keep_local(app: &mut App) -> Result<Settled> {
             if !conflict_data.is_deletion() {
                 // As above, with what was shown
                 let (attachments, _) = server_attachments(&app.crypto, key, &conflict_data);
-                let theirs = state_of_servers_side(&conflict_data, shown_servers_side(app, attachments));
-                NoteVersionRepository::new(db.connection()).keep_servers_side(&theirs, &note, Utc::now(), key)?;
+                match shown_servers_side(app, attachments) {
+                    Ok(side) => {
+                        let theirs = state_of_servers_side(&conflict_data, side);
+                        NoteVersionRepository::new(db.connection()).keep_servers_side(&theirs, &note, Utc::now(), key)?;
+                    }
+                    Err(e) => tracing::warn!("Settling the conflict of note {note_id}: {e}"),
+                }
             }
             build_on_server_version(&app.crypto, key, &mut note, &conflict_data);
             note_repo.store_as_given(&note, key)?;
@@ -2545,6 +2753,7 @@ pub fn resolve_keep_local(app: &mut App) -> Result<Settled> {
 /// Resolve conflict by keeping server version
 /// Replaces local content with server version and clears conflict
 pub fn resolve_keep_server(app: &mut App) -> Result<Settled> {
+    require_readable(app)?;
     let note_id = app.conflict_note_id.clone()
         .ok_or_else(|| anyhow::anyhow!("No conflict being resolved"))?;
 
@@ -2589,9 +2798,10 @@ pub fn resolve_keep_server(app: &mut App) -> Result<Settled> {
 
             // Create updated note with server content (already decrypted in conflict_server_content)
             let mut updated_note = local_note.clone();
-            updated_note.content = app.conflict_server_content.clone();
-            updated_note.tags = app.conflict_server_tags.clone();
-            updated_note.attachments = attachments.clone();
+            let side = shown_servers_side(app, attachments)?;
+            updated_note.content = side.content;
+            updated_note.tags = side.tags;
+            updated_note.attachments = side.attachments;
             updated_note.attachments_complete = complete;
             // The server may have deleted the note since. The user chose to keep it, so it goes
             // up again, dated to come back. Not from the bin, though: another device's bin
@@ -2644,6 +2854,7 @@ pub fn resolve_keep_server(app: &mut App) -> Result<Settled> {
 /// of what the server has. Both are pending, so both reach every device. The outcome has the
 /// new note's id, or None if there's nothing to copy because the server deleted the note.
 pub fn resolve_keep_both(app: &mut App) -> Result<Settled<Option<String>>> {
+    require_readable(app)?;
     let note_id = app.conflict_note_id.clone()
         .ok_or_else(|| anyhow::anyhow!("No conflict being resolved"))?;
 
@@ -2675,7 +2886,7 @@ pub fn resolve_keep_both(app: &mut App) -> Result<Settled<Option<String>>> {
         let mut copy_id = None;
         if !conflict_data.is_deletion() {
             let (attachments, complete) = server_attachments(&app.crypto, key, &conflict_data);
-            let mut new_note = copy_of_servers_side(&conflict_data, shown_servers_side(app, attachments));
+            let mut new_note = copy_of_servers_side(&conflict_data, shown_servers_side(app, attachments)?);
             new_note.attachments_complete = complete;
             note_repo.create(&new_note, key)?;
             copy_id = Some(new_note.id);
@@ -2738,6 +2949,25 @@ pub(crate) fn state_of_servers_side(conflict: &ConflictData, side: ServersSide) 
     }
 }
 
+/// The same as far as it can be read, and whether that is all of it. None if it has no text, as a deletion, or
+/// none that can be read. A part of it isn't the state that the server has under its token.
+pub(crate) fn state_for_history(crypto: &CryptoService, key: &[u8; 32], conflict: &ConflictData, log: &dyn Fn(&str)) -> Option<(Note, bool)> {
+    match servers_side(crypto, key, conflict) {
+        Ok(side) => Some((state_of_servers_side(conflict, side?), true)),
+        Err(e) => {
+            log(&format!("The other side of the conflict of note {} can't all be read: {e}", conflict.note_id));
+            Some((state_of_servers_side(conflict, readable_part(crypto, key, conflict)?), false))
+        }
+    }
+}
+
+/// Whether a note says the same as the server's side of a conflict, as that is read
+pub(crate) fn says_the_same_as_side(note: &Note, side: &Note) -> bool {
+    let mut note = note.clone();
+    note.set_syntax_name(&note.syntax_name());
+    crate::repository::has_same_contents(side, &note)
+}
+
 /// Clear conflict resolution state in app
 fn clear_conflict_state(app: &mut App) {
     use crate::ui::state::ViewMode;
@@ -2746,6 +2976,7 @@ fn clear_conflict_state(app: &mut App) {
     app.conflict_data = None;
     app.conflict_local_content.clear();
     app.conflict_server_content.clear();
+    app.conflict_server_unreadable = false;
     app.conflict_local_tags.clear();
     app.conflict_server_tags.clear();
     app.conflict_ancestor_content = None;
@@ -2763,13 +2994,12 @@ mod tests {
     use crate::db::Database;
     use crate::models::sync::SyncMetadata;
     use chrono::{DateTime, TimeZone, Utc};
-    use crate::test_support::{read_request, Request};
+    use crate::test_support::{local_server, no_server, read_request, Request};
 
     /// Joining a sealed account, or leaving this one, while one of these syncs runs
     mod another_account;
     use serde_json::{json, Value};
     use std::io::Write;
-    use std::net::TcpListener;
     use std::sync::{Arc, Mutex, OnceLock};
 
     /// Generated at runtime, as a key should be, and shared by the helpers below.
@@ -2873,8 +3103,7 @@ mod tests {
         }
 
         fn serve(notes: Vec<Value>, versions: Vec<Value>, attachments: Vec<Value>) -> Self {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let (listener, endpoint) = local_server();
             let pulls = Arc::new(Mutex::new(Vec::new()));
             let recorded = pulls.clone();
             let pushes = Arc::new(Mutex::new(Vec::new()));
@@ -3451,6 +3680,62 @@ mod tests {
         assert_eq!(outcome.synced, 3);
         assert_eq!(outcome.skipped, 1);
         assert_eq!(stored_note_count(&app), 3);
+    }
+
+    /// The server can have a copy under another key: it's damaged, or another device had the wrong one.
+    #[test]
+    fn a_copy_that_cannot_be_read_takes_nothing_from_the_note_here() {
+        let crypto = CryptoService::new();
+        let other_key = crypto.generate_master_key();
+        let elsewhere = |text: &str| json!(serde_json::to_string(&crypto.encrypt_text(text, &other_key).unwrap()).unwrap());
+        let cases = [
+            ("its text", json!({ "content": elsewhere("Elsewhere") })),
+            ("its only tag", json!({ "tags": [elsewhere("\"work\"")] })),
+            ("one of its tags", json!({ "tags": [encrypted("\"home\""), elsewhere("\"work\"")] })),
+            ("a tag that is no ciphertext", json!({ "tags": ["work"] })),
+        ];
+        for force in [false, true] {
+            for (name, unreadable) in &cases {
+                let mut note = remote_notes(1).remove(0);
+                note["tags"] = json!([encrypted("\"home\"")]);
+                let server = StubServer::start(vec![note.clone()], vec![]);
+                let mut app = app_connected_to(&server.endpoint);
+                perform_sync(&mut app, false).unwrap();
+                let before = NoteRepository::new(app.db.as_ref().unwrap().connection()).get(&note_id(0), key()).unwrap().unwrap();
+                assert_eq!((before.content.as_str(), before.tags.as_slice()), ("Note 0", ["home".to_string()].as_slice()));
+
+                note["modifiedAt"] = json!("2021-01-01T00:00:00Z");
+                note["version"] = json!(2);
+                note["content"] = json!(encrypted("A newer text"));
+                for (field, value) in unreadable.as_object().unwrap() {
+                    note[field] = value.clone();
+                }
+                let server = StubServer::start(vec![note], vec![]);
+                let db = app.db.as_ref().unwrap().connection();
+                let metadata = SyncMetadata { sync_endpoint: server.endpoint.clone(), ..sync_metadata(&app) };
+                SyncRepository::new(db).update_metadata(&metadata).unwrap();
+                let outcome = perform_sync(&mut app, force).unwrap();
+
+                let after = NoteRepository::new(app.db.as_ref().unwrap().connection()).get(&note_id(0), key()).unwrap().unwrap();
+                assert_eq!((&after.content, &after.tags, after.modified_at), (&before.content, &before.tags, before.modified_at), "{name}, force: {force}");
+                assert_eq!((outcome.skipped, outcome.synced), (1, 0), "{name}, force: {force}");
+            }
+        }
+    }
+
+    /// Without its tags it's still better than no note, but nobody is told that all is well.
+    #[test]
+    fn a_new_note_whose_tags_cannot_be_read_arrives_and_is_counted() {
+        let mut notes = remote_notes(1);
+        notes[0]["tags"] = json!([encrypted("\"home\""), "work"]);
+        let server = StubServer::start(notes, vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+
+        let outcome = perform_sync(&mut app, false).unwrap();
+
+        let stored = NoteRepository::new(app.db.as_ref().unwrap().connection()).get(&note_id(0), key()).unwrap().unwrap();
+        assert_eq!((stored.content.as_str(), stored.tags), ("Note 0", vec!["home".to_string()]));
+        assert_eq!((outcome.synced, outcome.skipped), (1, 1));
     }
 
     /// A note that fails serde used to fail the whole response, so nothing on the page
@@ -4052,6 +4337,43 @@ mod tests {
         assert_eq!(saved_search_names(&app), ["Work"]);
     }
 
+    /// This device writes a date back in its own form, and the token that another one makes from what
+    /// the server has goes by the server's.
+    #[test]
+    fn an_item_without_a_hash_gets_the_token_that_the_server_s_date_gives() {
+        use crate::repository::sealed::ItemKind;
+        let dates = ["2026-01-02T09:15:00+0000", "2026-01-02 09:15:00Z", "2026-01-02T09:15:00.123456Z", "2026-01-02T10:15:00+01:00"];
+        for date in dates {
+            let mut page = cursor_page(remote_notes(1), "c1", false);
+            page["notes"][0]["modifiedAt"] = json!(date);
+            page["savedSearches"] = json!([wire_saved_search(1, "Work", "#work")]);
+            page["savedSearches"][0]["modifiedAt"] = json!(date);
+            let server = StubServer::start(vec![], vec![]);
+            server.script(vec![page]);
+            let mut app = app_connected_to(&server.endpoint);
+            perform_sync(&mut app, false).unwrap();
+
+            let conn = app.db.as_ref().unwrap().connection();
+            let sync_key = crate::crypto::sealed::generate_sync_key();
+            let keys = crate::crypto::sealed::SyncKeys::derive(&sync_key);
+            crate::sealed_sync::join_account(conn, &crate::sealed_vault::AccountKey::of(sync_key, 1, None, crate::sealed_vault::OpenedWith::Another), key()).unwrap();
+            let of_date = |kind, id: &str| keys.legacy_token(kind, id, &crate::sealed_body::token_date(date)).unwrap();
+            let (notes, searches) = (NoteRepository::new(conn), SavedSearchRepository::new(conn));
+            let items = crate::sealed_items::SealedItems::new(key(), &keys);
+            assert_eq!(notes.held(&note_id(0), key()).unwrap().token, of_date("note", &note_id(0)), "{date}");
+            assert_eq!(searches.held(&note_id(1), key()).unwrap().unwrap().token, of_date("search", &note_id(1)), "{date}");
+            let (note, search) = (notes.stored(&note_id(0)).unwrap().unwrap(), searches.stored(&note_id(1)).unwrap().unwrap());
+            assert_eq!(items.body_of_note(&note).unwrap().content_hash, of_date("note", &note_id(0)), "{date}");
+            assert_eq!(items.body_of_search(&search).unwrap().content_hash, of_date("search", &note_id(1)), "{date}");
+
+            // One that it has given another date since goes by that
+            conn.execute("UPDATE notes SET modified_at = '2026-01-03T00:00:00+00:00'", []).unwrap();
+            let own = crate::repository::sealed::SealedSyncRepository::new(conn)
+                .legacy_token(ItemKind::Note, &note_id(0), "2026-01-03T00:00:00+00:00", key()).unwrap();
+            assert_eq!(notes.held(&note_id(0), key()).unwrap().token, own, "{date}");
+        }
+    }
+
     #[test]
     fn a_saved_search_this_vault_cannot_open_is_left_out_and_counted() {
         let crypto = CryptoService::new();
@@ -4273,7 +4595,7 @@ mod tests {
 
     #[test]
     fn a_note_with_unsent_changes_refused_as_deleted_is_sent_again_and_comes_back() {
-        let mut app = app_connected_to("http://127.0.0.1:1");
+        let mut app = app_connected_to(no_server());
         let note = outranked_note(&app);
         let deleted_at = note.modified_at + chrono::Duration::hours(1);
         let server = server_that_outranks(&note);
@@ -4321,7 +4643,7 @@ mod tests {
 
     #[test]
     fn a_note_with_nothing_unsent_that_the_server_reports_deleted_is_removed() {
-        let mut app = app_connected_to("http://127.0.0.1:1");
+        let mut app = app_connected_to(no_server());
         let note = synced_note(&app, "In agreement");
         let server = server_that_outranks(&note);
         connect_to(&app, &server);
@@ -4414,7 +4736,7 @@ mod tests {
 
     #[test]
     fn a_note_no_server_ever_took_counts_as_unsent_on_the_first_sync() {
-        let mut app = app_connected_to("http://127.0.0.1:1");
+        let mut app = app_connected_to(no_server());
         let note = pending_note(&app, "Only here");
         let server = server_that_outranks(&note);
         connect_to(&app, &server);
@@ -4602,7 +4924,7 @@ mod tests {
 
     #[test]
     fn a_binned_note_with_an_unsent_edit_stays_in_the_bin_and_goes_again() {
-        let mut app = app_connected_to("http://127.0.0.1:1");
+        let mut app = app_connected_to(no_server());
         let note = synced_note(&app, "In agreement");
         edit_note(&app, &note.id, |note| {
             note.content = "Edited, then binned".to_string();
@@ -4675,7 +4997,7 @@ mod tests {
     /// The bin is where a deletion would put it, so it stays there and stops being sent.
     #[test]
     fn a_binned_note_deleted_for_good_elsewhere_stays_in_the_bin_and_stops_being_sent() {
-        let mut app = app_connected_to("http://127.0.0.1:1");
+        let mut app = app_connected_to(no_server());
         let note = synced_note(&app, "Binned here");
         NoteRepository::new(app.db.as_ref().unwrap().connection()).delete(&note.id, key()).unwrap();
         let server = server_that_outranks(&note);
@@ -4691,7 +5013,7 @@ mod tests {
     /// The local side of a conflict is only here, whether or not it's marked.
     #[test]
     fn a_permanent_deletion_elsewhere_keeps_a_note_waiting_in_conflict() {
-        let mut app = app_connected_to("http://127.0.0.1:1");
+        let mut app = app_connected_to(no_server());
         let note = synced_note(&app, "My side");
         let server = server_that_outranks(&note);
         connect_to(&app, &server);
@@ -4773,7 +5095,7 @@ mod tests {
             let (source, note) = if synced_before {
                 app_that_synced("In the backup")
             } else {
-                let app = app_connected_to("http://127.0.0.1:1");
+                let app = app_connected_to(no_server());
                 let note = pending_note(&app, "In the backup");
                 (app, note)
             };
@@ -4791,7 +5113,7 @@ mod tests {
 
     #[test]
     fn restored_notes_the_server_never_had_are_uploaded_with_the_bin() {
-        let source = app_connected_to("http://127.0.0.1:1");
+        let source = app_connected_to(no_server());
         let live = pending_note(&source, "Live");
         let binned = pending_note(&source, "Binned");
         NoteRepository::new(source.db.as_ref().unwrap().connection()).delete(&binned.id, key()).unwrap();
@@ -4812,7 +5134,7 @@ mod tests {
 
     #[test]
     fn a_restored_binned_note_deleted_for_good_since_stays_in_the_bin() {
-        let source = app_connected_to("http://127.0.0.1:1");
+        let source = app_connected_to(no_server());
         let note = pending_note(&source, "Binned");
         NoteRepository::new(source.db.as_ref().unwrap().connection()).delete(&note.id, key()).unwrap();
         let note = stored_note(&source, &note.id);
@@ -4960,7 +5282,7 @@ mod tests {
         let db = app.db.as_ref().unwrap();
         let repo = SavedSearchRepository::new(db.connection());
         let mut row: SyncSavedSearch = serde_json::from_value(wire_saved_search(1, "Ahead", "x")).unwrap();
-        row.modified_at = server_time(0) + chrono::Duration::hours(25);
+        row.modified_at = (server_time(0) + chrono::Duration::hours(25)).into();
         repo.apply_stored(&row, true, None).unwrap();
 
         let outcome = perform_sync(&mut app, false).unwrap();
@@ -5346,10 +5668,10 @@ mod tests {
         let (mut local, mut remote) = pair(("a", None, &[], true), ("b", &[]));
         local.content_hash = None;
         remote.content_hash = None;
-        remote.modified_at = local.modified_at - chrono::Duration::days(1);
+        remote.modified_at = (local.modified_at - chrono::Duration::days(1)).into();
         assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::KeepLocal);
 
-        remote.modified_at = local.modified_at + chrono::Duration::days(1);
+        remote.modified_at = (local.modified_at + chrono::Duration::days(1)).into();
         assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::Conflict);
 
         local.needs_sync = false;
@@ -6915,7 +7237,7 @@ mod tests {
             let note = Note::new("My edit".to_string());
             let mut app = app_resolving_a_conflict(&server, &note);
             let mut conflict = app.conflict_data.clone().unwrap();
-            let common = state_of_servers_side(&conflict, shown_servers_side(&app, vec![]));
+            let common = state_of_servers_side(&conflict, shown_servers_side(&app, vec![]).unwrap());
             let versions = |app: &App| {
                 NoteVersionRepository::new(app.db.as_ref().unwrap().connection()).get_versions_for_note(&note.id, key()).unwrap()
             };
@@ -6977,7 +7299,7 @@ mod tests {
             let connection = app.db.as_ref().unwrap().connection();
             let versions = NoteVersionRepository::new(connection);
             if let Some(text) = in_history {
-                let side = ServersSide { content: text.to_string(), ..shown_servers_side(&app, vec![]) };
+                let side = ServersSide { content: text.to_string(), ..shown_servers_side(&app, vec![]).unwrap() };
                 let state = state_of_servers_side(app.conflict_data.as_ref().unwrap(), side);
                 versions.create_version(&state, Utc::now(), VersionReason::Sync, key()).unwrap().unwrap();
                 if is_only_here {

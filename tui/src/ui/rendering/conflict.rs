@@ -118,12 +118,17 @@ pub fn render_conflict_modal(app: &App, frame: &mut Frame, size: Rect) {
         &app.color_scheme,
     );
 
-    // Render server (right) pane
+    // Render server (right) pane. A text that can't be read isn't an empty one
+    let unreadable = if conflict_data.is_deletion() {
+        Some(t!("account_sync.conflict.deleted").to_string())
+    } else {
+        app.conflict_server_unreadable.then(|| t!("conflict.server_unreadable").to_string())
+    };
     render_content_pane(
         frame,
         panes[1],
         &t!("conflict.server_version"),
-        &app.conflict_server_content,
+        unreadable.as_ref().unwrap_or(&app.conflict_server_content),
         &app.conflict_server_tags,
         app.conflict_server_scroll,
         app.conflict_focus_server,
@@ -131,7 +136,7 @@ pub fn render_conflict_modal(app: &App, frame: &mut Frame, size: Rect) {
     );
 
     // Render footer with actions
-    render_conflict_footer(frame, footer_area, &app.color_scheme);
+    render_conflict_footer(frame, footer_area, &crate::ui::input::conflict::choices(app), &app.color_scheme);
 }
 
 /// Render the ancestor section for 3-way merge
@@ -278,25 +283,25 @@ fn render_content_pane(
 }
 
 /// Render the footer with action keys
-fn render_conflict_footer(frame: &mut Frame, area: Rect, color_scheme: &ColorScheme) {
-    let help_spans = vec![
-        Span::styled("1", Style::default().fg(color_scheme.accent).add_modifier(Modifier::BOLD)),
-        Span::raw(format!(": {}  ", t!("status_bar.keep_mine"))),
-        Span::styled("2", Style::default().fg(color_scheme.accent).add_modifier(Modifier::BOLD)),
-        Span::raw(format!(": {}  ", t!("status_bar.keep_server"))),
-        Span::styled("3", Style::default().fg(color_scheme.accent).add_modifier(Modifier::BOLD)),
-        Span::raw(format!(": {}  ", t!("status_bar.keep_both"))),
+fn render_conflict_footer(frame: &mut Frame, area: Rect, choices: &[(char, String)], color_scheme: &ColorScheme) {
+    let mut help_spans: Vec<Span> = choices.iter()
+        .flat_map(|(key, label)| [
+            Span::styled(key.to_string(), Style::default().fg(color_scheme.accent).add_modifier(Modifier::BOLD)),
+            Span::raw(format!(": {label}  ")),
+        ])
+        .collect();
+    help_spans.extend([
         Span::styled("Tab", Style::default().fg(color_scheme.accent).add_modifier(Modifier::BOLD)),
         Span::raw(format!(": {}  ", t!("status_bar.switch"))),
         Span::styled("j/k", Style::default().fg(color_scheme.accent).add_modifier(Modifier::BOLD)),
         Span::raw(format!(": {}  ", t!("status_bar.scroll"))),
         Span::styled("Esc", Style::default().fg(color_scheme.accent).add_modifier(Modifier::BOLD)),
         Span::raw(format!(": {}", t!("status_bar.cancel"))),
-    ];
+    ]);
 
     let help = Paragraph::new(Line::from(help_spans))
         .alignment(Alignment::Center)
-        .style(Style::default().fg(color_scheme.muted));
+        .style(Style::default().fg(color_scheme.foreground));
 
     frame.render_widget(help, area);
 }

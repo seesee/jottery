@@ -5,6 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use chrono::{DateTime, Utc};
+
 use super::Counts;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +24,8 @@ pub enum Gone {
     DeletedUnseen,
     /// It was on no other device and not on the server, and the device was lost
     OnlyOnLostDevice,
+    /// It was nowhere any more when the account was moved
+    LostBefore,
 }
 
 /// Why a file is nowhere though something names it: 25(e)
@@ -31,16 +35,22 @@ pub enum FileGone {
     DeletedForGood,
     OnlyOnLostDevice,
     /// Its person took it out of a note again before it was sent, during a sync that had the note
-    /// on its way. Whoever replaces that state has a version that names it: 26(g)
+    /// on its way, or after one that was cut off once it had sent that. Whoever replaces that state has a version that names it: 26(g)
     TakenOutWhileSent,
+    /// Another client never got to sending it before the account was moved
+    NeverSent,
 }
 
-/// A text in the history of a note
+/// A text in a note, or in its history
 pub type InHistory = (String, u32);
 
 #[derive(Default)]
 pub struct Texts {
     typed: BTreeSet<u32>,
+    typed_at: BTreeMap<u32, DateTime<Utc>>,
+    /// What an imported note says of that, and the devices for whose deletions it counts. By the note too: a copy
+    /// of it that somebody makes has a date of its own
+    dated: BTreeMap<InHistory, (DateTime<Utc>, BTreeSet<String>)>,
     gone: BTreeMap<u32, Gone>,
     files_gone: BTreeMap<String, FileGone>,
     /// Every text that was in a note's history once
@@ -59,7 +69,26 @@ impl Texts {
     pub fn new_text(&mut self) -> (u32, String) {
         let number = self.typed.len() as u32 + 1;
         self.typed.insert(number);
+        self.typed_at.insert(number, Utc::now());
         (number, format!("Text \u{ab}{number}\u{bb}"))
+    }
+
+    pub fn is_dated(&mut self, note: &str, number: u32, at: DateTime<Utc>, for_devices: BTreeSet<String>) {
+        self.dated.insert((note.to_string(), number), (at, for_devices));
+    }
+
+    /// Whoever changes or keeps the note gives it another date than the file's
+    pub fn is_in_a_note_of(&mut self, note: &str, number: u32, at: DateTime<Utc>) {
+        if let Some((dated, _)) = self.dated.get_mut(&(note.to_string(), number)) {
+            *dated = at.min(*dated);
+        }
+    }
+
+    /// Whether a deletion of this note, made then by this device, can explain that a text has gone, which whoever made
+    /// it never saw
+    pub fn is_before(&self, note: &str, number: u32, deleted_at: DateTime<Utc>, device: &str) -> bool {
+        let dated = self.dated.get(&(note.to_string(), number)).filter(|(_, devices)| devices.contains(device)).map(|(at, _)| at);
+        *dated.unwrap_or(&self.typed_at[&number]) <= deleted_at
     }
 
     pub fn allow(&mut self, texts: impl IntoIterator<Item = u32>, gone: Gone) {
@@ -73,6 +102,12 @@ impl Texts {
         for text in texts {
             self.history_gone.entry(text).or_insert(gone);
         }
+    }
+
+    /// Whatever isn't among these went while the account was synced with version 1.
+    pub fn was_lost_before(&mut self, somewhere: &BTreeSet<u32>, in_histories: &BTreeSet<InHistory>) {
+        self.allow(self.typed.difference(somewhere).copied().collect::<Vec<_>>(), Gone::LostBefore);
+        self.allow_in_history(self.in_history.difference(in_histories).cloned().collect::<Vec<_>>(), Gone::LostBefore);
     }
 
     pub fn allow_files(&mut self, files: impl IntoIterator<Item = String>, gone: FileGone) {

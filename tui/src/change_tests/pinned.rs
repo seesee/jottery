@@ -60,6 +60,19 @@ fn without_the_version_it_adds(stored: &str) -> String {
     rest.join("\n")
 }
 
+/// This now dates its deletions when their notes went into the bin, as it runs before the first sync and
+/// another device may have taken one out.
+const CLEARS_THE_BIN: &str = "purge what was binned here (";
+
+fn as_if_deleted_now(stored: &str) -> String {
+    let dated = |line: &str| {
+        let (column, date) = line.split_once(".deleted_at: ").filter(|(column, _)| column.starts_with("  + note_deletions["))?;
+        assert_ne!(date, "\"now\"", "{stored}");
+        Some(format!("{column}.deleted_at: \"now\""))
+    };
+    stored.lines().map(|line| dated(line).unwrap_or_else(|| line.to_string())).collect::<Vec<_>>().join("\n")
+}
+
 #[test]
 fn a_device_that_has_not_joined_stores_what_it_always_did() {
     let stored = everything();
@@ -72,6 +85,7 @@ fn a_device_that_has_not_joined_stores_what_it_always_did() {
     for (is, was) in stored.iter().zip(&pinned) {
         let keeps_more = KEEPS_MORE.iter().any(|change| is.starts_with(change));
         let is = if keeps_more { without_the_version_it_adds(is) } else { is.to_string() };
+        let is = if is.starts_with(CLEARS_THE_BIN) { as_if_deleted_now(&is) } else { is };
         assert!(is == *was, "What was always stored:\n{was}\n\nWhat is stored now:\n{is}");
     }
     assert_eq!(stored.len(), pinned.len());

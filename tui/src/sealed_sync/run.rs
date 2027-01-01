@@ -17,9 +17,10 @@ use crate::crypto::sealed::SyncKeys;
 use crate::crypto::CryptoService;
 use crate::repository::sealed::{HeldBackItem, ItemKind, SealedSyncRepository, UnverifiedItem};
 use crate::repository::attachment::AttachmentRepository;
-use crate::repository::{atomically, NoteRepository, NoteVersionRepository, SavedSearchRepository};
+use crate::repository::sync::{AccountConnection, SyncRepository};
+use crate::repository::{atomically, is_about_the_database, NoteRepository, NoteVersionRepository, SavedSearchRepository};
 use crate::sealed_client::{SealedClient, SealedSyncError, VaultRef};
-use crate::sealed_replies::VaultState;
+use crate::sealed_vault::{reason_to_stop, AccountVault, KeySent};
 use crate::ui::operations::sync::{SyncCancelled, SyncLink};
 
 // ---------------------------------------------------------------- Why a sync stops
@@ -34,6 +35,13 @@ pub enum StopReason {
     /// The server has only notes from before sealed sync
     NeedsUpgrade,
     ServerEmpty,
+    /// It has no key yet, see `AccountVault::put_first_key`
+    NewAccount,
+    /// The connection doesn't say whose the account is, as it's from before that was stored, and no
+    /// key opens without it. Connecting again does
+    UnknownUser,
+    /// What the server has is no key that any password opens
+    UnreadableKey,
 
     // The server doesn't let this device in, or doesn't sync
     OldServer,
@@ -164,6 +172,8 @@ pub struct SealedOutcome {
     pub nameless: usize,
     /// Everything that is known not to be in step, from earlier syncs too
     pub unverified: Vec<UnverifiedItem>,
+    /// How many more of those there are than are recorded
+    pub unrecorded: usize,
     pub held_back: Vec<HeldBackItem>,
     /// Notes with files that neither this device nor the server has. None if it wasn't looked at
     pub lacking_files: Option<BTreeMap<String, Vec<String>>>,
@@ -200,7 +210,12 @@ pub struct Run<'a> {
     pub keys: Rc<SyncKeys>,
     /// Tells this joining from another
     pub joining: String,
+    connection: AccountConnection,
     pub outcome: SealedOutcome,
+    /// What this device holds from before it joined is still to be compared, which the next pull does
+    pub is_joining: bool,
+    /// Notes and searches in the page that is being stored, while this device joins
+    pub brought: Vec<(ItemKind, String)>,
     /// The next pull is to be from the beginning
     pub is_full: bool,
     /// Items and files not to be tried again in this sync, as it could only end the same way
@@ -234,20 +249,6 @@ pub struct Run<'a> {
 
 const NOT_STORED: &str = "notStored";
 
-fn is_about_the_database(error: &anyhow::Error) -> bool {
-    use rusqlite::ErrorCode as C;
-    error.chain().filter_map(|cause| cause.downcast_ref::<rusqlite::Error>()).any(|error| {
-        matches!(
-            error.sqlite_error_code(),
-            Some(
-                C::DatabaseBusy | C::DatabaseLocked | C::DiskFull | C::SystemIoFailure | C::CannotOpen | C::ReadOnly
-                    | C::OutOfMemory | C::DatabaseCorrupt | C::NotADatabase | C::PermissionDenied | C::OperationInterrupted
-                    | C::FileLockingProtocolFailed
-            )
-        )
-    })
-}
-
 /// Between two of these a sync only asks the server, or works with what it holds
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Point {
@@ -265,6 +266,12 @@ thread_local! {
     pub static AT_POINT: std::cell::RefCell<Option<AtPoint>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Where something can come in between: tests stop the sync there, or change the vault.
+pub fn pass(_point: Point) {
+    #[cfg(test)]
+    at_point(_point);
+}
+
 #[cfg(test)]
 fn at_point(point: Point) {
     // Whatever is done there may sync in turn
@@ -278,6 +285,7 @@ fn at_point(point: Point) {
 }
 
 /// What a run is started with
+#[derive(Clone, Copy)]
 pub struct Start<'a> {
     pub conn: &'a Connection,
     pub key: &'a [u8; 32],
@@ -296,6 +304,8 @@ impl<'a> Run<'a> {
     pub fn start(start: Start<'a>) -> Result<Self> {
         let repo = SealedSyncRepository::new(start.conn);
         let transaction = Transaction::new_unchecked(start.conn, TransactionBehavior::Deferred)?;
+        let connection = SyncRepository::new(start.conn).connection()?;
+        let is_joining = repo.is_joining()?;
         let (device, joining, sync_key) = match (repo.device()?, repo.joining()?, repo.sync_key(start.key)?) {
             (Some(device), Some(joining), Some(sync_key)) => (device, joining, sync_key),
             _ => return Err(SyncStopped::from(StopReason::Left).into()),
@@ -312,7 +322,9 @@ impl<'a> Run<'a> {
             vault: VaultRef { generation: device.generation, key_id: device.key_id },
             keys: Rc::new(SyncKeys::derive(&sync_key)),
             joining,
+            connection,
             outcome: SealedOutcome::default(),
+            is_joining,
             is_full: start.is_full,
             given_up: HashSet::new(),
             has_more_to_push: false,
@@ -323,6 +335,7 @@ impl<'a> Run<'a> {
             has_ended_fetching: false,
             ask_again: Vec::new(),
             skipped: BTreeMap::new(),
+            brought: Vec::new(),
             asked_for: HashMap::new(),
             asked_for_files: HashSet::new(),
             accused: Vec::new(),
@@ -358,15 +371,27 @@ impl<'a> Run<'a> {
     /// Ask for the vault, and go on only if it's the one this device has joined. A server that is
     /// behind this device comes first: whatever else it says is from before what's known here.
     pub fn check_vault(&self) -> Result<()> {
-        let now = self.client.vault()?;
-        let reason = match now.state {
-            _ if now.generation < self.vault.generation => StopReason::LowerGeneration,
-            VaultState::Legacy => StopReason::NeedsUpgrade,
-            VaultState::Empty => StopReason::ServerEmpty,
-            VaultState::Ready(key) if now.generation == self.vault.generation && key.key_id == self.vault.key_id => return Ok(()),
-            VaultState::Ready(_) => StopReason::NeedsKey,
-        };
-        Err(SyncStopped::from(reason).into())
+        match reason_to_stop(self.account().read_situation()?.situation) {
+            Some(reason) => Err(SyncStopped::from(reason).into()),
+            None => Ok(()),
+        }
+    }
+
+    fn account(&self) -> AccountVault<'a> {
+        AccountVault {
+            conn: self.conn, local_key: self.key, link: self.link, client: self.client.clone(), connection: self.connection.clone(),
+        }
+    }
+
+    /// Send what a change of password still owes the server. That another device was quicker is
+    /// recorded, for the user to be told.
+    pub fn send_owed_key(&self) -> Result<()> {
+        match self.account().send_owed_key(None)? {
+            KeySent::VaultChanged(situation) => {
+                Err(SyncStopped::from(reason_to_stop(situation).unwrap_or(StopReason::Moving)).into())
+            }
+            KeySent::Nothing | KeySent::Stored | KeySent::StillOwed | KeySent::PasswordElsewhere => Ok(()),
+        }
     }
 
     /// Go on without something, and name why in the outcome. Of several reasons, a full account
@@ -384,17 +409,11 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    /// Where something can come in between: tests stop the sync there, or change the vault.
-    fn pass(&self, _point: Point) {
-        #[cfg(test)]
-        at_point(_point);
-    }
-
     /// The one way in which a sync stores anything: in one transaction, which first makes sure
     /// that this device is still in the account that the sync is of. No key press is handled
     /// meanwhile, so nothing else is to be done in here.
     pub fn store<T>(&mut self, write: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
-        self.pass(Point::BeforeStoring);
+        pass(Point::BeforeStoring);
         let (link, conn) = (self.link, self.conn);
         let stored = link.write(|| {
             atomically(conn, || {
@@ -402,7 +421,7 @@ impl<'a> Run<'a> {
                 write(self)
             })
         });
-        self.pass(Point::Stored);
+        pass(Point::Stored);
         stored
     }
 
@@ -420,7 +439,7 @@ impl<'a> Run<'a> {
                 conn.execute_batch("ROLLBACK TO item; RELEASE item")?;
                 (self.log)(&format!("Sealed sync - {} {id} can't be stored: {error:#}", kind.as_str()));
                 self.given_up.insert((kind, id.to_string()));
-                self.sealed().report_unverified(kind, id, rev, NOT_STORED)?;
+                self.record_unverified(kind, id, rev, NOT_STORED)?;
             }
         }
         Ok(())
@@ -428,7 +447,7 @@ impl<'a> Run<'a> {
 
     /// Read what belongs together, without keeping anybody from working.
     pub fn read<T>(&self, read: impl FnOnce() -> Result<T>) -> Result<T> {
-        self.pass(Point::BeforeReading);
+        pass(Point::BeforeReading);
         if self.link.is_cancelled() {
             return Err(SyncCancelled.into());
         }

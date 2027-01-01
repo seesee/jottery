@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use anyhow::Result;
 
+use super::lock::while_no_note_is_open;
 use super::records::is_held_now;
 use super::run::{stop_for, Run, StopReason, SyncStopped};
 use crate::models::Attachment;
@@ -365,13 +366,17 @@ impl Unnamed {
 }
 
 /// Remove the files that only what is gone had: notes, states of them, sides of conflicts. While
-/// a note is open they all stay until the next sync, as a new note for its text would have them.
+/// a note is open, in this copy of the program or another, they all stay until the next sync, as a
+/// new note for its text would have them.
 pub fn remove_freed(run: &mut Run<'_>) -> Result<()> {
     let sealed = run.sealed();
     if run.read(|| sealed.freed_files())?.is_empty() {
         return Ok(());
     }
     let unnamed = Unnamed::of(run, || sealed.freed_files())?;
+    let Some(_nobody_reads) = while_no_note_is_open(run.conn) else {
+        return Ok(());
+    };
     run.store(|run| match unnamed.still(run)? {
         Some(unnamed) if !run.link.gate.has_open_note() => run.sealed().remove_freed_files(unnamed),
         _ => Ok(()),

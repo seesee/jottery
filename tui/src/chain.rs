@@ -107,6 +107,16 @@ pub fn place_on(item: &ChainItem<'_>, remote_chain: &[String], new_token: &str) 
     }
 }
 
+/// This side of a conflict that isn't built on the other, though its chain holds that one's token: version 1 gave
+/// two states one token, and then the token says nothing of who knew what. So this side is built on what that
+/// was built on. None if the chain doesn't hold it, and nothing is to be done.
+pub fn beside(own_chain: &[String], their_chain: &[String], new_token: &str) -> Option<Revision> {
+    let theirs = their_chain.first().filter(|theirs| holds(own_chain, theirs))?;
+    let base = if own_chain.first() == Some(theirs) { their_chain } else { own_chain };
+    let without: Vec<String> = base.iter().filter(|token| *token != theirs).cloned().collect();
+    Some(place_on(&ChainItem::default(), &without, new_token))
+}
+
 /// A version this device holds. One made before tokens may have no hash.
 #[derive(Debug, Clone, Copy)]
 pub struct HeldVersion<'a> {

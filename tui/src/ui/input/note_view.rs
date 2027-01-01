@@ -59,6 +59,9 @@ pub fn handle_note_view_key(app: &mut App, key: KeyEvent) -> Result<()> {
                     Err(e) => app.error = Some(format!("{e:#}")),
                 }
             }
+            KeyCode::Char('H') if crate::ui::account::health::open_unsent_notice(app).is_some() => {
+                crate::ui::account::open(app, crate::ui::account::Screen::Health);
+            }
             KeyCode::Char('t') => {
                 // Enter tag mode
                 app.tag_input.clear();
