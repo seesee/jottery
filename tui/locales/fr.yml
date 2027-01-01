@@ -51,6 +51,7 @@ password:
   wrong_or_cut_off: "Ce mot de passe n'ouvre pas le coffre. Si un changement de mot de passe a été interrompu, essayez l'autre, l'ancien ou le nouveau."
   change_cut_off_command: "Un changement de mot de passe a été interrompu : ce mot de passe ouvre le fichier du coffre, mais les notes ont déjà le nouveau. Pour terminer le changement, lancez jottery sans commande, puis entrez ce mot de passe et ensuite le nouveau."
   change_finished: "Changement terminé : vos notes s'ouvrent avec le nouveau mot de passe."
+  changed_in_another_window: "Le mot de passe des notes a été changé dans une autre fenêtre, Jottery s'est donc verrouillé. Déverrouillez-le avec le nouveau."
 menu:
   notes: Notes
 note:

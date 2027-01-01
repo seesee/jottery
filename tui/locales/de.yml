@@ -51,6 +51,7 @@ password:
   wrong_or_cut_off: "Dieses Passwort öffnet den Tresor nicht. Falls eine Passwortänderung unterbrochen wurde, versuchen Sie das andere Passwort, das alte oder das neue."
   change_cut_off_command: "Eine Passwortänderung wurde unterbrochen: Dieses Passwort öffnet die Datei des Tresors, die Notizen haben aber schon das neue. Um die Änderung abzuschließen, starten Sie jottery ohne Befehl und geben Sie dieses Passwort und danach das neue ein."
   change_finished: "Passwortänderung abgeschlossen: Ab jetzt gilt das neue Passwort."
+  changed_in_another_window: "Das Notizpasswort wurde in einem anderen Fenster geändert, deshalb ist Jottery jetzt gesperrt. Entsperren Sie es mit dem neuen."
 menu:
   notes: Notizen
 note:

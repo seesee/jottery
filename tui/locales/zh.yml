@@ -51,6 +51,7 @@ password:
   wrong_or_cut_off: "该密码无法打开保险库。如果密码更改曾被中断，请尝试另一个密码（旧密码或新密码）。"
   change_cut_off_command: "密码更改曾被中断：此密码可以打开保险库文件，但笔记已在使用新密码。要完成更改，请不带命令启动 jottery，先输入此密码，再输入新密码。"
   change_finished: "密码更改已完成：现在使用新密码打开笔记。"
+  changed_in_another_window: "笔记密码已在另一个窗口中更改，因此 Jottery 已锁定。请使用新密码解锁。"
 menu:
   notes: 笔记
 note:

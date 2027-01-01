@@ -2383,6 +2383,9 @@ fn failure_message(error: impl std::fmt::Display, force: bool) -> String {
 
 /// Show why a sync failed, and hold off automatic syncs if the server asked for that.
 fn report_failed_sync(app: &mut App, error: &anyhow::Error, force: bool) {
+    if super::auth::lock_if_password_changed(app, error) {
+        return;
+    }
     reload_after_failed_sync(app);
     if let Some(held) = error.downcast_ref::<SyncHeld>() {
         return app.notify(held.to_string());

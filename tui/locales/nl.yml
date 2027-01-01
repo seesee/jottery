@@ -51,6 +51,7 @@ password:
   wrong_or_cut_off: "Dat wachtwoord opent de kluis niet. Is een wachtwoordwijziging onderbroken, probeer dan het andere wachtwoord, het oude of het nieuwe."
   change_cut_off_command: "Een wachtwoordwijziging is onderbroken: dit wachtwoord opent het bestand van de kluis, maar de notities hebben het nieuwe al. Start jottery zonder opdracht en voer dit wachtwoord en daarna het nieuwe in om de wijziging af te ronden."
   change_finished: "Wijziging afgerond: vanaf nu geldt het nieuwe wachtwoord."
+  changed_in_another_window: "Het notitiewachtwoord is in een ander venster gewijzigd, dus Jottery is vergrendeld. Ontgrendel het met het nieuwe."
 menu:
   notes: Notities
 note:

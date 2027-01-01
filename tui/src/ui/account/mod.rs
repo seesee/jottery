@@ -543,6 +543,9 @@ fn see_event(app: &mut App, event: MoveEvent) {
 }
 
 fn see_end(app: &mut App, End { what, is_vaults }: End) {
+    if matches!(&what, Ended::Failed(error) if auth::lock_if_password_changed(app, error)) {
+        return;
+    }
     if is_open(app, &Screen::Quit) {
         close(app);
     }
@@ -609,7 +612,7 @@ fn begin_joining(app: &mut App, task: Task) {
 
 /// Its dialogue says how it ended. If that is closed, the card does.
 fn end_joining(app: &mut App, result: JoinResult, is_own: bool) {
-    let was_right = app.account.joining.take().is_some();
+    app.account.joining = None;
     let is_shown = app.account.dialog.as_ref().is_some_and(|dialog| matches!(dialog.screen, Screen::Password | Screen::UseOwn { .. } | Screen::Upload));
     let why = match app.account.need {
         Need::Password { why, .. } => why,
@@ -651,7 +654,7 @@ fn end_joining(app: &mut App, result: JoinResult, is_own: bool) {
             }
             JoinResult::NeedsPassword { .. } => {
                 to_password_screen(app);
-                say_wrong(app, if was_right { "join.almost" } else { "join.wrong" });
+                ask_once_more(app);
             }
             JoinResult::SyncIsRunning => say_stopped(app, texts::stop_text(StopReason::AlreadySyncing)),
             JoinResult::Stopped { stop, .. } => say_stopped(app, texts::stop_text(stop.reason)),
@@ -659,6 +662,14 @@ fn end_joining(app: &mut App, result: JoinResult, is_own: bool) {
         }
     }
     look_again(app);
+}
+
+/// The password was right, and the key is another by now: the question itself says so.
+fn ask_once_more(app: &mut App) {
+    if let Some(dialog) = &mut app.account.dialog {
+        dialog.is_busy = false;
+        dialog.inputs = Default::default();
+    }
 }
 
 /// After an upload that found a key of another device's, its password is what is asked for.

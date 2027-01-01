@@ -51,6 +51,7 @@ password:
   wrong_or_cut_off: "Bu parola kasayı açmıyor. Bir parola değişikliği yarıda kaldıysa diğer parolayı deneyin: eskisini ya da yenisini."
   change_cut_off_command: "Bir parola değişikliği yarıda kaldı: bu parola kasanın dosyasını açıyor, ancak notlarda artık yeni parola geçerli. Değişikliği tamamlamak için jottery'yi komutsuz başlatın, bu parolayı ve ardından yenisini girin."
   change_finished: "Parola değişikliği tamamlandı: artık yeni parola geçerli."
+  changed_in_another_window: "Not parolası başka bir pencerede değiştirildi, bu yüzden Jottery kilitlendi. Yeni parolayla kilidini açın."
 menu:
   notes: Notlar
 note:

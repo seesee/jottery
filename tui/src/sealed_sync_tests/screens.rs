@@ -344,6 +344,42 @@ fn a_move_goes_on_after_an_unlock_unless_it_was_stopped() {
 }
 
 #[test]
+fn a_move_that_was_stopped_while_it_ran_waits_for_the_person_after_an_unlock() {
+    let world = old_world();
+    let person = Person::at(&world.device);
+    person.unlock().key('u');
+    let (go_on, is_reached) = hold_back(&world.server, |seen| seen.is(ITEMS));
+    person.app(App::enable_background_sync);
+    person.type_in(database_password()).press(KeyCode::Enter);
+    is_reached.recv().unwrap();
+    person.choose(&say("move.stop")).reads("move.stopping");
+    drop(go_on);
+    while person.app(|app| app.account.is_at_work()) {
+        person.tick();
+    }
+    world.server.behave();
+    person.app(|app| app.sync_in_background = false);
+    person.reads("move.stopped").choose(&say("close")).lock().unlock().reads("move.unfinished_upgrade");
+    assert!(!world.device.sealed().is_joined().unwrap(), "the person had stopped it");
+}
+
+/// The answer to the commit was lost, and the person gives up what is done by then
+#[test]
+fn giving_up_what_is_done_already_says_that_it_is_done() {
+    let world = old_world();
+    let person = Person::at(&world.device);
+    person.unlock().key('u');
+    let mut is_down = false;
+    world.server.after(move |seen, answer| {
+        is_down |= seen.is(COMMIT);
+        if is_down { Reply::lost() } else { answer }
+    });
+    person.enter(database_password()).reads("move.may_be_done").choose(&say("close"));
+    world.server.behave();
+    person.key('u').choose(&say("move.give_up")).reads("move.switched").reads_nothing_of("move.gave_up").reads_nothing_of("move.stopped");
+}
+
+#[test]
 fn another_device_that_is_at_it_is_named_and_taken_over_only_once_it_is_idle() {
     for is_idle in [false, true] {
         let world = old_world();
@@ -675,6 +711,34 @@ fn a_joining_whose_password_was_right_can_be_hidden_and_its_end_is_told() {
     }
     person.reads("join.done_differs").reads_nothing_of("join.getting_title");
     assert_eq!(person.app(|app| app.all_notes().len()), 3);
+}
+
+/// Whether or not a page of the first had come
+#[test]
+fn a_right_password_is_not_called_wrong_if_the_key_is_another_by_then() {
+    for after_pages in [0, 1] {
+        let (first, second) = (made_up(), made_up());
+        let (account, device) = halfway_in(&first);
+        let person = Person::at(&device);
+        person.unlock().key('u');
+        let (server, on_server, pages) = (account.server.clone(), account.on_server.clone(), Cell::new(0));
+        let wrapped = crate::crypto::sealed::wrap_sync_key(&account.sync_key(), &second, &on_server.user_id, 2).unwrap();
+        account.server.before(move |seen| {
+            if seen.is("POST sync/pull") {
+                if pages.get() == after_pages {
+                    server.vault(&on_server, |vault| {
+                        vault.generation = 2;
+                        vault.wrap(&wrapped);
+                    });
+                }
+                pages.set(pages.get() + 1);
+            }
+            None
+        });
+        person.enter(&first).reads("join.almost").reads_nothing_of("join.wrong");
+        account.server.behave();
+        person.enter(&second).reads("join.done_differs");
+    }
 }
 
 #[test]

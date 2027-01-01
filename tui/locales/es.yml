@@ -51,6 +51,7 @@ password:
   wrong_or_cut_off: "Esa contraseña no abre el almacén. Si se interrumpió un cambio de contraseña, prueba con la otra, la antigua o la nueva."
   change_cut_off_command: "Un cambio de contraseña se interrumpió: esta contraseña abre el archivo del almacén, pero las notas ya tienen la nueva. Para terminar el cambio, inicia jottery sin ningún comando e introduce esta contraseña y después la nueva."
   change_finished: "Cambio de contraseña terminado: ahora vale la contraseña nueva."
+  changed_in_another_window: "La contraseña de las notas se cambió en otra ventana, así que Jottery se ha bloqueado. Desbloquéalo con la nueva."
 menu:
   notes: Notas
 note:

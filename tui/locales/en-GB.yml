@@ -56,6 +56,7 @@ password:
   wrong_or_cut_off: "That password doesn't open the vault. If a password change was cut off, try the other password, old or new."
   change_cut_off_command: "A password change was cut off: this password opens the vault's file, but the notes already have the new one. To finish the change, start jottery without a command, and enter this password and then the new one."
   change_finished: "Password change finished: your notes open with the new password now."
+  changed_in_another_window: "The notes password was changed in another window, so Jottery has locked. Unlock it with the new one."
 menu:
   notes: "Notes"
 

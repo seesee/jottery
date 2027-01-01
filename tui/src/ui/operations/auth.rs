@@ -296,6 +296,20 @@ pub fn finish_password_change(app: &mut App) -> Result<()> {
     Ok(())
 }
 
+/// Lock if `error` is that the file opens no longer: another copy of the program has changed its
+/// password, and nothing would work here until the new one is typed. What is being typed is kept.
+/// Returns whether that was it. Only a file that is encrypted itself has a password.
+pub fn lock_if_password_changed(app: &mut App, error: &anyhow::Error) -> bool {
+    let Some(password) = app.unlock_password.as_deref().filter(|_| vault::is_wrong_password(error)) else { return false };
+    if !Database::open_another(&app.db_path, password).is_err_and(|error| vault::is_wrong_password(&error)) {
+        return false;
+    }
+    app.lock();
+    let kept = app.error.take();
+    app.error = Some([Some(t!("password.changed_in_another_window").to_string()), kept].into_iter().flatten().collect::<Vec<_>>().join(" "));
+    true
+}
+
 /// Say why the vault didn't open, on the lock screen.
 pub fn show_unlock_error(app: &mut App, error: &anyhow::Error) {
     let is_wrong = vault::is_wrong_password(error);

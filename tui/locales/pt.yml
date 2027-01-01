@@ -51,6 +51,7 @@ password:
   wrong_or_cut_off: "Essa palavra-passe não abre o cofre. Se uma alteração da palavra-passe foi interrompida, tente a outra, a antiga ou a nova."
   change_cut_off_command: "Uma alteração da palavra-passe foi interrompida: esta palavra-passe abre o ficheiro do cofre, mas as notas já têm a nova. Para concluir a alteração, inicie o jottery sem nenhum comando e introduza esta palavra-passe e depois a nova."
   change_finished: "Alteração concluída: a partir de agora vale a nova palavra-passe."
+  changed_in_another_window: "A senha das notas foi alterada em outra janela, por isso o Jottery foi bloqueado. Desbloqueie com a nova."
 menu:
   notes: Notas
 note:

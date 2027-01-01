@@ -560,6 +560,38 @@ fn another_copy_that_is_open_cannot_spoil_the_changed_vault() {
     assert!(open_file(&path, &new) == Some(envelope("after")));
 }
 
+/// Two copies have the vault open, and one changes the password. Nothing the other does would work
+/// from then on, and nothing it says of that would help.
+#[test]
+fn a_password_changed_in_another_window_asks_for_it_here_and_keeps_what_is_being_typed() {
+    if !Database::encrypts_files() {
+        // The key in memory still opens everything
+        return;
+    }
+    let (old, new) = (quick_password(), quick_password());
+    let (_, endpoint) = crate::test_support::local_server();
+    let home = Home::with_password(&old).connect(&endpoint);
+    let (mut app, mut other) = (home.unlocked(), home.unlocked());
+    (app.settings.sync_enabled, app.settings.sync_endpoint) = (true, Some(endpoint));
+    app.editing_note_id = Some(app.notes[0].id.clone());
+    app.remember_open_note();
+    app.state = AppState::NoteView;
+    app.note_input = "Typed meanwhile".to_string();
+    change(&mut other, &old, &new);
+    assert!(other.unlock_password.as_deref() == Some(&new));
+    drop(other);
+
+    app.trigger_sync();
+    assert!(matches!(app.state, AppState::Locked));
+    let told = app.error.clone().unwrap();
+    assert!(told.contains(t!("password.changed_in_another_window").as_ref()) && told.contains(t!("note.kept_until_unlock").as_ref()), "{told}");
+
+    app.settings.sync_enabled = false;
+    app.password_input = new;
+    operations::auth::unlock(&mut app).unwrap();
+    assert_eq!(app.notes.iter().map(|note| note.content.as_str()).collect::<Vec<_>>(), ["Typed meanwhile"]);
+}
+
 /// A vault can't be opened again after the failure: the app has to lock, not go on without one.
 #[test]
 fn a_vault_out_of_reach_after_a_failure_locks_the_app() {

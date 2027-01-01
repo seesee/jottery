@@ -51,6 +51,7 @@ password:
   wrong_or_cut_off: "Questa password non apre l'archivio. Se un cambio di password è stato interrotto, prova con l'altra, la vecchia o la nuova."
   change_cut_off_command: "Un cambio di password è stato interrotto: questa password apre il file dell'archivio, ma le note hanno già quella nuova. Per completare il cambio, avvia jottery senza alcun comando e inserisci questa password e poi quella nuova."
   change_finished: "Cambio di password completato: ora vale la nuova password."
+  changed_in_another_window: "La password delle note è stata cambiata in un'altra finestra, quindi Jottery si è bloccato. Sbloccalo con quella nuova."
 menu:
   notes: Note
 note:

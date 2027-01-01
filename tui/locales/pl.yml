@@ -51,6 +51,7 @@ password:
   wrong_or_cut_off: "To hasło nie otwiera sejfu. Jeśli zmiana hasła została przerwana, spróbuj drugiego hasła, starego lub nowego."
   change_cut_off_command: "Zmiana hasła została przerwana: to hasło otwiera plik sejfu, ale notatki mają już nowe. Aby dokończyć zmianę, uruchom jottery bez polecenia i wprowadź to hasło, a potem nowe."
   change_finished: "Zmiana hasła zakończona: od teraz obowiązuje nowe hasło."
+  changed_in_another_window: "Hasło do notatek zmieniono w innym oknie, więc Jottery zostało zablokowane. Odblokuj je nowym hasłem."
 menu:
   notes: Notatki
 note:
