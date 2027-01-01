@@ -100,8 +100,10 @@ For each note, in order:
 
 1. **A tombstone exists.** If the edit is later than the tombstone's `deletedAt`, the tombstone is cleared and the note is stored, resurrecting it. Otherwise the note is **skipped**: its id is in `skippedDeleted`, it appears in neither `accepted` nor `rejected`, and the client learns it is gone from `deletions` on a pull.
 2. **The note is new to the server.** It is accepted.
-3. **Both sides have hashes** (the push sends `contentHash` and `parentHash`, and the server has `contentHash`). It is accepted if the server's hash equals the pushed `parentHash` (a fast-forward), equals the pushed `contentHash` (no change), or appears in the pushed `hashChain`. Otherwise it is rejected as a conflict.
-4. **Otherwise** it is accepted if `modifiedAt` is not earlier than the server's.
+3. **Both sides have a `contentHash`.** The hashes decide, and not the times. The note is accepted if the server's hash equals the pushed `contentHash` (the same text, so at most other flags), equals the pushed `parentHash` (a fast-forward), or appears in the pushed `hashChain`. Otherwise it is rejected as a conflict, with one exception: a note without a `parentHash` is accepted if its `modifiedAt` is the same instant as the server's and its hash is neither the server's `parentHash` nor in the server's `hashChain`. That is the same save under another hash, as after importing an export over its own notes.
+4. **Either side has no `contentHash`.** The note is accepted if `modifiedAt` is not earlier than the server's.
+
+Servers up to 1.6.2 applied rule 3 only to a push that has a `parentHash`, and rule 4 to the rest. A note's first text has none, so a device that only put such a note in the bin, later than another device's edit, overwrote that edit without a conflict. A client can't tell which rule a server has, and needn't: it handles a rejection the same way.
 
 A note that isn't accepted changes nothing: its versions and attachment references are skipped too.
 
@@ -111,7 +113,7 @@ A `rejected` entry describes the server's current note, so a client can merge wi
 
 `serverDeleted` and `serverDeletedAt` say whether the server's copy is in the bin. An older server doesn't send them, so treat them as `false` and `null`.
 
-When a common ancestor is found it also has `ancestorHash`, `ancestorContent` and `ancestorTags`, for a three-way merge.
+When a common ancestor is found it also has `ancestorHash`, `ancestorContent` and `ancestorTags`, for a three-way merge. It is the newest of the pushed states that the server's copy came from: the pushed `contentHash` itself, if the server's copy was edited from it, or else the first in the pushed `hashChain`.
 
 ## Pull
 

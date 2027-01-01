@@ -7,7 +7,7 @@ A lightweight, self-hosted sync server for Jottery that stores encrypted note da
 - **End-to-end encryption**: Server stores only encrypted payloads
 - **SQLite backend**: Simple, portable database
 - **RESTful API**: Standard HTTP/JSON interface
-- **Conflict resolution**: each note carries a hash chain, so an edit made on top of the server's copy wins and true conflicts are detected; timestamps decide only when the chain can't
+- **Conflict resolution**: each note carries a hash chain, so an edit made on top of the server's copy wins and true conflicts are detected; timestamps decide only when one side has no hash
 - **Multi-user, multi-device**: accounts need an admin's approval, and each device gets its own API key
 - **Attachment support**: Store encrypted file attachments
 - **Inbox**: a separate, submit-only token lets scripts drop notes into an account
