@@ -116,6 +116,19 @@ describe.each(['upgrade', 'replaceKey'] as const)('%s', purpose => {
     await expectUntouched();
   });
 
+  it('names as lacking what the person agreed to leave: it ends, however often', async () => {
+    const { server, account } = world;
+    const held = server.vaultOf(account).items.get(`note ${ID(1)}`);
+    if (held) held.item = { ...held.item, data: btoa('x'.repeat(60)) };
+    else (world as OldWorld).old.notes.get(ID(1))!.content = '{}';
+    let commits = 0;
+    server.before = async request => isCommit(request) && ++commits < 50
+      ? json({ error: 'no', code: 'copy_incomplete', absent: { items: [{ kind: 'note', id: ID(1) }], blobs: [] } }, 409) : undefined;
+    const outcome = await runMove({ purpose, password: PASSWORD, pace, sync: async () => {}, agreed: [`note:${ID(1)}`] });
+    expect(outcome).toEqual({ state: 'stopped', reason: 'copyIncomplete' });
+    expect(commits).toBe(10);
+  });
+
   it('a copy that loses whatever it is sent: it ends, and is never committed', async () => {
     rewrite(world, ({ path, method }) => path === MOVE && method === 'GET', (said: { items: unknown[] }) => ({ ...said, items: said.items.slice(1) }));
     expect(await run(purpose)).toEqual({ state: 'stopped', reason: 'copyIncomplete' });

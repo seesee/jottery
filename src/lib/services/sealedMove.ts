@@ -225,8 +225,10 @@ interface Moving extends Run {
   pending: Pending;
   source: MoveSource;
   cursor: string;
-  /** Named by the server as lacking in the copy, and not known to this device until then */
+  /** Named by the server as lacking in the copy, where this device's record didn't have them as sent */
   sought: RowName[];
+  /** Those of them that were found. Each counts once, or a server could have a move go on for ever */
+  found: Set<RowName>;
   hasReadAgain: boolean;
 }
 
@@ -399,7 +401,7 @@ async function move(run: Run): Promise<Result> {
     try {
       const { pending, cursor } = await begin(run, vault, takeOver && tries === 1);
       return await carryOut({
-        ...run, pending, cursor, source: await sourceOf(run, vault, pending.keys), sought: [], hasReadAgain: false,
+        ...run, pending, cursor, source: await sourceOf(run, vault, pending.keys), sought: [], found: new Set(), hasReadAgain: false,
       });
     } catch (error) {
       const left = error instanceof UnknownKind && await ownRecord();
@@ -797,7 +799,9 @@ const askFor = (item: NonNullable<MoveSource['item']>, kind: string, id: string)
 async function sendAbsent(run: Moving, { items, blobs }: { items: HeldName[]; blobs: string[] }): Promise<void> {
   const names = [...items.map(({ kind, id }) => rowName(kind, id)), ...blobs.map(id => rowName('file', id))];
   const before = await readRows(names);
-  run.sought = names.filter(name => before.get(name)?.state !== 'taken');
+  run.sought = names.filter(name => !['taken', 'cannotConvert'].includes(before.get(name)?.state ?? ''));
+  const unnamed = blobs.map(id => rowName('file', id)).filter(name => !before.has(name));
+  if (unnamed.length > 0) await nameRows(run.pending.wrappedPendingKey, new Map(unnamed.map(name => [name, { state: 'named' }])));
   for (const id of blobs) await settleFile(run, id, { ...before.get(rowName('file', id)), state: 'named' });
   if (items.length > 0) await sendAgain(run, items);
 }
@@ -805,8 +809,10 @@ async function sendAbsent(run: Moving, { items, blobs }: { items: HeldName[]; bl
 /** Whether any of it was there, so that the copy has got further */
 async function hasFoundSought(run: Moving): Promise<boolean> {
   const rows = await readRows(run.sought);
+  const { size } = run.found;
+  for (const [name, { state }] of rows) if (state === 'taken' || state === 'cannotConvert') run.found.add(name);
   run.sought = [];
-  return [...rows.values()].some(({ state }) => state === 'taken' || state === 'cannotConvert');
+  return run.found.size > size;
 }
 
 // ---------------------------------------------------------------- What is left behind

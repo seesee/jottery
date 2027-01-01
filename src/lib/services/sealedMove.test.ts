@@ -13,6 +13,7 @@ import {
 import { setPassword, USER, wrappedFor } from '../../test/oldVault';
 import { OTHER_PASSWORD, PASSWORD, SYNC_KEY, THIRD_PASSWORD } from '../../test/secrets';
 import { closeVault, ID, noteBody, sealed, sealedDeletion, searchBody, token, type JoinedVault } from '../../test/sealedVault';
+import { settings } from '../stores/appStore';
 import { attachmentRepository } from './attachmentRepository';
 import { cryptoService } from './crypto';
 import { getDB, STORES, writeTogether } from './db';
@@ -474,6 +475,32 @@ describe('a sealed account', () => {
     });
     expect(await replaceKey()).toMatchObject(done);
     expect([...(await openAccount(server, account)).items.keys()].filter(name => name.includes(ID(1)))).toEqual([`note ${ID(1)}`]);
+  });
+
+  it('is synced first, as the app does it', async () => {
+    settings.update(all => ({ ...all, syncEnabled: true }));
+    const { id } = await noteService.createNote('unsent', []);
+    const { account, server } = world;
+    const order: string[] = [];
+    server.before = async ({ method, path }) => { order.push(`${method} ${path}`); return undefined; };
+    expect(await runMove({ purpose: 'replaceKey', password: PASSWORD, pace })).toMatchObject(done);
+    expect(order.indexOf('POST /api/v2/sync/push')).toBeGreaterThan(-1);
+    expect(order.indexOf('POST /api/v2/sync/push')).toBeLessThan(order.indexOf(`POST ${MOVE}`));
+    expect(order.filter(path => path.includes('/api/v1/'))).toEqual([]);
+    expect((await openAccount(server, account)).items.get(`note ${id}`)?.body).toMatchObject({ content: 'unsent' });
+  });
+
+  it('has a file that only its server names in the record before it is sent', async () => {
+    const { server, account, keys } = world;
+    server.vaultOf(account).blobs.set(ID(80), await sealBlob(keys, ID(80), bytesOf('nobody\'s')));
+    const rows: unknown[] = [];
+    server.before = async request => {
+      if (isFile(request)) rows.push(await getDB().get(STORES.SEALED_MOVE, moveItemKey('file', request.path.split('/').at(-1)!)));
+      return undefined;
+    };
+    expect(await replaceKey()).toMatchObject(done);
+    expect(rows.length).toBeGreaterThan(3);
+    expect(rows.every(row => row !== undefined)).toBe(true);
   });
 
   it('is asked for what its server finds missing, by name', async () => {
