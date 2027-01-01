@@ -64,7 +64,7 @@ struct AccountHealthTests {
         app.state.pendingEditorNote = typed
         try app.device.plant(id, "theirs", chain: [SealedDevice.hash("theirs")])
         #expect(await app.account.fetchAgain(try only(app)) == .healthFetched)
-        #expect(try app.device.text(id) == "typed" || app.device.historyTexts(id).contains("typed"))
+        #expect(try app.device.text(id) == "typed")
         #expect(try app.device.conflict(id)?.serverContent == "theirs")
     }
 
@@ -217,7 +217,7 @@ struct AccountHealthTests {
         try await screen.presses(.conflictAcceptDeletion)
         await waitUntil { app.state.pendingConflicts.isEmpty }
         // As a deletion that is pulled: by way of the bin, where the text still is
-        #expect(try app.device.stored(id)?.deleted ?? true)
+        #expect(try app.device.text(id) == "bin: mine")
     }
 
     @Test("An answer to a conflict that has changed meanwhile isn't carried out, and the new state is shown", arguments: [true, false])
