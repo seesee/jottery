@@ -18,7 +18,7 @@ use crate::models::Note;
 use crate::repository::attachment::{AttachmentRepository, EncryptedFile};
 use crate::repository::note_version::{NoteVersionRepository, StoredVersion};
 use crate::repository::sealed_move::{LeftReason, MoveRow};
-use crate::repository::{History, NoteRepository};
+use crate::repository::{History, NoteRepository, SavedSearchRepository};
 use crate::sealed_body::{AttachmentBody, NoteBody, VersionBody};
 use crate::sealed_client::SealedSyncError;
 use crate::sealed_items::{note_from, SealedItems};
@@ -226,10 +226,21 @@ impl Moving<'_, '_, '_> {
         }
         let (conn, key) = (self.run.joiner.conn, self.run.joiner.key);
         let items = SealedItems::new(key, &self.pending.keys);
+        // What an item has from before is made into tokens as this device joins
+        let token = || hash_of(&[name.id.as_bytes()]);
         Ok(match name.kind.as_str() {
-            "note" => self.notes().stored(&name.id)?.is_some_and(|note| items.seal_note(&note).is_ok()),
-            "version" => NoteVersionRepository::new(conn).stored(&name.id)?.is_some_and(|version| items.seal_version(&version).is_ok()),
-            "search" => crate::repository::SavedSearchRepository::new(conn).stored(&name.id)?.is_some_and(|search| items.seal_search(&search).is_ok()),
+            "note" => self.notes().stored(&name.id)?.is_some_and(|mut note| {
+                (note.content_hash, note.parent_hash, note.hash_chain) = (Some(token()), None, None);
+                items.seal_note(&note).is_ok()
+            }),
+            "version" => NoteVersionRepository::new(conn).stored(&name.id)?.is_some_and(|mut version| {
+                (version.content_hash, version.parent_hash) = (Some(token()), None);
+                items.seal_version(&version).is_ok()
+            }),
+            "search" => SavedSearchRepository::new(conn).stored(&name.id)?.is_some_and(|mut search| {
+                (search.content_hash, search.parent_hash, search.hash_chain) = (Some(token()), None, None);
+                items.seal_search(&search).is_ok()
+            }),
             _ if *name == file(&name.id) => {
                 let held = AttachmentRepository::new(conn).get(&name.id, key).ok().flatten();
                 held.is_some_and(|(.., bytes)| items.seal_file(&name.id, &bytes).is_ok())

@@ -539,7 +539,7 @@ fn put_key(store: &mut Store, index: usize, request: &Seen) -> Answer {
     Answer::json(json!({ "generation": generation, "keyUpdatedAt": vault.key_updated_at() }))
 }
 
-fn percent_decoded(text: &str) -> String {
+pub fn percent_decoded(text: &str) -> String {
     let mut bytes = Vec::new();
     let mut rest = text.as_bytes();
     while let Some((first, after)) = rest.split_first() {

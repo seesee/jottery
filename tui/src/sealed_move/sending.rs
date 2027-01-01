@@ -340,16 +340,18 @@ impl Moving<'_, '_, '_> {
     pub(super) fn compare_copy(&mut self) -> Ended<Option<Copy>> {
         let (mut items, mut blobs) = (HashMap::new(), HashSet::new());
         let most = items_at_most(self.run.sealed().count_move_rows()?) as usize;
-        let (mut after, mut followed) = (None::<String>, HashSet::new());
+        // Counted as they are read: the same ones can come again under another place each time
+        let (mut after, mut followed, mut read) = (None::<String>, HashSet::new(), 0);
         loop {
             let page = self.run.ask(|account| Ok(account.client.list_move(after.as_deref())?))?;
             let page = page.filter(|page| page.started.move_id == self.pending.started.move_id).ok_or(SealedSyncError::MoveLost)?;
+            read += page.items.len() + page.blobs.len();
             items.extend(page.items);
             blobs.extend(page.blobs);
             let Some(next) = page.after else {
                 break;
             };
-            if !followed.insert(next.clone()) || items.len() + blobs.len() > most {
+            if !followed.insert(next.clone()) || read > most {
                 return Err(SealedSyncError::UnreadableReply.into());
             }
             after = Some(next);

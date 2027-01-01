@@ -37,6 +37,7 @@ use crate::sealed_sync::lock::{self, SyncLock};
 use crate::sealed_sync::run::{stop_for, StopReason, SyncStopped};
 use crate::sealed_sync::{items_at_most, Joiner, JoinResult};
 use crate::sealed_vault::{open_wrapped, reason_to_stop, AccountVault, Envelope, Reading};
+use crate::ui::operations::envelope::check_server_key;
 use crate::ui::operations::sync::{sync_vault, SyncLink};
 use crate::crypto::sealed::SealedDataError;
 use source::{Present as SourceOf, Source, SourcePage, UnknownKind};
@@ -490,6 +491,7 @@ impl<'a, 'e> Run<'a, 'e> {
     /// go up. It's no reason to stop if a sync fails.
     fn prepare(&mut self) -> Ended<()> {
         self.envelope = Envelope::opened_by(self.joiner.conn, self.request.chosen(), self.joiner.key)?;
+        self.send_owed_old_key()?;
         let found = self.read_account()?;
         if found.situation == Situation::Committed || misfit(self.request.purpose, found.situation).is_some() {
             return Ok(());
@@ -501,6 +503,19 @@ impl<'a, 'e> Run<'a, 'e> {
         let _ = sync_vault(conn, &CryptoService::new(), key, false, log, link, Instant::now());
         // What that would have told is for the next one to tell
         link.refused_uploads().forget_told();
+        Ok(())
+    }
+
+    /// A change of password whose request failed, or that came while this device had the turn, as in an earlier
+    /// move: the account's old key is still under the last one, and the user can't be expected to know that.
+    fn send_owed_old_key(&self) -> Result<()> {
+        let Joiner { conn, key, link, log, .. } = *self.joiner;
+        let is_owed = SyncRepository::new(conn).get_metadata()?.is_some_and(|metadata| metadata.server_key_stale);
+        if self.request.purpose == MovePurpose::Upgrade && is_owed && self.is_vaults_password(self.request.password)? {
+            if let Err(error) = check_server_key(conn, &CryptoService::new(), key, self.request.password, link, log) {
+                log(&format!("[Move] The account's wrapped key is still owed: {error}"));
+            }
+        }
         Ok(())
     }
 

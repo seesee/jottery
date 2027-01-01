@@ -1,0 +1,358 @@
+//! Who may move an account, and which password opens it afterwards
+
+use rusqlite::params;
+use serde_json::json;
+
+use super::*;
+use crate::repository::sealed_key::KeyPurpose;
+use crate::sealed_sync::run::StopReason;
+use crate::sealed_sync_tests::device::id;
+use crate::sealed_sync_tests::keys::{change_password_of, is_untold, opens, wrap_for};
+use crate::sealed_sync_tests::server::{Answer, Seen};
+use crate::ui::operations::envelope;
+
+/// Nothing may be sent, and nothing kept
+#[track_caller]
+fn assert_nothing_done(server: &FakeServer, device: &Device) {
+    assert!(!lines(server).iter().any(|line| line.contains("vault/next")));
+    assert_eq!(device.count("pending_key"), 0);
+}
+
+#[test]
+fn an_account_is_only_moved_by_who_can_read_it() {
+    let world = OldWorld::new();
+    world.there("note", &id(1), "groceries", json!({}));
+    let outcome = Ask::upgrade(&made_up()).by(&world.device);
+    assert!(matches!(outcome.result, MoveResult::WrongPassword), "{outcome:?}");
+    assert_nothing_done(&world.server, &world.device);
+
+    // Another device has changed the account's. This vault's is no mistake
+    let other = made_up();
+    world.wrap(&other);
+    let outcome = world.ask().by(&world.device);
+    assert!(matches!(outcome.result, MoveResult::NeedsPassword), "{outcome:?}");
+    assert_nothing_done(&world.server, &world.device);
+
+    // With a way of wrapping that isn't known, no password is wrong
+    world.old(|old| old.wrapped_key.as_mut().unwrap().0["kdfIterations"] = json!(5));
+    assert_eq!(stop_of(&Ask::upgrade(&other).by(&world.device)), (MoveStop::Sync(StopReason::UnreadableKey), false));
+    world.wrap(&other);
+    world.device.conn().execute("UPDATE sync_metadata SET user_id = NULL", []).unwrap();
+    assert_eq!(stop_of(&Ask::upgrade(&other).by(&world.device)), (MoveStop::Sync(StopReason::UnknownUser), false));
+    assert_nothing_done(&world.server, &world.device);
+}
+
+/// An account whose key was never wrapped is under the one of whoever has synced it.
+#[test]
+fn an_account_without_a_key_is_moved_by_who_has_synced_it_and_can_read_it() {
+    let without = || {
+        let world = OldWorld::new();
+        world.there("note", &id(1), "groceries", json!({}));
+        world.old(|old| old.wrapped_key = None);
+        world
+    };
+    let world = without();
+    assert!(matches!(Ask::upgrade(&made_up()).by(&world.device).result, MoveResult::WrongPassword));
+    assert_nothing_done(&world.server, &world.device);
+    assert_eq!(assert_done(&world.device, &world.ask().by(&world.device)), (0, false));
+    assert_eq!(texts_of(&world.account()), set(["note groceries"]));
+
+    let world = without();
+    has_synced(&world.device, false);
+    world.server.before(|seen| (seen.is("POST v1/sync/") && seen.format.is_none()).then(|| Answer::refused(400)));
+    assert_eq!(stop_of(&world.ask().by(&world.device)), (MoveStop::NoKey, false));
+    assert_nothing_done(&world.server, &world.device);
+
+    // Of another key than what is there
+    let world = without();
+    let content = encrypted("groceries", &[9; 32]);
+    world.there("note", &id(1), "", json!({ "content": content, "tags": [] }));
+    world.there("deletion", &id(2), "", json!({}));
+    assert_eq!(stop_of(&world.ask().by(&world.device)), (MoveStop::ForeignKey, false));
+    assert_nothing_done(&world.server, &world.device);
+}
+
+/// The password opened the account's key, so that isn't foreign.
+#[test]
+fn an_account_whose_only_note_is_damaged_says_that_of_the_note() {
+    let world = OldWorld::new();
+    world.there("note", &id(1), "", json!({ "content": "nonsense" }));
+    let left = left_of(world.ask().by(&world.device));
+    assert_eq!((left.len(), left[0].name.id.as_str(), left[0].field.as_deref()), (1, id(1).as_str(), Some("content")));
+}
+
+/// It can have been added to with this vault's own key before the two were known to differ.
+#[test]
+fn what_either_key_opens_is_moved() {
+    let world = OldWorld::new();
+    let (other, accounts) = (made_up(), *generate_sync_key());
+    let crypto = CryptoService::new();
+    let wrapping_key = crypto.derive_wrapping_key(&other, &world.on_server.user_id).unwrap();
+    let blob = serde_json::to_string(&crypto.wrap_master_key(&wrapping_key, &accounts).unwrap()).unwrap();
+    world.old(|old| old.wrap(json!({ "blob": blob, "kdfVersion": WRAPPING_KDF_VERSION, "kdfIterations": WRAPPING_ITERATIONS })));
+    world.there("note", &id(1), "by this vault's", json!({}));
+    world.there("note", &id(2), "", json!({ "content": encrypted("by the account's", &accounts), "tags": [] }));
+    world.server.before(|seen| (seen.is("POST v1/sync/") && seen.format.is_none()).then(|| Answer::refused(400)));
+    assert_eq!(assert_done(&world.device, &Ask::upgrade(&other).by(&world.device)), (0, true));
+    assert_eq!(texts_of(&world.account()), set(["note by this vault's", "note by the account's"]));
+}
+
+// ---------------------------------------------------------------- A password that isn't this vault's
+
+/// What the app does for the account's key as this vault is unlocked, and the sync after that
+fn unlock(device: &Device, password: &str) {
+    device.act(|vault| envelope::repair_server_key(&mut vault.app, password).unwrap());
+    device.sync();
+}
+
+/// A device and the move that gives its account another password than this vault has
+struct Chosen {
+    server: FakeServer,
+    device: Device,
+    own: String,
+    chosen: String,
+    ask: Ask,
+}
+
+fn chosen() -> [(&'static str, Chosen); 2] {
+    let old = OldWorld::new();
+    old.there("note", &id(1), "groceries", json!({}));
+    let chosen = made_up();
+    old.wrap(&chosen);
+    let upgrade = Chosen { server: old.server.clone(), own: old.password.clone(), ask: Ask::upgrade(&chosen), chosen, device: old.device };
+
+    let new = NewWorld::new();
+    let chosen = made_up();
+    let ask = Ask { new_password: Some(chosen.clone()), ..new.ask() };
+    [("upgrade", upgrade), ("replacement", Chosen { server: new.server, own: new.password, chosen, ask, device: new.device })]
+}
+
+/// The account keeps it, whatever this vault's does.
+#[track_caller]
+fn assert_kept(name: &str, Chosen { server, device, own, chosen, .. }: &Chosen) {
+    for step in ["after the move", "after an unlock", "after a change of this vault's"] {
+        let account = account_of(server, device);
+        assert!(opens(&account, chosen), "{name}: {step}");
+        assert!(!opens(&account, own), "{name}: {step}");
+        assert!(device.sealed().has_other_password().unwrap(), "{name}: {step}");
+        match step {
+            "after the move" => unlock(device, own),
+            // That is its owner's wish, of which the account is told
+            _ => return,
+        }
+    }
+}
+
+#[test]
+fn a_password_that_was_chosen_for_the_account_stays_though_this_vault_has_another() {
+    for (name, world) in chosen() {
+        let outcome = world.ask.by(&world.device);
+        assert_eq!(assert_done(&world.device, &outcome), (0, true), "{name}");
+        assert!(is_untold(&world.device), "{name}");
+        assert_kept(name, &world);
+    }
+}
+
+/// The reply to the commit is lost, and it's found again by this vault's password, which opens nothing of it.
+#[test]
+fn a_password_that_was_chosen_stays_when_the_commit_is_found_again_later() {
+    for (name, world) in chosen() {
+        let committed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        world.server.after(move |seen, answer| {
+            committed.fetch_or(seen.is(COMMIT), std::sync::atomic::Ordering::SeqCst);
+            if committed.load(std::sync::atomic::Ordering::SeqCst) { Answer::lost() } else { answer }
+        });
+        let outcome = world.ask.by(&world.device);
+        assert_eq!(stop_of(&outcome), (MoveStop::Sync(StopReason::Offline), true), "{name}");
+        world.server.behave();
+
+        // A slip says so, and changes nothing
+        let wrong = Ask { password: made_up(), new_password: None, ..world.ask.clone() }.by(&world.device);
+        let MoveResult::Done { join: JoinResult::WrongPassword { has_own_key: true, .. }, .. } = wrong.result else { panic!("{name}: {wrong:?}") };
+        let own = Ask { password: world.own.clone(), new_password: None, ..world.ask.clone() };
+        assert_eq!(assert_done(&world.device, &own.by(&world.device)), (0, true), "{name}");
+        assert_kept(name, &world);
+    }
+}
+
+/// Another copy of the program changes this vault's password while the move goes on. What that owes the key
+/// doesn't go in place of the chosen one.
+#[test]
+fn a_password_that_was_chosen_stays_when_this_vaults_is_changed_during_the_move() {
+    for line in [ITEMS, COMMIT] {
+        for (name, mut world) in chosen() {
+            let new = made_up();
+            world.device.write(&id(7), "so that something is sent");
+            change_when(&world.server, &world.device, line, &new);
+            let outcome = world.ask.by(&world.device);
+            assert_eq!(assert_done(&world.device, &outcome), (0, true), "{name} {line}");
+            world.own = new;
+            world.server.behave();
+            assert_kept(name, &world);
+        }
+    }
+}
+
+/// Change a vault's password as soon as the server has had a request like this.
+fn change_when(server: &FakeServer, device: &Device, line: &'static str, new: &str) {
+    let new = new.to_string();
+    device.once_answered(server, line, move |vault| change_password_of(&mut vault.app, &new));
+}
+
+#[test]
+fn the_account_gets_this_vaults_password_of_now_when_that_is_changed_during_the_move() {
+    for line in [ITEMS, "GET vault/next", COMMIT] {
+        let (old, new) = (OldWorld::new(), NewWorld::new());
+        old.there("note", &id(1), "groceries", json!({}));
+        new.device.write(&id(1), "groceries");
+        for (name, server, device, ask) in [("upgrade", &old.server, &old.device, old.ask()), ("replacement", &new.server, &new.device, new.ask())] {
+            let password = made_up();
+            change_when(server, device, line, &password);
+            let mut outcome = ask.by(device);
+            server.behave();
+            // The old key was given that password too, and only it says so
+            if matches!(outcome.result, MoveResult::NeedsPassword) {
+                outcome = Ask { password: password.clone(), ..ask }.by(device);
+            }
+            assert_eq!(assert_done(device, &outcome), (0, false), "{name} {line}");
+            device.sync();
+            let account = account_of(server, device);
+            assert!(opens(&account, &password), "{name} {line}");
+            assert!(!device.sealed().has_other_password().unwrap(), "{name} {line}");
+            unlock(device, &password);
+            assert!(opens(&account, &password), "{name} {line}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------- A password changed by another device
+
+/// What was sent stays, as the new copy's key is the same.
+#[test]
+fn a_password_that_another_device_changes_is_asked_for_and_the_move_goes_on_with_it() {
+    let world = OldWorld::new();
+    world.there("note", &id(1), "groceries", json!({}));
+    let other = made_up();
+    let crypto = CryptoService::new();
+    let wrapping_key = crypto.derive_wrapping_key(&other, &world.on_server.user_id).unwrap();
+    let blob = serde_json::to_string(&crypto.wrap_master_key(&wrapping_key, &world.key).unwrap()).unwrap();
+    once(&world.server, COMMIT, move |server| {
+        server.store().old.as_mut().unwrap().wrap(json!({ "blob": blob, "kdfVersion": WRAPPING_KDF_VERSION, "kdfIterations": WRAPPING_ITERATIONS }));
+    });
+    let outcome = world.ask().by(&world.device);
+    assert!(matches!(outcome.result, MoveResult::NeedsPassword), "{outcome:?}");
+    let move_id = move_id_of(&world.device);
+    assert!(move_id.is_some());
+    world.server.seen();
+    assert_eq!(assert_done(&world.device, &Ask::upgrade(&other).by(&world.device)), (0, true));
+    assert!(!lines(&world.server).iter().any(|line| line == ITEMS));
+    assert!(opens(&world.account(), &other));
+}
+
+#[test]
+fn a_key_that_another_device_wraps_anew_under_the_same_password_asks_nobody() {
+    let world = NewWorld::new();
+    world.device.write(&id(1), "groceries");
+    let wrapped = crate::crypto::sealed::wrap_sync_key(&world.account.sync_key(), &world.password, &world.account.on_server.user_id, 2).unwrap();
+    let on = world.account.on_server.clone();
+    once(&world.server, COMMIT, move |server| server.vault(&on, |vault| vault.wrap(&wrapped)));
+    assert_eq!(assert_done(&world.device, &world.ask().by(&world.device)), (0, false));
+}
+
+#[test]
+fn a_replacement_takes_the_password_that_the_account_has_now_and_no_other() {
+    let world = NewWorld::new();
+    assert!(matches!(world.ask_with(&made_up()).by(&world.device).result, MoveResult::WrongPassword));
+    let other = made_up();
+    wrap_for(&world.account, &other, 2);
+    assert!(matches!(world.ask().by(&world.device).result, MoveResult::NeedsPassword));
+    assert_nothing_done(&world.server, &world.device);
+    assert_eq!(assert_done(&world.device, &world.ask_with(&other).by(&world.device)), (0, true));
+    assert!(opens(&world.moved(), &other));
+}
+
+impl NewWorld {
+    fn ask_with(&self, password: &str) -> Ask {
+        Ask::replace(password)
+    }
+}
+
+// ---------------------------------------------------------------- What is known to be this device's
+
+/// Each text that a commit sends is known before that, if it's under this vault's password, and isn't if not.
+#[test]
+fn a_text_is_known_as_this_devices_only_if_it_is_under_this_vaults_password() {
+    let hash_is_known = |device: &Device, seen: &Seen| {
+        device.sealed().is_own_wrapping(seen.json()["wrappedKey"].as_str().unwrap()).unwrap()
+    };
+    let refused = |server: &FakeServer| server.before(|seen| seen.is(COMMIT).then(|| Answer::coded(403, "sealed_sync_off")));
+    let commit = |server: &FakeServer| server.seen().into_iter().find(|seen| seen.is(COMMIT)).unwrap();
+
+    let (old, new) = (OldWorld::new(), NewWorld::new());
+    for (name, server, device, ask) in [("upgrade", &old.server, &old.device, old.ask()), ("replacement", &new.server, &new.device, new.ask())] {
+        refused(server);
+        assert!(matches!(ask.by(device).result, MoveResult::SwitchedOff), "{name}");
+        assert!(hash_is_known(device, &commit(server)), "{name}");
+    }
+    for (name, world) in chosen() {
+        refused(&world.server);
+        assert!(matches!(world.ask.by(&world.device).result, MoveResult::SwitchedOff), "{name}");
+        assert!(!hash_is_known(&world.device, &commit(&world.server)), "{name}");
+    }
+}
+
+/// A move that takes long is wrapped for once, as only the last few texts are known again.
+#[test]
+fn a_commit_that_is_sent_often_gives_the_account_one_text() {
+    let world = NewWorld::new();
+    world.server.before(|seen| seen.is(COMMIT).then(|| Answer::coded(409, "copy_changed")));
+    assert_eq!(stop_of(&world.ask().by(&world.device)), (MoveStop::KeepsChanging, false));
+    let texts: Vec<_> = world.server.seen().iter().filter(|seen| seen.is(COMMIT)).map(|seen| seen.json()["wrappedKey"].clone()).collect();
+    assert_eq!(texts.len(), 10);
+    assert!(texts.iter().all(|text| *text == texts[0]));
+}
+
+#[test]
+fn a_move_whose_key_does_not_open_any_more_begins_again() {
+    let world = OldWorld::new();
+    world.there("note", &id(1), "groceries", json!({}));
+    world.server.before(|seen| seen.is(COMMIT).then(|| Answer::refused(503)));
+    world.ask().by(&world.device);
+    world.server.behave();
+    let before = world.device.sealed().move_record(&world.on_server.user_id).unwrap().unwrap();
+    assert_eq!(before.purpose, KeyPurpose::Upgrade);
+    world.device.conn().execute("UPDATE pending_key SET sync_key = ?1", params![encrypted("nonsense", &[3; 32])]).unwrap();
+    assert_done(&world.device, &world.ask().by(&world.device));
+    assert_ne!(world.account().keys.key_id(), before.key_id);
+    assert_eq!(texts_of(&world.account()), set(["note groceries"]));
+}
+
+/// The account's old server was away when this vault got another password. Somebody who changed one that
+/// leaked isn't to find the account under it for good.
+#[test]
+fn a_change_of_password_that_the_old_server_lacks_is_finished_before_the_account_moves() {
+    let world = OldWorld::new();
+    world.there("note", &id(1), "groceries", json!({}));
+    world.sync(&world.device);
+    let new = made_up();
+    world.server.before(|seen| seen.path.ends_with("wrapped-key").then(|| Answer::refused(503)));
+    world.device.act(|vault| change_password_of(&mut vault.app, &new));
+    world.server.behave();
+    assert_eq!(assert_done(&world.device, &Ask::upgrade(&new).by(&world.device)), (0, false));
+    let account = world.account();
+    assert!(opens(&account, &new) && !opens(&account, &world.password));
+    unlock(&world.device, &new);
+    assert!(!world.device.sealed().has_other_password().unwrap());
+
+    // What neither opens is another device's, and that one's password is asked for
+    let world = OldWorld::new();
+    let (new, other) = (made_up(), made_up());
+    world.device.act(|vault| envelope::repair_server_key(&mut vault.app, &world.password).unwrap());
+    world.server.before(|seen| seen.path.ends_with("wrapped-key").then(|| Answer::refused(503)));
+    world.device.act(|vault| change_password_of(&mut vault.app, &new));
+    world.server.behave();
+    world.wrap(&other);
+    assert!(matches!(Ask::upgrade(&new).by(&world.device).result, MoveResult::NeedsPassword));
+    assert_eq!(assert_done(&world.device, &Ask::upgrade(&other).by(&world.device)), (0, true));
+    assert!(opens(&world.account(), &other));
+}

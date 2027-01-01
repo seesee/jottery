@@ -97,8 +97,8 @@ impl OldServer {
             "push" => Answer::json(self.push(&request.json())),
             "pull" => Answer::json(self.pull(&request.json())),
             _ => {
-                let id = path.strip_prefix("attachments/")?;
-                self.blobs.get(id).map_or(Answer::refused(404), |data| Answer::json(json!({ "id": id, "data": data })))
+                let id = super::server::percent_decoded(path.strip_prefix("attachments/")?);
+                self.blobs.get(&id).map_or(Answer::refused(404), |data| Answer::json(json!({ "id": id, "data": data })))
             }
         })
     }

@@ -3,6 +3,9 @@
 //! about a server that says no or nothing, `record` about what is stored of a move, `stops` about one
 //! that is ended anywhere, and `hostile` about a server that lies.
 
+mod left;
+mod meanwhile;
+mod passwords;
 mod whole;
 
 use std::cell::{Cell, RefCell};
@@ -12,7 +15,7 @@ use std::time::Duration;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 
-use super::device::{id, Account, Device, LONG_AGO};
+use super::device::{Account, Device, LONG_AGO};
 use super::joining::vault::{joiner, LATER};
 use super::keys::set_local_password;
 use super::old_server::OldServer;
@@ -195,15 +198,20 @@ impl OldWorld {
 
     /// An item as version 1 has it, with these changes. Null takes a field away
     pub fn there(&self, kind: &str, id: &str, text: &str, changes: Value) {
+        let item = self.item(kind, id, text, changes);
+        self.old(|old| old.plant(kind, item));
+    }
+
+    pub fn item(&self, kind: &str, id: &str, text: &str, changes: Value) -> Value {
         let mut item = match kind {
             "note" => json!({
                 "id": id, "createdAt": LONG_AGO, "modifiedAt": LONG_AGO, "content": self.encrypted(text), "tags": [self.encrypted("[\"home\"]")],
-                "attachments": [], "pinned": false, "deleted": false, "version": 1, "contentHash": token(&format!("{id} {text}")),
+                "attachments": [], "pinned": false, "deleted": false, "version": 1, "contentHash": hash_of_old(text),
             }),
             "version" => json!({
                 "versionKey": id, "noteId": id.split(':').next().unwrap(), "version": id.split(':').nth(1).unwrap_or("1").parse::<i64>().unwrap_or(1),
                 "createdAt": LONG_AGO, "syncedAt": LONG_AGO, "content": self.encrypted(text), "tags": [], "attachments": [], "reason": "sync",
-                "contentHash": token(&format!("{id} {text}")),
+                "contentHash": hash_of_old(text),
             }),
             "search" => json!({
                 "id": id, "name": self.encrypted(text), "query": self.encrypted("#work"), "order": 1, "createdAt": LONG_AGO, "modifiedAt": LONG_AGO,
@@ -212,7 +220,7 @@ impl OldWorld {
             _ => json!({ "id": id, "deletedAt": LATER }),
         };
         merge(&mut item, changes);
-        self.old(|old| old.plant(kind, item));
+        item
     }
 
     /// A file as version 1 has it, and what a note says of it
@@ -224,7 +232,7 @@ impl OldWorld {
     }
 
     pub fn names(&self, id: &str, text: &str) -> Value {
-        json!({ "id": id, "filename": self.encrypted(&format!("{text}.txt")), "mimeType": "text/plain", "size": text.len() })
+        json!({ "id": id, "filename": self.encrypted(&format!("{text}.txt")), "mimeType": "text/plain", "size": text.len(), "data": id })
     }
 
     /// Sync a device as a program of today does
@@ -237,6 +245,61 @@ impl OldWorld {
     pub fn account(&self) -> Account {
         account_of(&self.server, &self.device)
     }
+}
+
+/// A sealed account, and a device that is in it and up to date
+pub struct NewWorld {
+    pub server: FakeServer,
+    pub account: Account,
+    pub password: String,
+    pub device: Device,
+}
+
+impl NewWorld {
+    pub fn new() -> Self {
+        let account = Account::in_generation(&FakeServer::new(), 2);
+        let device = account.device();
+        super::entries::connect(&device);
+        device.vault.borrow_mut().app.settings.sync_enabled = false;
+        let password = made_up();
+        set_local_password(&device, &password);
+        super::keys::wrap_for(&account, &password, 2);
+        device.sync();
+        Self { server: account.server.clone(), account, password, device }
+    }
+
+    pub fn ask(&self) -> Ask {
+        Ask::replace(&self.password)
+    }
+
+    pub fn moved(&self) -> Account {
+        account_of(&self.server, &self.device)
+    }
+}
+
+/// Do something once, just before the server answers a request like this
+pub fn once(server: &FakeServer, line: &'static str, act: impl FnOnce(&FakeServer) + Send + 'static) {
+    let (on, mut act) = (server.clone(), Some(act));
+    server.before(move |seen| {
+        if let Some(act) = act.take_if(|_| seen.is(line)) {
+            act(&on);
+        }
+        None
+    });
+}
+
+/// What the hash of an item is that such a device has written
+pub fn hash_of_old(text: &str) -> String {
+    CryptoService::new().hash(text)
+}
+
+pub const COMMIT: &str = "POST vault/next/commit";
+pub const ITEMS: &str = "PUT vault/next/items";
+pub const OLD_PULL: &str = "POST v1/sync/pull";
+
+/// The lines of the requests since this was last asked
+pub fn lines(server: &FakeServer) -> Vec<String> {
+    server.seen().iter().map(|seen| seen.line()).collect()
 }
 
 pub fn merge(item: &mut Value, changes: Value) {
@@ -278,6 +341,3 @@ pub fn has_synced(device: &Device, has: bool) {
     device.conn().execute("UPDATE sync_metadata SET last_sync_at = ?1", [at]).unwrap();
     assert_eq!(SyncRepository::new(device.conn()).get_metadata().unwrap().unwrap().last_sync_at.is_some(), has);
 }
-
-#[allow(unused_imports)]
-use id as _;
