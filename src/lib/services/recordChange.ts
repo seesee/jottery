@@ -25,7 +25,7 @@ import { keyManager } from './keyManager';
 import { isSameSave, isSameValue, stampChange } from './noteRepository';
 import { legacyDate } from './sealedBody';
 import { deriveSyncKeys, legacyToken, newToken } from './sealedFormat';
-import { acceptedTokenOf, isChanged, isJoinedIn, syncRepository } from './syncRepository';
+import { acceptedTokenOf, deviceIn, isChanged, isJoinedIn, syncRepository } from './syncRepository';
 import { deleteVersionsIn, isKeyedByNumber, versionRepository } from './versionRepository';
 
 type ChangeStore = 'notes' | 'note_versions' | 'saved_searches' | 'sync_metadata' | 'sealed_sync' | 'deletions';
@@ -554,8 +554,14 @@ function deletionOf(
   };
 }
 
-/** Delete a note for good, with its history and what is known about its sync, and record it */
-export async function recordNoteDeletion(id: string): Promise<void> {
+/**
+ * Delete a note for good, with its history and what is known about its sync, and record it
+ * @param isPurge - Nobody asked for it: the note was in the bin for long enough. It isn't done while
+ * this device joins an account: another can have taken the note out of the bin, which moved no hash
+ * in version 1, and this device only knows that at the end of the joining
+ * @returns Whether it was done
+ */
+export async function recordNoteDeletion(id: string, { isPurge = false } = {}): Promise<boolean> {
   for (;;) {
     const joined = await syncRepository.isJoined();
     const prepared = await prepareAnyway('note', await getDB().get(STORES.NOTES, id), joined);
@@ -563,6 +569,7 @@ export async function recordNoteDeletion(id: string): Promise<void> {
     const isDone = await writeTogether([...NOTE_CHANGE_STORES, STORES.DELETIONS], async tx => {
       if (await isJoinedIn(tx) !== joined) return false;
       const note = await tx.objectStore(STORES.NOTES).get(id);
+      if (isPurge && (!note?.deleted || (await deviceIn(tx))?.joinStage !== undefined)) return 'left';
       if (!joined) {
         await tx.objectStore(STORES.DELETIONS).put({ id, deletedAt: new Date().toISOString(), synced: false });
       } else if (note) {
@@ -575,7 +582,7 @@ export async function recordNoteDeletion(id: string): Promise<void> {
       await tx.objectStore(STORES.SYNC_METADATA).delete(`note:${id}`);
       return true;
     });
-    if (isDone) return;
+    if (isDone) return isDone === true;
   }
 }
 

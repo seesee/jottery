@@ -473,8 +473,8 @@ class IndexedDBNoteRepository implements NoteRepository {
   /**
    * Permanently delete a note, with its history and sync state (records deletion for sync)
    */
-  async permanentDelete(id: string): Promise<void> {
-    await recordNoteDeletion(id);
+  async permanentDelete(id: string, { isPurge }: { isPurge?: boolean } = {}): Promise<boolean> {
+    return recordNoteDeletion(id, { isPurge });
   }
 
   /**

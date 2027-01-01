@@ -934,6 +934,10 @@ class NoteService {
    * Permanently delete a note and its attachments
    */
   async permanentlyDeleteNote(id: string): Promise<void> {
+    await this.deleteForGood(id, false);
+  }
+
+  private async deleteForGood(id: string, isPurge: boolean): Promise<boolean> {
     const note = await noteRepository.getById(id);
     const versions = await versionRepository.getVersionsForNote(id);
     // The other side of a conflict that it waits in goes with it, and has files too
@@ -941,9 +945,10 @@ class NoteService {
 
     // With its versions, which can't be reached once the note has gone, and which would
     // keep its attachments in use for good
-    await noteRepository.permanentDelete(id);
+    if (!await noteRepository.permanentDelete(id, { isPurge })) return false;
 
     await deleteUnreferencedAttachments([...[...(note ? [note] : []), ...versions].flatMap(attachmentIdsOf), ...theirs.map(file => file.id)]);
+    return true;
   }
 
   /**
@@ -977,6 +982,8 @@ class NoteService {
    * have a note purged at the next unlock without it ever sitting in the bin. So a
    * note's time starts when this first finds it there, and a note already in the bin
    * gets its full time.
+   *
+   * None goes while this device joins a sealed account: the next unlock does it.
    */
   async purgeOldDeletedNotes(daysOld: number = 30): Promise<number> {
     const now = new Date();
@@ -987,8 +994,7 @@ class NoteService {
       if (!note.binnedAt) {
         await noteRepository.amend(note.id, stored => { stored.binnedAt ??= now.toISOString(); });
       } else if (Date.parse(note.binnedAt) < cutoff) {
-        await this.permanentlyDeleteNote(note.id);
-        purgedCount++;
+        if (await this.deleteForGood(note.id, true)) purgedCount++;
       }
     }
 
