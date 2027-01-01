@@ -25,6 +25,11 @@ const SEEDS = Number(process.env.SEEDS ?? 5);
 const FROM = Number(process.env.FROM ?? 201);
 /** Each is a test of its own, so that no one of them takes long */
 const AT_ONCE = 10;
+/**
+ * Ten lives take some 5 s on a fast machine, and many times that on a busy one or on CI's runners,
+ * where they are all there is to run. Only one that never ends is to be stopped
+ */
+const LIMIT_MS = process.env.SEEDS ? 180_000 : 30_000;
 
 let home: Household | undefined;
 afterEach(() => { home?.close(); home = undefined; });
@@ -142,4 +147,4 @@ it.each([
     }
   }
   if (failed.length) throw new Error(`${failed.length} failed. ${failed.join('\n\n')}`);
-}, 30_000);
+}, LIMIT_MS);

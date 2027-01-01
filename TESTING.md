@@ -43,7 +43,7 @@ npx playwright test --headed
 
 The suite starts the web client's dev server on 5173 and the dashboard's on 5174 itself (move them with `E2E_WEB_PORT` and `E2E_ADMIN_PORT`). It needs no sync server: the specs that sync mock the server's responses. CI runs Chromium only, split over six jobs (`--shard`); set `FULL_MATRIX=1` locally to add Firefox and WebKit.
 
-`e2e/sealed-sync.spec.ts` is the exception: it upgrades an account, joins it from a second browser, replaces its key and empties it against a real sync server, which it starts itself on a free port with a database of its own. It is skipped unless `E2E_SYNC_SERVER` names the server's binary, so CI doesn't run it yet:
+`e2e/sealed-sync.spec.ts` is the exception: it upgrades an account, joins it from a second browser, replaces its key and empties it against a real sync server, which it starts itself on a free port with a database of its own. It also covers the wiring that no unit test reaches: connecting and deleting the server's notes in the settings, and the lock. It is skipped unless `E2E_SYNC_SERVER` names the server's binary. CI runs it in a job of its own, which builds the server:
 
 ```bash
 (cd server && SQLX_OFFLINE=true cargo build)
@@ -154,7 +154,7 @@ All workflows are in `.github/workflows/` and can be started by hand.
 
 | Workflow | Runs on pull requests to `main` | What it runs |
 |---|---|---|
-| `test.yml` | every one | web unit tests; 200 random lives of each kind ([sealed sync](#sealed-sync)); end-to-end tests (Chromium, in six jobs); a production build, checked and smoke-tested; type check |
+| `test.yml` | every one | web unit tests; 200 random lives of each kind ([sealed sync](#sealed-sync)); end-to-end tests (Chromium, in six jobs, and a seventh against a real sync server); a production build, checked and smoke-tested; type check |
 | `repo-checks.yml` | every one | no tracked databases, secrets or large files; settings documentation matches the code; one Rust compiler and one Node version across the tests and the image; the image's entrypoint script |
 | `codeql.yml` | every one, plus pushes to `main`, `v*` tags and weekly | CodeQL |
 | `rust-caches.yml` | none: pushes to `main` that change the Rust dependencies, and twice a week | The TUI and server workflows, to save the compiled dependencies that pull requests start from. Pull requests don't save any |
