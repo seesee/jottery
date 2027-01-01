@@ -235,6 +235,27 @@ struct SealedJoinTests {
         #expect(device.server.vault(of: device.account).items.keys.filter { $0.hasPrefix("note") }.count == 4)
     }
 
+    /// What the first pull brought before that says nothing of the account as it is now.
+    @Test func whatTheKeyBeforeBroughtIsForgotten() async throws {
+        let device = try SealedDevice.before()
+        for text in ["first", "second"] {
+            let id = UUID().uuidString.lowercased()
+            try device.old(text, id: id)
+            try device.plant(id, text, chain: [SealedDevice.hash("one"), SealedDevice.hash("zero")])
+        }
+        let pulls = OSAllocatedUnfairLock(initialState: 0)
+        device.server.change {
+            $0.pageLimit = 1
+            $0.before = { request in
+                if request.name == "v2/sync/pull", pulls.withLock({ $0 += 1; return $0 }) == 2 { try? device.accountMoves() }
+                return nil
+            }
+        }
+        #expect(await joining(device) == "joined")
+        #expect(try device.sync.sealedState()?.generation == 2)
+        #expect(device.server.vault(of: device.account).items.keys.filter { $0.hasPrefix("note") }.count == 2)
+    }
+
     /// With another password, this device is in by the key of before, and the sync waits for that of now.
     @Test func aKeyThatIsReplacedUnderAnotherPasswordIsAskedFor() async throws {
         let device = try full()
@@ -276,6 +297,18 @@ struct SealedJoinTests {
         let again = device.reopened()
         try await again.synced()
         #expect(try !again.isComparing() && again.textOnServer(Self.id) == "mine")
+    }
+
+    /// It said for how long, to whichever sync asked last.
+    @Test func aBusyServerIsLeftAlone() async throws {
+        let device = try full()
+        device.server.change { $0.before = { $0.name == "v2/sync/pull" ? .status(503, headers: ["Retry-After": "3600"]) : nil } }
+        #expect(await joining(device).hasSuffix("busy(retryAfter: 3600.0)), is in"))
+        let requests = await device.requests {
+            let answer = await joining(device)
+            #expect(answer.contains("busy") && answer.hasSuffix("is in"))
+        }
+        #expect(requests.isEmpty)
     }
 
     /// Of a joined device whose copy of the key is damaged.
@@ -340,6 +373,18 @@ struct SealedJoinTests {
         let device = try withOwnKey(.first, on: MadeUp.thirdPassword, vaultsPassword: password, isKnown: false)
         #expect(await joining(device, MadeUp.thirdPassword) == "joined, another password")
         #expect(keyWrites(device) == 0)
+    }
+
+    /// The password was changed here while the server couldn't be reached. Until it has the key under the new one, the
+    /// two differ only for that.
+    @Test func aKeyThatIsStillToBeSentIsNoOtherPassword() async throws {
+        let device = try withOwnKey(.first, on: MadeUp.thirdPassword, vaultsPassword: password)
+        let owed = try device.wrapped(with: password)
+        try device.write { try $0.execute(sql: "UPDATE sealed_move SET owed_key = ?", arguments: [owed]) }
+        #expect(Refusal(await device.service.joinWithOwnKey()).description == "joined")
+        #expect(try device.sync.keyMark() == nil)
+        try await device.synced()
+        #expect(await joining(try device.anotherBefore()) == "joined")
     }
 
     @Test func aKeyThatTheAccountDoesNotHaveJoinsNothing() async throws {

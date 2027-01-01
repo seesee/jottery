@@ -67,7 +67,8 @@ struct SealedJoinItemsTests {
                 try device.oldConflict(id, with: "asked about")
                 try device.write { try $0.execute(sql: "UPDATE note_sync_metadata SET conflict_data = 'damaged'") }
             case .deleted: try deletion("2026-05-20T10:00:00.000Z")
-            case .deletedBeforeTheirs: try deletion("2026-04-01T10:00:00.000Z")
+            // Between the two dates of theirs
+            case .deletedBeforeTheirs: try deletion("2026-05-01T20:00:00.000Z")
             case .deletedByAWrongClock: try deletion("2026-06-03T10:00:00.000Z")
             }
         }
@@ -268,6 +269,73 @@ struct SealedJoinItemsTests {
         let asked = device.server.requests.filter { $0.method == "GET" && $0.name == "v2/blobs" }.map { $0.route.last }
         #expect(Set(asked) == [nowhere.id])
         #expect(try device.fileText(here) == "only here" && device.fileText(both) == "in both")
+    }
+
+    /// The server drops the versions of a note with it, so those that it's known to have go up with the note too.
+    @Test func theHistoryOfWhatTheAccountLacksGoesUpAgain() async throws {
+        let device = try SealedDevice.before()
+        try device.old("now", id: Self.id)
+        var old = NoteVersionRecord.from(try device.record(Self.id, "first", chain: [Self.zero]), reason: "sync")
+        (old.versionKey, old.version) = ("\(Self.id):1", 1)
+        try device.write { try old.insert($0) }
+        device.server.plant(WireItem(try device.items.outgoing(old).item), in: device.account)
+        let pushed = try await device.pushed { try await device.joins() }
+        #expect(pushed.contains("note \(Self.id)") && pushed.contains { $0.hasPrefix("version \(Self.id)") })
+    }
+
+    /// Whatever the account has, and however late the deletion is.
+    @Test(arguments: [false, true]) func aDeletionOfWhatIsHereAgainIsDropped(isThere: Bool) async throws {
+        let device = try SealedDevice.before()
+        try device.old("base", id: Self.id)
+        let search = try device.search("search")
+        for (kind, id) in [("note", Self.id), ("search", search)] {
+            try device.write { try DeletionRecord(kind: kind, id: id, deletedAt: "2026-05-20T10:00:00.000Z").insert($0) }
+        }
+        if isThere { try device.plant(Self.id, "base", chain: [Self.one, Self.zero]) }
+        try await device.joins()
+        #expect(try device.deletion(Self.id) == nil && device.deletion(search, kind: "search") == nil)
+        #expect(try device.text(Self.id) == "base" && device.textOnServer(Self.id) == "base")
+        #expect(try device.searchName(search) == "search" && device.server.held("search", search, in: device.account)?.gone == false)
+    }
+
+    /// Another device deleted it, and it was taken out of the bin since.
+    @Test func whatIsOutOfTheBinAgainGoesUp() async throws {
+        let device = try SealedDevice.before()
+        try device.old("back", id: Self.id) { $0.deletedElsewhere = true }
+        try await device.joins()
+        #expect(try device.textOnServer(Self.id) == "back" && device.stored(Self.id)?.deletedElsewhere == false)
+    }
+
+    /// What the server of before had is known under the new token too.
+    @Test func whatIsUnsentKeepsWhatTheServerHad() async throws {
+        let device = try SealedDevice.before()
+        try device.old("base", id: Self.id, SealedDevice.types("mine"))
+        device.server.change { $0.before = { $0.name == "v2/sync/pull" ? .status(500) : nil } }
+        _ = await device.service.join(password: SealedDevice.password)
+        let note = try #require(try device.stored(Self.id))
+        #expect(try device.isComparing() && note.needsSync && note.syncHash == Self.one)
+        #expect(note.contentHash != Self.two && note.contentHash != Self.one)
+    }
+
+    /// The pull brings a note, and then something of the same name that nobody can open. The conflict that the first
+    /// made is with this account, so it isn't one from before.
+    @Test func aConflictOfTheSamePullStays() async throws {
+        let device = try SealedDevice.before()
+        try device.old("base", id: Self.id, SealedDevice.types("mine"))
+        try device.plant(Self.id, "theirs", chain: [SealedDevice.hash("other")])
+        try device.plant(UUID().uuidString.lowercased(), "another one", chain: [SyncKeys.newToken()])
+        let isOver = OSAllocatedUnfairLock(initialState: false)
+        device.server.change {
+            $0.pageLimit = 1
+            $0.after = { request, _ in
+                guard request.name == "v2/sync/pull", !isOver.withLock({ let was = $0; $0 = true; return was }) else { return nil }
+                device.server.plant(WireItem(id: Self.id), in: device.account)
+                return nil
+            }
+        }
+        _ = await device.service.join(password: SealedDevice.password)
+        #expect(try !device.isComparing() && device.conflict(Self.id)?.serverContent == "theirs")
+        #expect(try device.text(Self.id) == "mine")
     }
 
     // MARK: - Damaged

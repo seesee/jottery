@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import os
 import Testing
 
 @testable import Jottery
@@ -65,6 +66,36 @@ struct SealedLackingTests {
         #expect(try device.searchName(search) == "their search")
         // The first one's is from the upload that failed. Nothing had to be rescued there
         #expect(try device.history(Self.first).map(\.reason) == ["sync"] && device.historyTexts(Self.second) == ["two"])
+    }
+
+    /// The pull brings an older state, and then what another device has built on that meanwhile. Nothing has gone up by
+    /// then, so the text is nowhere else.
+    @Test func whatTheOtherDidNotKnowStaysInTheHistory() async throws {
+        let device = try SealedDevice.before()
+        try device.old("one", id: Self.first)
+        try device.plant(Self.first, "zero", chain: [Self.zero])
+        try device.plant(Self.second, "another one", chain: [SyncKeys.newToken()])
+        let isOver = OSAllocatedUnfairLock(initialState: false)
+        device.server.change {
+            $0.pageLimit = 1
+            $0.after = { request, _ in
+                guard request.name == "v2/sync/pull", !isOver.withLock({ let was = $0; $0 = true; return was }) else { return nil }
+                try? device.plant(Self.first, "theirs", chain: [SyncKeys.newToken(), Self.zero])
+                return nil
+            }
+        }
+        let outcome = try await device.joins()
+        #expect(outcome.conflictNoteIds.isEmpty && outcome.lostByServer.isEmpty)
+        #expect(try device.text(Self.first) == "theirs" && device.historyTexts(Self.first) == ["one"])
+    }
+
+    @Test func theMarkIsOfOneTokenOnly() throws {
+        var note = try SealedDevice.before().record(Self.first, "one", chain: [Self.one])
+        #expect(!note.isOnlyLacked)
+        note.lackedToken = Self.one
+        #expect(note.isOnlyLacked)
+        note.contentHash = Self.zero
+        #expect(!note.isOnlyLacked)
     }
 
     /// What was typed since is an edit as any other.
