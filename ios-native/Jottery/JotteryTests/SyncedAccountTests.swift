@@ -149,14 +149,21 @@ struct SyncedAccountTests {
         #expect(SyncedAccount.said(answer) == (isIn ? .done(isGood: false, .joinGoesOn) : .stopped(.offline)))
     }
 
-    @Test("A joining that iOS ends in the background goes on by itself, without the password being asked for again")
-    func joiningInTheBackground() async throws {
+    /// iOS ends an app that keeps the time it has asked back, however long a request takes to stop.
+    @Test("A joining that iOS ends in the background goes on by itself, without the password being asked for again", arguments: [true, false])
+    func joiningInTheBackground(isSlowToStop: Bool) async throws {
         let app = try await app(.outside())
+        let pauses = PauseLog()
+        app.account.pause = { await pauses.record($0) }
         let gate = AsyncGate()
         await app.device.service.setUnsavedTextHandler { await gate.wait() }
         let looking = Task { await app.account.followUp(password: Quick.password) }
         await waitUntil { await gate.waitingCount > 0 }
         app.background.runsOut()
+        if isSlowToStop {
+            #expect(await waitUntil { app.background.held.isEmpty })
+            #expect(await pauses.pauses == [.seconds(2)])
+        }
         await gate.open()
         await waitUntil { app.background.held.isEmpty }
         app.account.cameBack()
