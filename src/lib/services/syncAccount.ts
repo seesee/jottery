@@ -21,7 +21,7 @@ import { inThisTurn, join, joinWith, joinWithOwnKey, type JoinResult, type JoinS
 import type { MovePurpose } from './sealedMove';
 import { stopFor, SyncStopped } from './sealedRun';
 import { checkServerPassword, ownConnection, putFirstKey, readSituation, rewrapSyncKey, type AccountSituation, type Asker } from './sealedVault';
-import { alone } from './syncLock';
+import { alone, isTakenElsewhere } from './syncLock';
 import { getServerStatus } from './syncClient';
 import { syncRepository } from './syncRepository';
 import { syncService } from './syncService';
@@ -33,7 +33,7 @@ import { shownName } from './syncTexts';
 export type AccountNeed =
   | { kind: 'none' }
   /** `isNew`: it wasn't offered before. `neverSynced`: this device can't know whether another has done it already */
-  | { kind: 'upgrade'; isNew: boolean; neverSynced: boolean; noteCount?: number }
+  | { kind: 'upgrade'; isNew: boolean; neverSynced: boolean; /** Another device's name, if one is at it. Null if it has none */ begunBy?: string | null }
   /** A move of this device's own that was stopped, or that the app was closed in */
   /** `mayBeDone`: its commit was sent, and nobody knows what came of that */
   | { kind: 'unfinished'; purpose: MovePurpose; mayBeDone?: true }
@@ -61,6 +61,7 @@ export const isPasswordOwed = writable(false);
 /** For when the app locks */
 export function forgetAccount(): void {
   accountNeed.set(NONE);
+  isMovingElsewhere = false;
   canReplaceKey.set(false);
   passwordCase.set(undefined);
   isPasswordOwed.set(false);
@@ -136,25 +137,34 @@ async function look(password?: string): Promise<AccountNeed> {
   return need;
 }
 
+/** What this device had begun goes on in another window, so there is nothing to carry on with yet */
+let isMovingElsewhere = false;
+/** Whether a sync that ended well can have changed what is shown */
+export const isLookDue = (): boolean => get(accountNeed).kind !== 'none' || isMovingElsewhere;
+
 async function needOf(asker: Asker, found: AccountSituation, password?: string): Promise<AccountNeed> {
   const { situation, vault, highestGeneration } = found;
   const metadata = await syncRepository.getMetadata();
   const isJoined = asker.joining !== undefined;
   const move = vault?.move;
+  const begunBy = move && !move.mine ? move.device && shownName(move.device) || null : undefined;
   // Of an account that was never sealed, where that is off: today's sync goes on as it always has
   const isEmptied = situation === 'serverEmpty' && (!!vault?.sealedSync || isJoined || highestGeneration > 0);
   const notes = await syncRepository.changeAccountNotes(before => ({
     ...before,
     // What isn't asked any more, or has anything again, isn't to be waited for
     emptied: isEmptied ? before.emptied : undefined,
-    movedBy: move && !move.mine && move.device ? shownName(move.device) || undefined : before.movedBy,
+    // Of a move that is gone, unless it is what gave the account its key
+    movedBy: move ? begunBy ?? undefined : situation === 'needsKey' ? before.movedBy : undefined,
   }), asker);
   canReplaceKey.set(situation === 'current' && !!vault?.sealedSync);
 
   const begun = unfinished(await syncRepository.getMove());
+  isMovingElsewhere = false;
   if (begun && (situation === 'current' || situation === 'needsUpgrade')) {
     await showCase(notes);
-    return begun;
+    isMovingElsewhere = await isTakenElsewhere();
+    return isMovingElsewhere ? NONE : begun;
   }
 
   switch (situation) {
@@ -167,7 +177,8 @@ async function needOf(asker: Asker, found: AccountSituation, password?: string):
       return joinOrAsk(asker, situation, password);
     case 'needsUpgrade':
       if (!vault?.sealedSync) return NONE;
-      return { kind: 'upgrade', isNew: !notes.isOffered, neverSynced: !metadata?.lastSyncAt };
+      await showCase(notes);
+      return { kind: 'upgrade', isNew: !notes.isOffered, neverSynced: !metadata?.lastSyncAt, ...(begunBy !== undefined && { begunBy }) };
     case 'newAccount':
       if (!vault?.sealedSync || password === undefined) return NONE;
       await giveFirstKey(password);

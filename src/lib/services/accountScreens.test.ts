@@ -3,7 +3,7 @@ import 'fake-indexeddb/auto';
 import { get } from 'svelte/store';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { lookUpText } from '../../test/texts';
-import { isLocked, syncStopped } from '../stores/appStore';
+import { isLocked, syncsEnded, syncStopped } from '../stores/appStore';
 import type { MoveView } from './accountMove';
 import { moveView } from './accountMove';
 import {
@@ -45,6 +45,8 @@ const CASES: [string, Partial<AccountState>, string[], string[]][] = [
   ['another password', { passwordCase: 'changedElsewhere' }, [], ['passwordCase samePassword']],
   ['a damaged key', { passwordCase: 'damaged', isPasswordOwed: true }, [], ['passwordCase samePassword', 'owed']],
   ['things that aren\'t in step', { outOfStep: 3 }, [], ['outOfStep health']],
+  ['the same after a sync that stopped, which isn\'t called synced', { outOfStep: 3, stopped: { reason: 'revoked' } }, ['stopped dismissStop settings'], ['stopped']],
+  ['an upgrade that another device has begun', { need: { kind: 'upgrade', isNew: true, neverSynced: false, begunBy: 'Phone' } }, ['need later upgrade'], ['need upgrade']],
   ['a move that runs', { move: { purpose: 'upgrade', step: 'running' }, need: { kind: 'unfinished', purpose: 'upgrade' } }, ['move move'], ['move move']],
   ['a move that is over', { move: { purpose: 'replaceKey', step: 'done', leftBehind: 0 } }, ['move move'], ['move move']],
   ['a move that was given up', { move: { purpose: 'upgrade', step: 'gaveUp' } }, ['move dismissMove'], ['move dismissMove']],
@@ -158,6 +160,37 @@ describe('a sync that stops over the account has it looked at', () => {
     expect(look).toHaveBeenCalledOnce();
     syncStopped.set({ reason: 'serverEmpty' });
     expect(look).toHaveBeenCalledTimes(2);
+    end();
+  });
+
+  it('and nothing is said of it until then, as another device\'s upgrade looks like an app that is too old', async () => {
+    let answer = () => {};
+    vi.spyOn(syncAccount, 'lookAtAccount').mockImplementation(() => new Promise(resolve => { answer = () => resolve({ kind: 'none' }); }));
+    isLocked.set(false);
+    const end = followSync();
+    syncStopped.set({ reason: 'updateRequired' });
+    expect(get(topCard)).toBeUndefined();
+    expect(get(settingsCards)).toEqual([]);
+    answer();
+    await vi.waitFor(() => expect(get(topCard)?.id).toBe('stopped')); // it is too old after all
+    end();
+  });
+});
+
+describe('a sync that succeeds has what is still asked for looked at again', () => {
+  it.each<[string, () => void, number]>([
+    ['as another window can have upgraded', () => accountNeed.set(upgrade(false)), 1],
+    ['as another device can have uploaded', () => accountNeed.set({ kind: 'emptied', isPaused: true }), 1],
+    ['but not if nothing is', () => {}, 0],
+    ['nor while the app is locked', () => { accountNeed.set(upgrade(false)); isLocked.set(true); }, 0],
+  ])('%s', (_name, arrange, looks) => {
+    const look = vi.spyOn(syncAccount, 'lookAtAccount').mockResolvedValue({ kind: 'none' });
+    isLocked.set(false);
+    arrange();
+    const end = followSync();
+    expect(look).not.toHaveBeenCalled();
+    syncsEnded.update(count => count + 1);
+    expect(look).toHaveBeenCalledTimes(looks);
     end();
   });
 });

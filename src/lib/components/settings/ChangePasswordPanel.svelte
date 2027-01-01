@@ -71,7 +71,7 @@
         {$_('settings.syncTab.changePassword.description')}
         {$_($canReplaceKey ? 'accountSync.password.limitsReplace' : 'accountSync.password.limits')}
       </p>
-      {#if $passwordCase}
+      {#if $passwordCase === 'changedElsewhere'}
         <p class="text-sm text-amber-800 dark:text-amber-200" data-testid="password-takes-over">{$_('accountSync.password.takesOver')}</p>
       {/if}
 

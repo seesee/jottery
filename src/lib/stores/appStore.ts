@@ -62,6 +62,9 @@ export const arrivedAttachments = writable<ReadonlySet<string>>(new Set());
 // Sync in progress indicator - for UI feedback
 export const isSyncing = writable<boolean>(false);
 
+/** Counts the syncs that ended well, or that wait for an answer of the person: what is asked for can be settled by then */
+export const syncsEnded = writable(0);
+
 /** Why the last sync of the account ended before it was done, until one is. Null for an account of version 1, unless it is one no more */
 export const syncStopped = writable<{ reason: StopReason; retryAfterSeconds?: number } | null>(null);
 

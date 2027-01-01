@@ -4,21 +4,23 @@
  */
 import 'fake-indexeddb/auto';
 import { get } from 'svelte/store';
+import { addMessages, locale } from 'svelte-i18n';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { oldWorld, openAccount, plantMuch, quickPasswords, sealedWorld } from '../../test/movingVault';
 import { oldNote, oldVault, putRows, rowsOf, wrappedFor } from '../../test/oldVault';
 import { OTHER_KEY_ID, OTHER_PASSWORD, PASSWORD, THIRD_PASSWORD } from '../../test/secrets';
 import { closeVault, ID, type JoinedVault } from '../../test/sealedVault';
-import { isLocked, notes, settings, syncStopped } from '../stores/appStore';
+import { isLocked, notes, settings, syncsEnded, syncStopped } from '../stores/appStore';
 import { vaultReloads } from '../stores/storeHelpers';
 import type { UserSettings } from '../types';
 import { followUp } from './accountMove';
 import { changePassword, unlock } from './initService';
 import { runMove } from './sealedMove';
 import {
-  accountNeed, canReplaceKey, forgetAccount, generationToPass, isPasswordOwed, joinAccount, keepPaused, lookAtAccount, passwordCase, setWait, uploadAgain,
+  accountNeed, canReplaceKey, forgetAccount, generationToPass, isLookDue, isPasswordOwed, joinAccount, keepPaused, lookAtAccount, passwordCase, setWait, uploadAgain,
   upgradeLater, useOwnPassword,
 } from './syncAccount';
+import * as syncLock from './syncLock';
 import { alone } from './syncLock';
 import { syncRepository } from './syncRepository';
 import { syncService } from './syncService';
@@ -161,6 +163,44 @@ describe('the upgrade', () => {
     expect(await lookAtAccount(PASSWORD)).toMatchObject({ kind: 'upgrade', neverSynced: true });
   });
 
+  it('names the device that has begun it, and forgets that one once its move is gone', async () => {
+    const world = await oldWorld();
+    const other = world.server.account(world.account);
+    world.server.beginMove(other);
+    expect(await lookAtAccount(PASSWORD)).toMatchObject({ kind: 'upgrade', begunBy: `Device ${other.apiKey}` });
+    world.server.vaultOf(world.account).move = null;
+    expect(await lookAtAccount(PASSWORD)).not.toHaveProperty('begunBy');
+    // A third one does it, and isn't taken for the first
+    Object.assign(world.server.vaultOf(world.account), { state: 'ready', generation: 1, highest: 1, wrappedKey: await wrappedFor(OTHER_PASSWORD) });
+    expect(await lookAtAccount()).not.toHaveProperty('device');
+  });
+
+  it('is offered beside a changed password that the server hasn\'t heard of, also after a restart', async () => {
+    await oldWorld();
+    await syncRepository.updateMetadata({ serverKeyStale: true });
+    forgetAccount();
+    expect(await lookAtAccount()).toMatchObject({ kind: 'upgrade' });
+    expect(get(isPasswordOwed)).toBe(true);
+  });
+
+  it('that runs in another window isn\'t called unfinished here, until that window is done or gone', async () => {
+    const world = await oldWorld();
+    await plantMuch(world);
+    await runMove({ purpose: 'upgrade', password: PASSWORD, signal: AbortSignal.abort() });
+    world.server.before = async ({ path }) => path.endsWith('/next/commit') ? new Response(JSON.stringify({ error: 'no', code: 'account_disabled' }), { status: 403 }) : undefined;
+    expect((await runMove({ purpose: 'upgrade', password: PASSWORD })).state).toBe('stopped');
+    let held = [{ name: 'another vault', mode: 'exclusive' }];
+    await syncLock.alone(async () => {});
+    vi.stubGlobal('navigator', { onLine: true, locks: { query: async () => ({ held }), request: async (name: string, _options: unknown, run: (lock: object) => unknown) => { held = [{ name, mode: 'exclusive' }]; return run({}); } } });
+    expect(await lookAtAccount()).toMatchObject({ kind: 'unfinished' });
+    await syncLock.alone(async () => {}); // which names the lock of this vault
+    expect(await lookAtAccount()).toEqual({ kind: 'none' });
+    expect(isLookDue()).toBe(true);
+    held = [];
+    expect(await lookAtAccount()).toMatchObject({ kind: 'unfinished' });
+    vi.unstubAllGlobals();
+  });
+
   it('is offered again for another account', async () => {
     await oldWorld();
     await upgradeLater();
@@ -285,8 +325,12 @@ describe('the server\'s notes were deleted', () => {
     Object.assign(world.server.vaultOf(world.account), { state: 'empty' });
     expect(await lookAtAccount(PASSWORD)).toEqual({ kind: 'emptied', isPaused: false });
     world.server.requests = [];
-    expect((await syncService.syncNow()).success).toBe(false);
+    addMessages('de', { accountSync: { emptied: { title: 'Pausiert' } } });
+    await locale.set('de');
+    const ended = get(syncsEnded);
+    expect(await syncService.syncNow()).toEqual({ success: false, error: 'Pausiert' });
     expect(asked(world)).toEqual([]);
+    expect(get(syncsEnded)).toBe(ended + 1); // so that it is looked at whether another device has uploaded
   });
 
   it('and goes on if the server no longer offers it, as nothing asks any more', async () => {

@@ -32,7 +32,7 @@ import { deleteUnreferencedAttachments } from './storageCleanupService';
 import { serverCopyForHistory, storeConflict } from './conflictService';
 import { arrayBufferToBase64, base64Length, base64ToArrayBuffer, pushedBlobBytes } from '../utils/base64';
 import { searchService } from './searchService';
-import { arrivedAttachments, notes, remoteNoteUpdate, settings, isSyncRefreshing, isSyncing as isSyncingStore, syncProgress, syncStopped, inboxItems } from '../stores/appStore';
+import { arrivedAttachments, notes, remoteNoteUpdate, settings, isSyncRefreshing, isSyncing as isSyncingStore, syncProgress, syncsEnded, syncStopped, inboxItems } from '../stores/appStore';
 import { flushBeforeSync } from '../utils/pendingSave';
 import { toast } from '../utils/toast.svelte';
 import { recordRejectedRemoteRecord, reportLostNotes, reportServerMissingAttachments, sealedProblems, serverMissingAttachments } from './vaultHealthService';
@@ -442,12 +442,18 @@ class SyncService {
       // A device in a sealed account runs nothing of version 1's, a full sync included
       if (!(await syncRepository.isJoined())) {
         // The person decides whether an account that was emptied gets this device's notes
-        if (metadata.account?.emptied) return { success: false, error: 'Sync is paused' };
+        if (metadata.account?.emptied) {
+          syncsEnded.update(count => count + 1);
+          return { success: false, error: get(_)('accountSync.emptied.title') };
+        }
         const result = await besideOthers(async () => (
           await syncRepository.isJoined() ? 'joined' : this.syncToday(metadata, apiKey, startedAt, forceFullSync)
         ));
         if (result === 'taken') return { success: false, error: 'Sync already in progress' };
-        if (result !== 'joined') return result;
+        if (result !== 'joined') {
+          syncsEnded.update(count => count + 1);
+          return result;
+        }
       }
       return await this.syncJoined({ endpoint: metadata.syncEndpoint || '', apiKey }, metadata.apiKey);
     } catch (error) {
@@ -557,7 +563,10 @@ class SyncService {
         await this.showOutcome(outcome);
         if (outcome.inboxCount !== undefined) await this.showInbox(server, outcome.inboxCount);
       }
-      if (!stopped) return { success: true };
+      if (!stopped) {
+        syncsEnded.update(count => count + 1);
+        return { success: true };
+      }
 
       console.warn('[SyncService] Sealed sync stopped:', stopped, outcome.error ?? '');
       const status = REFUSAL_STATUSES[stopped];

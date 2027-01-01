@@ -16,6 +16,13 @@ let isAlone = false;
 /** Calls of version 1 under way in this tab, those included that were given up as stuck */
 let beside = 0;
 
+/** Whether another window has the turn of a sync. Only a look, which keeps nobody from one */
+export async function isTakenElsewhere(): Promise<boolean> {
+  if (isAlone || typeof navigator === 'undefined' || !navigator.locks) return false;
+  const { held = [] } = await navigator.locks.query();
+  return held.some(({ name, mode }) => name === lockName() && mode === 'exclusive');
+}
+
 /** The browser lets go of the lock if the tab closes or crashes */
 async function inTurn<Result>(mode: LockMode, run: () => Promise<Result>): Promise<Result | 'taken'> {
   // Every browser that the app supports has it, but not outside a secure context

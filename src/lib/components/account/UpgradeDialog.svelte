@@ -3,7 +3,7 @@
   import { onMount } from 'svelte';
   import { _ } from 'svelte-i18n';
   import { startMove } from '../../services/accountMove';
-  import { accountDialog, act, stopOf } from '../../services/accountScreens';
+  import { accountDialog, act, begunWords, stopOf } from '../../services/accountScreens';
   import { accountNeed, countServerNotes } from '../../services/syncAccount';
   import type { AnyStop } from '../../services/syncTexts';
   import AccountDialog from './AccountDialog.svelte';
@@ -43,6 +43,7 @@
   {#if isWarned}
     <p role="alert">{$_('accountSync.upgrade.neverSynced')}</p>
   {:else}
+    {#each $accountNeed.kind === 'upgrade' ? begunWords($accountNeed) : [] as { key, values }}<p class="font-medium">{$_(key, { values })}</p>{/each}
     <p>{$_('accountSync.upgrade.body')}</p>
     <p>{$_('accountSync.upgrade.oldVersion')}</p>
     {#if count !== undefined}

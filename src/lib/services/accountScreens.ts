@@ -5,12 +5,12 @@
  */
 
 import { derived, get, writable, type Readable } from 'svelte/store';
-import { isLocked, syncStopped } from '../stores/appStore';
+import { isLocked, syncsEnded, syncStopped } from '../stores/appStore';
 import { dismissMove, moveView, type MoveView } from './accountMove';
 import type { LeftItem, MovePurpose } from './sealedMove';
 import { stopFor, type StopReason } from './sealedRun';
 import {
-  accountNeed, isPasswordOwed, keepPaused, lookAtAccount, passwordCase, upgradeLater, type AccountNeed, type UploadAnswer,
+  accountNeed, isLookDue, isPasswordOwed, keepPaused, lookAtAccount, passwordCase, showPassword, upgradeLater, type AccountNeed, type UploadAnswer,
 } from './syncAccount';
 import { PASSWORD_TEXTS, stopText, type AnyStop } from './syncTexts';
 import { outOfStep } from './vaultHealthService';
@@ -33,6 +33,7 @@ export function forgetScreens(): void {
   openElsewhere.set(null);
   isHealthAskedFor.set(false);
   dismissedStop.set(null);
+  lookedInto.set(null);
 }
 
 // ---------------------------------------------------------------- Cards
@@ -91,6 +92,10 @@ export const passwordWords = ({ why, device }: Extract<AccountNeed, { kind: 'pas
   body: why === 'own' ? own('join.own') : device ? own(`join.${why}On`, { device }) : own(`join.${why}`),
 });
 
+/** Another device that is at it. The person can have forgotten */
+export const begunWords = ({ begunBy }: { begunBy?: string | null }): Words[] =>
+  begunBy === undefined ? [] : [begunBy === null ? own('upgrade.begun') : own('upgrade.begunOn', { device: begunBy })];
+
 /** That it isn't finished is not said while it may be */
 export const unfinishedWords = ({ purpose, mayBeDone }: Pick<Extract<AccountNeed, { kind: 'unfinished' }>, 'purpose' | 'mayBeDone'>): { title: Words; body: Words } => mayBeDone
   ? { title: own('move.uncertainTitle'), body: own('move.uncertain') }
@@ -105,7 +110,7 @@ function ofNeed(need: AccountNeed, where: 'top' | 'settings', isRefused: boolean
       if (isTop && !need.isNew && !isRefused) return undefined;
       return card(own('upgrade.title'), isRefused ? 'warning' : 'info', [
         ...(isTop && !isRefused ? [label('later', 'later')] : []), label('upgrade', 'upgrade.start'),
-      ], ...(isRefused ? [own('upgrade.refused')] : []), own('upgrade.body'));
+      ], ...(isRefused ? [own('upgrade.refused')] : []), ...begunWords(need), own('upgrade.body'));
     case 'unfinished': {
       const { title, body } = unfinishedWords(need);
       return card(title, 'info', [label('carryOn', 'carryOn')], body);
@@ -154,16 +159,19 @@ export function cardsOf(state: AccountState, where: 'top' | 'settings'): Card[] 
     cards.push({ id: 'passwordCase', tone: 'warning', title: { key: title }, body: [{ key: body }, own('password.fixHint')], deeds: [label('samePassword', 'join.useOwn')] });
   }
   if (state.isPasswordOwed) cards.push({ id: 'owed', tone: 'info', title: own('password.owedTitle'), body: [own('password.owed')], deeds: [] });
-  if (count > 0) cards.push({ id: 'outOfStep', tone: 'warning', title: own('attention.title'), body: [own('attention.count', { count })], deeds: [label('health', 'attention.show')] });
+  if (count > 0 && !stopped) cards.push({ id: 'outOfStep', tone: 'warning', title: own('attention.title'), body: [own('attention.count', { count })], deeds: [label('health', 'attention.show')] });
   return cards.filter(card => card !== undefined);
 }
+
+/** A reason that the account is being looked at for. It says something else once that is known, such as that another device has upgraded */
+const lookedInto = writable<StopReason | null>(null);
 
 /** A reason that the person has closed the card of. Another one is shown again */
 const dismissedStop = writable<StopReason | null>(null);
 
 const state: Readable<AccountState> = derived(
-  [moveView, accountNeed, syncStopped, passwordCase, isPasswordOwed, outOfStep],
-  ([move, need, stopped, found, isOwed, count]) => ({ move, need, stopped, ...(found && { passwordCase: found }), isPasswordOwed: isOwed, outOfStep: count }),
+  [moveView, accountNeed, syncStopped, passwordCase, isPasswordOwed, outOfStep, lookedInto],
+  ([move, need, stopped, found, isOwed, count, reason]) => ({ move, need, stopped: stopped?.reason === reason ? null : stopped, ...(found && { passwordCase: found }), isPasswordOwed: isOwed, outOfStep: count }),
 );
 
 /** Nothing over what a dialogue says already */
@@ -246,16 +254,30 @@ export function groupsOf(items: readonly LeftItem[], purpose: MovePurpose): { fa
 /** What a sync found that can need an answer of the person */
 const ASKS: readonly StopReason[] = ['lowerGeneration', 'committed', 'needsKey', 'needsUpgrade', 'serverEmpty', 'oldServer', 'updateRequired'];
 
-/** Look at the account when a sync stops over it. @returns To be called when it is over */
+/**
+ * Look at the account when a sync stops over it, and after one that didn't if something is asked for:
+ * another window or device can have settled it. @returns To be called when it is over
+ */
 export function followSync(): () => void {
+  const failed = (error: unknown) => { console.warn('[Account] Could not look at the account:', error); };
   let last: StopReason | undefined;
-  return syncStopped.subscribe(stopped => {
+  let ended = get(syncsEnded);
+  const endEnded = syncsEnded.subscribe(count => {
+    if (count === ended) return;
+    ended = count;
+    if (get(isLocked)) return;
+    if (isLookDue()) lookAtAccount().catch(failed);
+    else if (get(isPasswordOwed)) showPassword().catch(failed); // a sealed account's sync sends it
+  });
+  const endStopped = syncStopped.subscribe(stopped => {
     const { reason } = stopped ?? {};
     const isNew = reason !== last;
     last = reason;
     if (!reason || !isNew || !ASKS.includes(reason) || get(isLocked)) return;
-    lookAtAccount().catch(error => { console.warn('[Account] Could not look at the account:', error); });
+    lookedInto.set(reason);
+    lookAtAccount().catch(failed).finally(() => { lookedInto.update(other => other === reason ? null : other); });
   });
+  return () => { endEnded(); endStopped(); };
 }
 
 /** How far a move is, in quarters. That is often enough for somebody who has it read out */

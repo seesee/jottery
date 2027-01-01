@@ -22,6 +22,7 @@ import { syncRepository } from '../../services/syncRepository';
 import { isLocked, notes, settings, syncStopped } from '../../stores/appStore';
 import type { UserSettings } from '../../types';
 import { toast } from '../../utils/toast.svelte';
+import ChangePasswordPanel from '../settings/ChangePasswordPanel.svelte';
 import ReplaceKeyPanel from '../settings/ReplaceKeyPanel.svelte';
 import SealedUpgradePanel from '../settings/SealedUpgradePanel.svelte';
 import AccountDialogs from './AccountDialogs.svelte';
@@ -445,4 +446,24 @@ it('a reason that needs somebody is shown with the word that the notes are safe'
   expect(textOf(banner())).toContain('This device isn\'t connected any more');
   expect(textOf(banner())).toContain('Your notes are safe on this device.');
   expect(ID(1)).toBeTruthy();
+});
+
+it.each([['changedElsewhere', true], ['cannotOpen', false], ['damaged', false]] as const)('changing the password with one that %s: another one of the account is told of only where there is one', async (found, isTold) => {
+  views.push(mount(ChangePasswordPanel, { target: document.body }));
+  syncAccount.passwordCase.set(found);
+  flushSync();
+  [...document.querySelectorAll('button')].find(({ textContent }) => textContent?.includes('Change Password'))!.click();
+  flushSync();
+  expect(!!document.querySelector('[data-testid="password-takes-over"]')).toBe(isTold);
+});
+
+it('the offer of the upgrade names the device that has begun it, in its dialogue too', async () => {
+  const world = await oldWorld();
+  const other = world.server.account(world.account);
+  world.server.beginMove(other);
+  await lookAtAccount(PASSWORD);
+  const text = `Device ${other.apiKey} has already begun to upgrade them.`;
+  expect(textOf(banner())).toContain(text);
+  press('Upgrade', banner());
+  await shows(text);
 });
