@@ -2,9 +2,10 @@
 //! device can have missed that another one took a note out of it.
 
 use chrono::{Duration, Utc};
+use rusqlite::params;
 use serde_json::json;
 
-use super::device::{id, Account, Device};
+use super::device::{id, Account, Device, LONG_AGO};
 use super::moving::OldWorld;
 use super::server::FakeServer;
 use crate::crypto::CryptoService;
@@ -77,4 +78,29 @@ fn a_bin_that_is_emptied_by_hand_dates_it_now() {
     world.device.notes().empty_trash(&world.device.key).unwrap();
     let (_, dated) = world.device.notes().get_pending_deletions().unwrap().remove(0);
     assert!(chrono::DateTime::parse_from_rfc3339(&dated).unwrap() >= before);
+}
+
+/// Another copy of the program starts to join just as this one clears the bin.
+#[test]
+fn a_joining_that_begins_as_the_bin_is_cleared_keeps_everything_in_it() {
+    for is_remote in [false, true] {
+        let account = Account::in_generation(&FakeServer::new(), 2);
+        let device = account.device();
+        device.write(&id(1), "groceries");
+        device.bin(&id(1));
+        let went_elsewhere = is_remote.then_some(LONG_AGO);
+        device.conn().execute("UPDATE notes SET deleted_at = ?1, remote_deleted_at = ?2", params![LONG_AGO, went_elsewhere]).unwrap();
+        let vault = device.vault.clone();
+        Device::at_points(move |_| {
+            vault.borrow().app.db.as_ref().unwrap().connection().execute("UPDATE sealed_sync SET joining = ''", []).unwrap();
+        });
+        let purged = if is_remote {
+            device.notes().purge_remote_deletions(Utc::now(), &device.key)
+        } else {
+            device.notes().purge_expired_bin(Utc::now(), &device.key)
+        };
+        assert_eq!(purged.unwrap(), 0);
+        Device::at_no_points();
+        assert!(device.find(&id(1)).is_some());
+    }
 }

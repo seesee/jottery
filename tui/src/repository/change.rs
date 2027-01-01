@@ -25,6 +25,7 @@ use crate::models::sync::{ConflictData, SyncStatus};
 use crate::models::{Attachment, Note, SyntaxLanguage, UnknownFields};
 use crate::sealed_body::{date_for_token, AttachmentBody};
 use crate::sealed_items::join_files;
+use crate::sealed_sync::run::{pass, Point};
 
 use super::note::date_to_outlast;
 
@@ -387,7 +388,8 @@ impl NoteRepository<'_> {
     /// here deleted has `remote_deleted_at` instead, and doesn't get this far, because a
     /// date from the server shouldn't be able to empty the bin.
     ///
-    /// Nothing goes while this device joins an account. Another device may have taken a note out of
+    /// Nothing goes while this device joins an account, which another copy of the program can have begun
+    /// just now: so that is asked in the transaction that removes them. Another device may have taken a note out of
     /// the bin under version 1, and only the end of the joining's pull tells. The next unlock asks
     /// again.
     ///
@@ -396,6 +398,9 @@ impl NoteRepository<'_> {
     pub fn purge_expired_bin(&self, older_than: DateTime<Utc>, key: &[u8; 32]) -> Result<usize> {
         const EXPIRED: &str = "deleted = 1 AND remote_deleted_at IS NULL AND deleted_at < ?1";
         let cutoff = older_than.to_rfc3339();
+        if self.conn.is_autocommit() {
+            pass(Point::BeforeStoring);
+        }
         atomically(self.conn, || {
             if self.sealed().is_joining()? {
                 return Ok(0);
@@ -411,6 +416,9 @@ impl NoteRepository<'_> {
     pub fn purge_remote_deletions(&self, older_than: DateTime<Utc>, key: &[u8; 32]) -> Result<usize> {
         const EXPIRED: &str = "remote_deleted_at < ?1";
         let cutoff = older_than.to_rfc3339();
+        if self.conn.is_autocommit() {
+            pass(Point::BeforeStoring);
+        }
         atomically(self.conn, || {
             if !self.is_joined()? {
                 return self.remove_for_good(EXPIRED, params![&cutoff]);
