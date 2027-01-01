@@ -896,6 +896,8 @@ account_sync:
     fixed: "Ihr Konto hat jetzt das Passwort dieses Geräts."
     owed: "Die Kopie Ihres Schlüssels auf dem Server lässt sich noch mit Ihrem alten Passwort öffnen. Das ändert sich mit der nächsten Synchronisation, die den Server erreicht. Bis dahin brauchen Sie das alte, um ein Gerät hinzuzufügen."
     takes_over: "Ihr Konto hat inzwischen ein anderes Notizen-Passwort. Das neue ersetzt auch dieses. Geräte, die Sie hinzufügen oder die sich neu anmelden müssen, fragen dann nach diesem Passwort."
+    uncertain_title: "Ihr Notizen-Passwort hat sich möglicherweise geändert"
+    uncertain: "Jottery konnte das nicht überprüfen. Wenn sich dieses Gerät nicht mit dem neuen entsperren lässt, verwenden Sie das bisherige."
     limits: "Alte Backups und alle, die Ihren Verschlüsselungsschlüssel bereits haben, sind davon nicht betroffen."
     limits_replace: "Alte Backups und alle, die Ihren Verschlüsselungsschlüssel bereits haben, sind davon nicht betroffen. Wenn Sie glauben, dass Ihr Passwort bekannt geworden ist, ersetzen Sie stattdessen den Verschlüsselungsschlüssel."
     owed_title: "Ihr Konto lässt sich noch mit Ihrem alten Passwort öffnen"

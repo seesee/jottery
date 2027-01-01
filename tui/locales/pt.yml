@@ -896,6 +896,8 @@ account_sync:
     fixed: "A sua conta tem agora a palavra-passe deste dispositivo."
     owed: "A cópia da sua chave de encriptação no servidor ainda se abre com a sua palavra-passe antiga. Isso muda com a próxima sincronização que chegar ao servidor. Até lá, para adicionar um dispositivo é precisa a antiga."
     takes_over: "A sua conta tem agora outra palavra-passe das notas. A nova também substitui essa. Os dispositivos que adicionar, ou que tenham de iniciar sessão de novo, pedirão esta palavra-passe."
+    uncertain_title: "A palavra-passe das notas pode ter mudado"
+    uncertain: "O Jottery não conseguiu verificar. Se a nova não desbloquear este dispositivo, use a anterior."
     limits: "Não afeta cópias de segurança antigas, nem quem já tenha a sua chave de encriptação."
     limits_replace: "Não afeta cópias de segurança antigas, nem quem já tenha a sua chave de encriptação. Se acha que a sua palavra-passe foi divulgada, substitua antes a chave de encriptação."
     owed_title: "A sua conta ainda se abre com a sua palavra-passe antiga"

@@ -896,6 +896,8 @@ account_sync:
     fixed: "Twoje konto ma teraz hasło tego urządzenia."
     owed: "Kopia Twojego klucza szyfrowania na serwerze nadal otwiera się starym hasłem. Zmieni się to przy następnej synchronizacji, która dotrze do serwera. Do tego czasu dodanie urządzenia wymaga starego."
     takes_over: "Twoje konto ma teraz inne hasło do notatek. Nowe zastąpi także je. Urządzenia, które dodasz lub które muszą zalogować się ponownie, poproszą o to hasło."
+    uncertain_title: "Hasło do notatek mogło się zmienić"
+    uncertain: "Jottery nie udało się tego sprawdzić. Jeśli nowe nie odblokuje tego urządzenia, użyj poprzedniego."
     limits: "Nie dotyczy to starych kopii zapasowych ani osób, które już mają Twój klucz szyfrowania."
     limits_replace: "Nie dotyczy to starych kopii zapasowych ani osób, które już mają Twój klucz szyfrowania. Jeśli podejrzewasz, że hasło wyciekło, wymień zamiast tego klucz szyfrowania."
     owed_title: "Twoje konto nadal otwiera się starym hasłem"

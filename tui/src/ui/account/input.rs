@@ -281,19 +281,25 @@ fn replace_with_new_password(app: &mut App) {
         return;
     }
     // The password can have changed although something after it failed
-    match (is_vaults(app, &new), changed) {
-        (Some(true), _) => {
+    let checked = changed.as_ref().map_or_else(|_| auth::verify_password(app, &new), |()| Ok(true));
+    let text = match (checked, changed) {
+        (Ok(true), _) => {
             // What it says of the server's copy is over with the new key
             app.error = None;
             read_facts(app);
-            begin_move(app, MovePurpose::ReplaceKey, new, false, true);
+            return begin_move(app, MovePurpose::ReplaceKey, new, false, true);
         }
-        (_, Err(error)) => {
-            say_stopped(app, Text { title: rust_i18n::t!("password.change_failed").to_string(), body: error.to_string() });
-            if let Some(dialog) = &mut app.account.dialog {
-                dialog.checked = current;
-            }
+        (Err(error), _) => {
+            app.debug_log(&format!("[Account] The new password can't be checked: {error:#}"));
+            Text { title: say("password.uncertain_title"), body: say("password.uncertain") }
         }
-        _ => {}
+        (Ok(false), changed) => Text {
+            title: rust_i18n::t!("password.change_failed").to_string(), body: changed.err().map(|error| error.to_string()).unwrap_or_default(),
+        },
+    };
+    say_stopped(app, text);
+    if let Some(dialog) = &mut app.account.dialog {
+        dialog.checked = current;
+        dialog.focus = 0;
     }
 }

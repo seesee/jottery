@@ -896,6 +896,8 @@ account_sync:
     fixed: "Votre compte a maintenant le mot de passe de cet appareil."
     owed: "La copie de votre clé de chiffrement sur le serveur s'ouvre encore avec votre ancien mot de passe. Cela changera avec la prochaine synchronisation qui atteindra le serveur. D'ici là, il faut l'ancien pour ajouter un appareil."
     takes_over: "Votre compte a maintenant un autre mot de passe des notes. Le nouveau le remplace aussi. Les appareils que vous ajoutez, ou qui doivent se reconnecter, demanderont ce mot de passe."
+    uncertain_title: "Le mot de passe de vos notes a peut-être changé"
+    uncertain: "Jottery n'a pas pu le vérifier. Si le nouveau ne déverrouille pas cet appareil, utilisez le précédent."
     limits: "Les anciennes sauvegardes, et toute personne qui a déjà votre clé de chiffrement, ne sont pas concernées."
     limits_replace: "Les anciennes sauvegardes, et toute personne qui a déjà votre clé de chiffrement, ne sont pas concernées. Si vous pensez que votre mot de passe a fuité, remplacez plutôt la clé de chiffrement."
     owed_title: "Votre compte s'ouvre encore avec votre ancien mot de passe"

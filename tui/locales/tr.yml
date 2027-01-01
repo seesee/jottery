@@ -896,6 +896,8 @@ account_sync:
     fixed: "Hesabınızın parolası artık bu cihazınki."
     owed: "Şifreleme anahtarınızın sunucudaki kopyası hâlâ eski parolanızla açılıyor. Bu, sunucuya ulaşan bir sonraki eşitlemeyle değişir. O zamana kadar cihaz eklemek için eskisi gerekir."
     takes_over: "Hesabınızın artık başka bir not parolası var. Yenisi onun da yerine geçer. Eklediğiniz veya yeniden oturum açması gereken cihazlar bu parolayı ister."
+    uncertain_title: "Not parolanız değişmiş olabilir"
+    uncertain: "Jottery bunu doğrulayamadı. Yenisi bu cihazın kilidini açmazsa öncekini kullanın."
     limits: "Eski yedekler ve şifreleme anahtarınıza zaten sahip olanlar bundan etkilenmez."
     limits_replace: "Eski yedekler ve şifreleme anahtarınıza zaten sahip olanlar bundan etkilenmez. Parolanızın sızdığını düşünüyorsanız bunun yerine şifreleme anahtarını değiştirin."
     owed_title: "Hesabınız hâlâ eski parolanızla açılıyor"

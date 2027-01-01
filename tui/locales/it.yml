@@ -896,6 +896,8 @@ account_sync:
     fixed: "Ora il tuo account ha la password di questo dispositivo."
     owed: "La copia della tua chiave di crittografia sul server si apre ancora con la vecchia password. Cambierà con la prossima sincronizzazione che raggiunge il server. Fino ad allora, per aggiungere un dispositivo serve la vecchia."
     takes_over: "Ora il tuo account ha un'altra password delle note. Quella nuova sostituisce anche quella. I dispositivi che aggiungi, o che devono accedere di nuovo, chiederanno questa password."
+    uncertain_title: "La password delle note potrebbe essere cambiata"
+    uncertain: "Jottery non è riuscito a verificarlo. Se quella nuova non sblocca questo dispositivo, usa quella precedente."
     limits: "I vecchi backup, e chi ha già la tua chiave di cifratura, non ne sono interessati."
     limits_replace: "I vecchi backup, e chi ha già la tua chiave di cifratura, non ne sono interessati. Se pensi che la tua password sia trapelata, sostituisci invece la chiave di cifratura."
     owed_title: "Il tuo account si apre ancora con la vecchia password"

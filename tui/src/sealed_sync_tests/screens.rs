@@ -691,6 +691,35 @@ fn a_new_key_for_an_account_with_another_password_calls_a_wrong_one_wrong() {
     assert!(opens(&world.moved(), &theirs) || opens(&world.moved(), database_password()));
 }
 
+/// Nobody goes back to the old one in good faith, or is told that the change failed, if nothing is known of it
+#[test]
+fn a_password_that_may_have_changed_is_not_called_unchanged() {
+    let new = made_up();
+    let choose_a_new_one = |person: &Person<'_>| {
+        person.unlock().settings().key('K').enter(database_password()).choose(&say("replace.change"));
+        person.type_in(&new).press(KeyCode::Tab).type_in(&new);
+    };
+    // It can't be read or written
+    let world = new_world();
+    let person = Person::at(&world.device);
+    choose_a_new_one(&person);
+    world.device.conn().execute_batch("ALTER TABLE encryption_metadata RENAME TO away").unwrap();
+    person.press(KeyCode::Enter).reads("password.uncertain_title").reads("password.uncertain");
+    assert!(!person.sees(&t!("password.change_failed")));
+    // The same again, as nothing had come of it
+    world.device.conn().execute_batch("ALTER TABLE away RENAME TO encryption_metadata").unwrap();
+    person.enter(&new).enter(&new).reads("move.replace_done");
+
+    // It is written, and can't be read after
+    let world = new_world();
+    let person = Person::at(&world.device);
+    choose_a_new_one(&person);
+    world.device.conn().execute_batch("CREATE TRIGGER gone AFTER INSERT ON encryption_metadata BEGIN DELETE FROM encryption_metadata; END").unwrap();
+    person.press(KeyCode::Enter).reads("move.password_changed");
+    assert!(!person.sees(&t!("password.change_failed")));
+    assert_eq!(world.server.vault(&world.account.on_server, |vault| vault.generation), world.account.on_server.generation, "nothing was replaced");
+}
+
 /// The one that unlocks this device, which is no answer to the question for the account's
 #[test]
 fn the_vault_s_own_password_is_called_wrong_where_the_account_s_is_asked_for() {

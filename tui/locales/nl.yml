@@ -896,6 +896,8 @@ account_sync:
     fixed: "Je account heeft nu het wachtwoord van dit apparaat."
     owed: "De kopie van je versleutelingssleutel op de server gaat nog open met je oude wachtwoord. Dat verandert bij de volgende synchronisatie die de server bereikt. Tot die tijd heb je het oude nodig om een apparaat toe te voegen."
     takes_over: "Je account heeft nu een ander notitiewachtwoord. Het nieuwe vervangt ook dat. Apparaten die je toevoegt, of die opnieuw moeten inloggen, vragen dan om dit wachtwoord."
+    uncertain_title: "Je notitiewachtwoord is mogelijk gewijzigd"
+    uncertain: "Jottery kon dat niet controleren. Als het nieuwe dit apparaat niet ontgrendelt, gebruik dan het vorige."
     limits: "Dit geldt niet voor oude back-ups, en niet voor wie je versleutelingssleutel al heeft."
     limits_replace: "Dit geldt niet voor oude back-ups, en niet voor wie je versleutelingssleutel al heeft. Denk je dat je wachtwoord is uitgelekt, vervang dan de versleutelingssleutel."
     owed_title: "Je account gaat nog open met je oude wachtwoord"
