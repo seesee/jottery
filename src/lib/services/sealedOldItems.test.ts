@@ -16,7 +16,7 @@ import {
 import { OTHER_KEY_ID, OTHER_SYNC_KEY, PASSWORD } from '../../test/secrets';
 import { wrappedFor } from '../../test/oldVault';
 import type { ConflictData, DeletionRecord, Note, NoteSyncMetadata, NoteVersion, SavedSearch, SealedDevice } from '../types';
-import { getConflictInfo, resolveKeepMine } from './conflictService';
+import { getConflictInfo, resolveKeepMine, resolveKeepServer } from './conflictService';
 import { cryptoService } from './crypto';
 import { getDB, STORES } from './db';
 import { requireMasterKey } from './keyManager';
@@ -582,6 +582,20 @@ describe('what goes up only because the account lacks it', () => {
     await synced();
     expect(await note(1)).toBeUndefined();
     expect(vault.server.held(vault.account, 'note', ID(1))).toMatchObject({ gone: true });
+  });
+
+  it('settled with the server\'s side, is what the server has from then on, and goes with a deletion of that', async () => {
+    await marked();
+    await noteService.deleteNote(ID(1));
+    await there(1, [token('another')]);
+    await syncSealed(vault.account);
+    expect(await isWaiting(1)).toBe(true);
+    await resolveKeepServer(ID(1), (await getConflictInfo(ID(1)))!.side);
+    expect(await textOf(1)).toBe('theirs 1');
+    await noteService.deleteNote(ID(1));
+    await goneThere(1, [token('gone'), token('another')]);
+    await synced();
+    expect(await note(1)).toBeUndefined();
   });
 
   it('edited while it was being sent, outlives a deletion of what was sent', async () => {

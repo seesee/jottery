@@ -56,6 +56,8 @@ interface Typed {
   at: number;
   /** Where it was typed */
   by: string;
+  /** It came from a file, whose date is that of its note */
+  isImported?: boolean;
   /** Its save had finished, so that the app may be closed */
   isSaved: boolean;
   /** The app was closed before that */
@@ -471,6 +473,7 @@ export class Household {
       await this.leaveEditor();
       const note = this.chance(0.7) ? await this.editable() : undefined;
       const text = this.text();
+      text.isImported = true;
       const at = new Date(this.clock - this.below(60) * DAY).toISOString();
       const data = {
         version: '1.0', exportDate: at,
@@ -591,10 +594,12 @@ export class Household {
       const isBefore = deleted !== undefined && changedAt <= deleted;
       for (const typed of this.typed) {
         if (!text.includes(typed.mark) || now.get(id)?.text.includes(typed.mark)) continue;
-        if (isBefore) {
+        // What was typed after the deletion has a later date than that, unless a file gave it one
+        const isLater = isBefore && typed.at > deleted;
+        if (isBefore && (!isLater || typed.isImported)) {
           typed.isTakenBefore = true;
-          if (typed.at > deleted) Household.count('an import that lost to an earlier deletion, as its file has an older date');
-        } else if (!isReplaced && typed.by === this.device.name) typed.isTaken = true;
+          if (isLater) Household.count('an import that lost to an earlier deletion, as its file has an older date');
+        } else if ((isLater || !isReplaced) && typed.by === this.device.name) typed.isTaken = true;
       }
     }
     this.device.texts = now;

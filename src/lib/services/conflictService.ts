@@ -426,6 +426,7 @@ function takenFromServer(conflict: ConflictData): Partial<Note> {
     serverHash: conflict.serverContentHash,
     hashChain: repairChain({ contentHash: conflict.serverContentHash, hashChain: conflict.serverHashChain }),
     onlyBinned: false,
+    lackedToken: undefined,
     deletionHeld: undefined,
   };
 }
