@@ -408,6 +408,7 @@ impl Household {
             texts.allow_in_history(home.in_histories().difference(&histories_elsewhere).cloned(), Gone::OnlyOnLostDevice);
             texts.allow_files(home.files().difference(&files_elsewhere).cloned(), FileGone::OnlyOnLostDevice);
         }
+        self.allow_steps_of_conflicts(home);
         self.comebacks.borrow_mut().forget_deletions(home);
         self.names.set(self.names.get() + 1);
         // Somebody who installs it today joins with nothing from before
@@ -423,6 +424,23 @@ impl Household {
         self.count("devices lost");
         let at = self.homes.borrow().iter().position(|other| Rc::ptr_eq(other, home)).unwrap();
         self.homes.borrow_mut()[at] = new;
+    }
+
+    /// The steps of a note that waits in a conflict are on the server, and the note as it was here never will be. So
+    /// whoever deletes the note there takes them along, also with a deletion made before: it beats nothing later.
+    fn allow_steps_of_conflicts(&self, home: &Rc<Home>) {
+        if self.is_in_version_1() {
+            return;
+        }
+        let elsewhere = self.elsewhere(home, BTreeSet::new(), Home::texts);
+        for note in home.conflicts() {
+            let head = self.account().note(&note).map(|note| numbers_in(&note.content)).unwrap_or_default();
+            let in_others: BTreeSet<u32> = self.there.borrow().iter().filter(|(other, _)| **other != note).flat_map(|(_, there)| there.texts.clone()).collect();
+            let only_steps: Vec<u32> = home.texts_by_note()[&note].iter().copied().filter(|text| ![&elsewhere, &head, &in_others].iter().any(|texts| texts.contains(text))).collect();
+            let mut texts = self.texts.borrow_mut();
+            texts.allow(only_steps.clone(), Gone::OnlyOnLostDevice);
+            texts.allow_in_history(only_steps.into_iter().map(|text| (note.clone(), text)), Gone::OnlyOnLostDevice);
+        }
     }
 
     // ------------------------------------------------------------ Syncing
