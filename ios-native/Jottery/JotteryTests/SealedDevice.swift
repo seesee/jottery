@@ -251,10 +251,10 @@ struct SealedDevice: Sendable {
 // MARK: - With the vault's lock of now
 
 extension EncryptionRepository {
-    /// A vault of the tests that has none gets one, which no password opens.
-    func lock() throws -> EncryptionMetadata {
+    /// A vault of the tests that has none gets one, which no password opens. `key` is the vault's.
+    func lock(of key: SymmetricKey = SealedDevice.key) throws -> EncryptionMetadata {
         if let stored = try get() { return stored }
-        let blank = try EncryptionMetadata.blank(of: SealedDevice.key)
+        let blank = try EncryptionMetadata.blank(of: key)
         try store(blank)
         return blank
     }
@@ -274,7 +274,7 @@ extension SyncRepository {
     func join(syncKey: Data, generation: Int, keyId: String, keyUpdatedAt: String?, key: SymmetricKey) throws {
         try join(
             syncKey: syncKey, generation: generation, keyId: keyId, keyUpdatedAt: keyUpdatedAt, key: key,
-            lock: EncryptionRepository(db: db).lock()
+            lock: EncryptionRepository(db: db).lock(of: key)
         )
     }
 }
