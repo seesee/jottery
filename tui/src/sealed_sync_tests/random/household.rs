@@ -340,7 +340,7 @@ impl Household {
             self.comebacks.borrow_mut().ever_gone.insert(note.clone());
             if let Some(before) = before.get(note).filter(|before| before.gone_at.is_none()) {
                 let mut all = self.texts.borrow_mut();
-                let is_before = |texts: &BTreeSet<u32>| texts.iter().copied().filter(|text| all.is_before(*text, gone_at)).collect::<Vec<_>>();
+                let is_before = |texts: &BTreeSet<u32>| texts.iter().copied().filter(|text| all.is_before(*text, gone_at, &home.name)).collect::<Vec<_>>();
                 let (texts, in_history) = (is_before(&before.texts), is_before(&before.in_history));
                 all.allow(texts, Gone::DeletedUnseen);
                 all.allow_in_history(in_history.into_iter().map(|text| (note.clone(), text)), Gone::DeletedUnseen);

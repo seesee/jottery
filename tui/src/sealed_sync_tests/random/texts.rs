@@ -45,8 +45,9 @@ pub type InHistory = (String, u32);
 #[derive(Default)]
 pub struct Texts {
     typed: BTreeSet<u32>,
-    /// When, or what an imported note says
     typed_at: BTreeMap<u32, DateTime<Utc>>,
+    /// What an imported note says of that, and the devices for whose deletions it counts
+    dated: BTreeMap<u32, (DateTime<Utc>, BTreeSet<String>)>,
     gone: BTreeMap<u32, Gone>,
     files_gone: BTreeMap<String, FileGone>,
     /// Every text that was in a note's history once
@@ -69,13 +70,14 @@ impl Texts {
         (number, format!("Text \u{ab}{number}\u{bb}"))
     }
 
-    pub fn is_dated(&mut self, number: u32, at: DateTime<Utc>) {
-        self.typed_at.insert(number, at);
+    pub fn is_dated(&mut self, number: u32, at: DateTime<Utc>, for_devices: BTreeSet<String>) {
+        self.dated.insert(number, (at, for_devices));
     }
 
-    /// Whether a deletion made then can explain that a text has gone, which whoever made it never saw
-    pub fn is_before(&self, number: u32, deleted_at: DateTime<Utc>) -> bool {
-        self.typed_at[&number] <= deleted_at
+    /// Whether a deletion made then by this device can explain that a text has gone, which whoever made it never saw
+    pub fn is_before(&self, number: u32, deleted_at: DateTime<Utc>, device: &str) -> bool {
+        let dated = self.dated.get(&number).filter(|(_, devices)| devices.contains(device)).map(|(at, _)| at);
+        *dated.unwrap_or(&self.typed_at[&number]) <= deleted_at
     }
 
     pub fn allow(&mut self, texts: impl IntoIterator<Item = u32>, gone: Gone) {

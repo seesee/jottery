@@ -303,10 +303,10 @@ impl Household {
         let strategy = [ImportStrategy::Replace, ImportStrategy::Replace, ImportStrategy::Newer, ImportStrategy::Merge][self.throw(4)];
         // Before all else that is dated here, or after it
         let modified = ["2021-01-02T00:00:00Z", "2099-01-02T00:00:00Z"][self.throw(2)];
-        if strategy == ImportStrategy::Replace && self.homes().iter().any(|home| !home.has_joined()) {
-            // A deletion made before, here or on another device that is still to join, counts as the later one then,
-            // as in version 1
-            self.texts.borrow_mut().is_dated(number, modified.parse().unwrap());
+        if strategy == ImportStrategy::Replace {
+            // A deletion made before on a device that is still to join counts as the later one then, as in version 1
+            let still_to_join = self.homes().iter().filter(|home| !home.has_joined()).map(|home| home.name.clone()).collect();
+            self.texts.borrow_mut().is_dated(number, modified.parse().unwrap(), still_to_join);
         }
         let mut file = json!({ "content": text, "tags": ["File"], "pinned": self.throw(2) == 0, "modifiedAt": modified });
         let has_drawing = self.throw(3) == 0;
