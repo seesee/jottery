@@ -186,4 +186,4 @@ The clients' tasks follow, each client on its own branch, in the order 2, 3, 4, 
 
 ### Task 7: Documents
 
-- [ ] `docs/ARCHITECTURE.md`, `docs/sync-protocol.md` (what clients do), `docs/backup-format.md` (what is left out), the READMEs, `TESTING.md`, the roadmap's state column. Expected: links and anchors resolve, and every suite passes on `main`.
+- [ ] `docs/ARCHITECTURE.md`, `SECURITY.md` ("Sealed Sync", and what no client could do yet), `docs/sync-protocol.md` (what clients do), `docs/backup-format.md` (what is left out), the READMEs, `TESTING.md`, the roadmap's state column. Expected: links and anchors resolve, and every suite passes on `main`.
