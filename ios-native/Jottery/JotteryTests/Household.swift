@@ -138,6 +138,11 @@ final class Household: @unchecked Sendable {
         var typed: Set<Int> = []
         var states: Set<String> = []
         var isOwn = false
+        var chain: [String] = []
+        var isUnsent = false
+
+        /// Somebody went on with it on another device, and a sync brought that, as it does for any note. What the move writes is unsent.
+        func isFollowed(by next: InCopy) -> Bool { !isUnsent && !next.isUnsent && next.chain.dropFirst().contains { $0 == chain.first } }
     }
     /// The copies of them that were ever seen, and what each device had in those, with their history.
     private var copies: Set<String> = []
@@ -555,19 +560,35 @@ final class Household: @unchecked Sendable {
         if try vault.get() == nil {
             try vault.store(EncryptionMetadata(salt: "", iterations: 0, createdAt: "2026-01-01T00:00:00.000Z", algorithm: "AES-256-GCM"))
         }
-        try BackupService.writeBackup(
-            to: url, noteRepo: device.notes, attachmentRepo: device.files, savedSearchRepo: device.searches, encryptionRepo: vault, key: key
-        )
+        try Self.inNoTask { [key] in
+            try BackupService.writeBackup(
+                to: url, noteRepo: device.notes, attachmentRepo: device.files, savedSearchRepo: device.searches, encryptionRepo: vault, key: key
+            )
+        }
         if let old = member.backup { try? FileManager.default.removeItem(at: old) }
         member.backup = url
         member.backupBehind = try chainsBehind(member)
     }
 
+    /// What a person does meanwhile isn't part of a move. Done by a hook in the move's own task, a backup would end as that is stopped.
+    private static func inNoTask<Value: Sendable>(_ work: @escaping @Sendable () throws -> Value) throws -> Value {
+        let (isDone, result) = (DispatchSemaphore(value: 0), OSAllocatedUnfairLock<Result<Value, any Error>?>(initialState: nil))
+        Thread.detachNewThread {
+            let made = Result { try work() }
+            result.withLock { $0 = made }
+            isDone.signal()
+        }
+        isDone.wait()
+        return try result.withLock { $0! }.get()
+    }
+
     private func restore(_ url: URL, to device: SealedDevice) throws {
-        let result = try BackupService.restoreBackup(
-            from: url, password: password, noteRepo: device.notes, versionRepo: device.versions, attachmentRepo: device.files,
-            savedSearchRepo: device.searches, currentKey: key
-        )
+        let result = try Self.inNoTask { [password, key] in
+            try BackupService.restoreBackup(
+                from: url, password: password, noteRepo: device.notes, versionRepo: device.versions, attachmentRepo: device.files,
+                savedSearchRepo: device.searches, currentKey: key
+            )
+        }
         guard result.skipped == 0 else { throw Trouble("the backup lacks \(result.skipped)") }
     }
 
@@ -782,7 +803,8 @@ final class Household: @unchecked Sendable {
     /// this goes on then.
     private func acting<Outcome>(_ what: String, isRequest: Bool = false, _ act: () -> Outcome) -> Outcome? {
         guard takesTurn(.hook(what), isRequest: isRequest) else { return nil }
-        watch { try copiesAreKept(during: what) }
+        // What somebody does may have another device sync, and isn't the move's doing
+        if !isActing { watch { try copiesAreKept(during: what) } }
         let outcome = act()
         watch { if let mover { try lookAtCopies(of: mover) } }
         let stopping = isToStop ? moving : nil
@@ -1127,7 +1149,10 @@ final class Household: @unchecked Sendable {
     /// What the device that moves the account has in each copy.
     private func inCopies(of member: Member) throws -> [String: InCopy] {
         let rows = try member.device.read { db in
-            try Row.fetchAll(db, sql: "SELECT id, content, 1 AS is_note FROM notes UNION ALL SELECT note_id, content, 0 FROM note_versions")
+            try Row.fetchAll(db, sql: """
+                SELECT id, content, 1 AS is_note, hash_chain, needs_sync FROM notes
+                UNION ALL SELECT note_id, content, 0, NULL, 0 FROM note_versions
+                """)
         }
         let made = try member.device.read { try String.fetchSet($0, sql: "SELECT copied_to FROM sealed_move_items WHERE copied_to IS NOT NULL") }
         for id in made.subtracting(copies) { say("\(short(id)) is a copy", member) }
@@ -1139,7 +1164,12 @@ final class Household: @unchecked Sendable {
             var copy = all[row["id"]] ?? InCopy()
             copy.typed.formUnion(marks(text))
             copy.states.formUnion(Odd.states(in: text))
-            if row["is_note"] == 1 { copy.isOwn = Odd.states(in: text).isEmpty }
+            if row["is_note"] == 1 {
+                copy.isOwn = Odd.states(in: text).isEmpty
+                let chain: String? = row["hash_chain"]
+                copy.chain = try chain.map { try JSONDecoder().decode([String].self, from: Data($0.utf8)) } ?? []
+                copy.isUnsent = row["needs_sync"]
+            }
             all[row["id"]] = copy
         }
         return all
@@ -1151,6 +1181,10 @@ final class Household: @unchecked Sendable {
         let now = try inCopies(of: mover)
         for (id, had) in inCopies[mover.name] ?? [:] {
             let gone = had.typed.subtracting(now[id]?.typed ?? [])
+            if !gone.isEmpty, let next = now[id], had.isFollowed(by: next) {
+                Self.count("a copy that another device went on with")
+                continue
+            }
             guard gone.isEmpty else { throw Trouble("the move took \(gone.map(mark)) out of the copy \(short(id)), before \(what)") }
             if had.isOwn, let copy = now[id], !copy.isOwn { throw Trouble("the move wrote over the copy \(short(id)), before \(what)") }
         }
@@ -1342,6 +1376,8 @@ final class Household: @unchecked Sendable {
 
     private func syncAll() async throws {
         for _ in 0..<8 {
+            // A sync doesn't count a file that it sends, and the others are still to fetch that
+            let files = serverFiles()
             var isQuiet = true
             for member in members {
                 guard let outcome = try await syncOnce(member) else {
@@ -1354,7 +1390,7 @@ final class Household: @unchecked Sendable {
                 say("syncs at the end: \(outcome.pushed) up, \(outcome.pulled) down", member)
                 isQuiet = isQuiet && outcome.pushed + outcome.pulled == 0
             }
-            if isQuiet { return }
+            if isQuiet, files == serverFiles() { return }
         }
         throw Trouble("the syncing never ends")
     }
