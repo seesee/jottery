@@ -45,9 +45,9 @@ final class Household: @unchecked Sendable {
         let seen: Set<String>
         let date: Date?
         let other: String?
-        /// Another device held it as unsent then, if only because it never heard that its upload got through. That
-        /// outlives a deletion (rows 13 and 17 of docs/sync-rules-fixture.json).
-        let isUnsentElsewhere: Bool
+        /// The tokens under which other devices held it as unsent then, if only because they never heard that their
+        /// upload got through. That outlives a deletion (rows 13 and 17 of docs/sync-rules-fixture.json).
+        let unsentElsewhere: Set<String>
     }
 
     enum Line { case good, bad, closes, busy }
@@ -89,8 +89,8 @@ final class Household: @unchecked Sendable {
     private var states: [String: [String: Set<String>]] = [:]
     /// What somebody deleted for good, with what they had seen of it.
     private var purges: [Purge] = []
-    /// Put back by hand from a backup or an import, which outlasts a deletion.
-    private var putBack: Set<String> = []
+    /// What each device has in the history of each note that it has.
+    private var histories: [String: [String: Set<Int>]] = [:]
 
     // What the hooks of the sync that runs go by
     private var line = Line.good
@@ -415,7 +415,7 @@ final class Household: @unchecked Sendable {
             noteRepo: member.device.notes, attachmentRepo: member.device.files, key: key
         )
         guard result.errors.isEmpty else { throw Trouble("the import failed: \(result.errors)") }
-        if result.imported == 0 { texts.skips(text) } else if let over { putBack.insert("note \(over)") }
+        if result.imported == 0 { texts.skips(text) } else if let over { putsBack(["note \(over)"]) }
     }
 
     private func search(_ member: Member) throws {
@@ -498,6 +498,7 @@ final class Household: @unchecked Sendable {
             try member.device.isLocked(with: SealedDevice.password)
             member.device.clock.set(old.clock.now)
         }
+        histories[member.name] = nil
         // Nobody heard of what it deleted and hadn't sent
         let marked = try old.read { try SavedSearchRepository.SavedSearchRecord.fetchAll($0) }.filter { $0.deleted && $0.needsSync }
         let unheard = Set(try old.sync.deletions().filter { !$0.sent }.map { "\($0.kind) \($0.id)" } + marked.map { "search \($0.id)" })
@@ -510,7 +511,7 @@ final class Household: @unchecked Sendable {
         if isJoinedFirst || !isFromBefore {
             try putsBack(all: member)
         } else {
-            putBack.formUnion(try notes(member, { $0.needsSync && !$0.isOnlyLacked }).map { "note \($0.id)" })
+            putsBack(try notes(member, { $0.needsSync && !$0.isOnlyLacked }).map { "note \($0.id)" })
         }
         behind[member.name] = member.backupBehind
         lostFiles.formUnion(try had.subtracting(members.flatMap(storedFiles)).subtracting(serverFiles()))
@@ -788,7 +789,7 @@ final class Household: @unchecked Sendable {
             Self.count("left behind: a \(name.split(separator: " ")[0])")
             server.vault(of: device.account) { $0.old?.lose(name) }
             // Then whoever still has it brings it, also if somebody had deleted it and that came too late
-            putBack.insert(name)
+            putsBack([name])
         }
         texts.goesUnderVersionOne(there: try everyText())
         for member in members {
@@ -987,8 +988,22 @@ final class Household: @unchecked Sendable {
         return all
     }
 
+    /// For as long as a device has a note, in the bin too, no text leaves that note's history there, whatever anybody
+    /// deleted. Nothing excuses that.
+    private func keepsHistories(_ member: Member) throws {
+        var now: [String: Set<Int>] = [:]
+        for (id, isVersion, texts) in try textsHere(member) where isVersion { now[id, default: []].formUnion(texts) }
+        let here = Set(try notes(member).map(\.id))
+        for (id, had) in histories[member.name] ?? [:] where here.contains(id) {
+            let gone = had.subtracting(now[id] ?? [])
+            guard gone.isEmpty else { throw Trouble("\(member.name) still has \(short(id)), without \(gone.sorted()) in its history") }
+        }
+        histories[member.name] = now
+    }
+
     /// What has got into a history has to stay in one, and what was sent has to be in one.
     private func look(_ member: Member) throws {
+        try keepsHistories(member)
         for note in try notes(member, { (!$0.needsSync || $0.onlyBinned) && !$0.deletedElsewhere }) where try member.device.sync.isJoined() {
             texts.isSent(try marks(sealed: note.content))
         }
@@ -1028,13 +1043,12 @@ final class Household: @unchecked Sendable {
 
     private func purged(_ name: String, _ member: Member, other: String? = nil) throws {
         let isIn = try member.device.sync.isJoined()
-        let isUnsentElsewhere = try members.contains { one in
-            guard one !== member else { return false }
-            return try notes(one).contains { "note \($0.id)" == name && $0.isMarkedUnsent && !$0.isOnlyLacked && !$0.onlyBinned }
+        let unsentElsewhere = try members.filter { $0 !== member }.flatMap { one in
+            try notes(one) { "note \($0.id)" == name && $0.isMarkedUnsent && !$0.isOnlyLacked && !$0.onlyBinned }.compactMap(\.contentHash)
         }
         purges.append(Purge(
             name: name, by: member.name, seen: states[name]?[member.name] ?? [], date: isIn ? nil : Date(), other: other,
-            isUnsentElsewhere: isUnsentElsewhere
+            unsentElsewhere: Set(unsentElsewhere)
         ))
     }
 
@@ -1047,27 +1061,28 @@ final class Household: @unchecked Sendable {
 
     private static func instant(_ date: String) -> String { Date(iso8601: date).map { "\($0.timeIntervalSince1970)" } ?? date }
 
+    /// Whatever was deleted before may be there again, and not what is deleted later.
+    private func putsBack(_ names: [String]) { purges.removeAll { names.contains($0.name) } }
+
     private func putsBack(all member: Member) throws {
-        putBack.formUnion(try notes(member).map { "note \($0.id)" })
-        putBack.formUnion(try member.device.searches.listAll(key: key).map { "search \($0.id)" })
+        putsBack(try notes(member).map { "note \($0.id)" } + member.device.searches.listAll(key: key).map { "search \($0.id)" })
     }
 
     /// What is in the account though somebody deleted it for good who had seen all that anybody had of it.
     func cameBackForNothing() throws -> [String] {
         let there = try onServer()
         return purges.compactMap { purge in
-            let modifiedAt: String
+            let (modifiedAt, chain): (String, [String])
             switch there[purge.name] {
             case .note(let note):
                 if let other = purge.other, note.hashChain.contains(other) {
                     Self.count("allowed: back as the other side of the conflict that it was deleted in")
                     return nil
                 }
-                modifiedAt = note.modifiedAt
-            case .search(let search) where !search.deleted: modifiedAt = search.modifiedAt
+                (modifiedAt, chain) = (note.modifiedAt, note.hashChain)
+            case .search(let search) where !search.deleted: (modifiedAt, chain) = (search.modifiedAt, search.hashChain)
             default: return nil
             }
-            guard !putBack.contains(purge.name) else { return nil }
             if let date = purge.date, let modified = Date(iso8601: modifiedAt), modified > date {
                 Self.count("allowed: back with a later date than its deletion from before the account moved")
                 return nil
@@ -1075,7 +1090,7 @@ final class Household: @unchecked Sendable {
             var unseen = (states[purge.name] ?? [:]).values.reduce(into: Set<String>()) { $0.formUnion($1) }.subtracting(purge.seen)
             // The dates decide, and being put in the bin before that is no reason for it to come back
             if purge.date != nil { unseen = unseen.filter { !$0.hasSuffix(Self.binned) } }
-            if unseen.isEmpty, purge.isUnsentElsewhere {
+            if unseen.isEmpty, !purge.unsentElsewhere.isDisjoint(with: chain) {
                 Self.count("allowed: back from a device that held it as unsent when it was deleted")
                 return nil
             }

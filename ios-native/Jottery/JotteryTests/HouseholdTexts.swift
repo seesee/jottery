@@ -116,7 +116,7 @@ struct HouseholdTexts {
 
     mutating func skips(_ text: Int) { typed[text].isSkipped = true }
     mutating func givesUp(_ texts: [Int]) { for text in texts { typed[text].isGivenUp = true } }
-    mutating func isSent(_ texts: [Int]) { for text in texts where !typed[text].isTaken { typed[text].isSent = true } }
+    mutating func isSent(_ texts: [Int]) { for text in texts { typed[text].isSent = true } }
     mutating func isInHistory(_ texts: [Int], of noteId: String) { for text in texts { typed[text].inHistoryOf.insert(noteId) } }
 
     mutating func isTaken(_ texts: [Int]) { for text in texts { typed[text].isTaken = true } }
