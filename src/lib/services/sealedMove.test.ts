@@ -1201,6 +1201,45 @@ describe('the person', () => {
     expect(await upgrade({ signal: again.signal, pace: { now: () => now, wait: async () => { again.abort(); } } })).toMatchObject(done);
   });
 
+  describe('isn\'t told that nothing came of it while that isn\'t known', () => {
+    /** The answer to the first commit is lost, and then something else comes */
+    const loseFirst = (isMade: boolean, then: (request: FakeRequest) => Response | undefined) => {
+      let commits = 0;
+      const lose = (request: FakeRequest) => isCommit(request) && ++commits === 1;
+      if (isMade) world.server.after = async (request, response) => {
+        if (!response.ok || !lose(request)) return undefined;
+        world.server.before = async next => then(next);
+        return answer(500);
+      };
+      else world.server.before = async request => commits > 0 ? then(request) : lose(request) ? answer(500) : undefined;
+    };
+    beforeEach(() => { world.old.blobs.delete(ID(44)); });
+
+    it.each<[string, boolean, (request: FakeRequest) => Response | undefined, object]>([
+      ['and the next is refused, as the device isn\'t let in any more', true, () => answer(403), { state: 'stopped', reason: 'disabled' }],
+      ['and the next is refused, as it was switched off', true, () => answer(403, 'sealed_sync_off'), { state: 'switchedOff' }],
+      ['and the next is refused, though the vault says that it was made', true, request => isCommit(request) ? answer(403) : undefined, { state: 'done' }],
+      ['and it wasn\'t made, as far as the vault says', false, request => isCommit(request) ? answer(403) : undefined, { state: 'stopped', reason: 'disabled' }],
+    ])('if an answer to the commit was lost %s', async (_what, isMade, then, outcome) => {
+      loseFirst(isMade, then);
+      expect(await upgrade()).toMatchObject({ ...outcome, ...(!('state' in outcome && outcome.state === 'done') && { mayBeDone: true }) });
+      // Also after a restart, and if it is to be given up
+      const moveId = (await syncRepository.getMove())?.moveId;
+      if (moveId) {
+        world.server.before = async () => answer(403);
+        expect(await giveUpMove(moveId, { pace })).toMatchObject({ state: 'stopped', mayBeDone: true });
+      }
+      world.server.before = world.server.after = undefined;
+      if (moveId) expect(await upgrade()).toMatchObject(done);
+      expect(await syncRepository.getMove()).toBeUndefined();
+    });
+
+    it('but is, once the server has refused the only one that was sent', async () => {
+      onceBefore(world, isCommit, () => answer(403));
+      expect(await upgrade()).toEqual({ state: 'stopped', reason: 'disabled' });
+    });
+  });
+
   it.each([
     ['before it is committed: nothing more is asked, and the account is as it was', isItems, { state: 'stopped', reason: 'left' }, 'legacy'],
     ['as it is committed: it says that it moved', isCommit, { state: 'stopped', reason: 'left', mayBeDone: true }, 'ready'],

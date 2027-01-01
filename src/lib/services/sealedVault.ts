@@ -325,7 +325,7 @@ export async function keepCommitText(
     const isVaults = isOwed || !!envelope;
     if (isVaults && now.owedWrappedKey !== (isOwed ? wrappedKey : undefined)) return false;
     if (envelope && !await isEnvelopeIn(tx, envelope)) return false;
-    await putMoveIn(tx, { ...now, ...(isVaults && { ownKeys: withOwnKey(now.ownKeys, hash) }), keyUpdatedAt: keyUpdatedAt ?? undefined });
+    await putMoveIn(tx, { ...now, ...(isVaults && { ownKeys: withOwnKey(now.ownKeys, hash) }), keyUpdatedAt: keyUpdatedAt ?? undefined, isCommitSent: true });
     return true;
   });
 }

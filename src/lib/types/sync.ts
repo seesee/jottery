@@ -158,6 +158,8 @@ export interface MoveRecord {
   cursor?: string;
   /** The time of the wrapped key from before the move, which its commit is to replace */
   keyUpdatedAt?: string;
+  /** Stored before a commit is sent, and taken away once the server has said that it wasn't made. Until then nobody is to be told that nothing came of it */
+  isCommitSent?: true;
 }
 
 /**

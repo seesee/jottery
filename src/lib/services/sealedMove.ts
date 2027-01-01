@@ -38,7 +38,7 @@ import {
   type MoveSource, type Patiently, type SourceFile, type SourceItem, type Trouble,
 } from './sealedMoveSource';
 import {
-  aboutRow, discardMove, nameRows, openAbout, partsOf, putRow, readAllRows, readRows, rowName, settleRows, type RowName,
+  aboutRow, discardMove, nameRows, openAbout, partsOf, putRow, readAllRows, readRows, rowName, settleRows, storeRows, type RowName,
 } from './sealedMoveRecord';
 import { itemsAtMost } from './sealedPull';
 import { stopFor, SyncStopped, type StopReason } from './sealedRun';
@@ -47,7 +47,7 @@ import {
   type AccountSituation, type Asker, type CommitText, type WrappedOnce,
 } from './sealedVault';
 import { alone } from './syncLock';
-import { moveItemKey, startMoveIn, storedKeyOf, syncRepository } from './syncRepository';
+import { moveItemKey, putMoveIn, startMoveIn, storedKeyOf, syncRepository } from './syncRepository';
 import { syncService } from './syncService';
 import { envelopeOpenedBy, type Envelope } from './vaultPassword';
 
@@ -150,11 +150,14 @@ type Result =
   | { state: 'overQuota'; copyBytes: number }
   | { state: 'switchedOff' }
   | { state: 'syncIsRunning' }
-  /** `mayBeDone`: the commit was sent, and nothing says yet what came of it. Call this again, and it finds out */
-  | { state: 'stopped'; reason: MoveStop; retryAfterSeconds?: number; error?: unknown; mayBeDone?: true };
+  | { state: 'stopped'; reason: MoveStop; retryAfterSeconds?: number; error?: unknown };
 
-/** `copiedNoteIds`: notes that this call has made or brought up to date, which no list shows yet */
-export type MoveOutcome = Result & { copiedNoteIds?: string[] };
+/**
+ * `mayBeDone`: a commit was sent, in this call or before it, and nothing says yet what came of it. Call this
+ * again, and it finds out. `MoveRecord.isCommitSent` says the same at any time.
+ * `copiedNoteIds`: notes that this call has made or brought up to date, which no list shows yet
+ */
+export type MoveOutcome = Result & { mayBeDone?: true; copiedNoteIds?: string[] };
 
 // ---------------------------------------------------------------- Limits
 
@@ -237,6 +240,8 @@ interface Run {
   copied: Map<string, string>;
   /** What the password that the new key is for opened of this vault as the call began. Null if it wasn't the vault's */
   envelope: Envelope | null;
+  /** Whether the answer to a commit of this call was lost */
+  commits: { isLost: boolean };
   /** Each key once in a call, with that password */
   wrapped: WrappedOnce;
 }
@@ -270,23 +275,18 @@ export async function runMove(options: MoveOptions): Promise<MoveOutcome> {
     requireMasterKey(); // locked, it would open nothing
     let found = await readAccount(run);
     if (found.situation !== 'committed' && !misfitOf(options.purpose, found)) {
+      if (options.purpose === 'replaceKey' && await hasSentOwed(run)) found = await readAccount(run);
       await openPresent(run, found.vault);
       // So that as little as possible of this device's own is still to go up. It is no reason to stop if that fails
       await (options.sync ?? (() => syncService.syncNow()))().catch(() => {});
     }
     const moved = await alone(() => resultOf(() => move(run)));
-      if (options.purpose === 'replaceKey' && await hasSentOwed(run)) found = await readAccount(run);
     return moved === 'taken' ? { state: 'syncIsRunning' } : moved;
   });
-  return copiedNoteIds.length > 0 ? { ...result, copiedNoteIds } : result;
+  const mayBeDone = result.state !== 'done' && await isUncertain();
+  return { ...result, ...(mayBeDone && { mayBeDone: true }), ...(copiedNoteIds.length > 0 && { copiedNoteIds }) };
 }
 
-async function startRun(options: MoveOptions, copiedNoteIds: string[]): Promise<Run> {
-  if (options.signal?.aborted) throw new SealedSyncError('cancelled');
-  const { userId, ...asker } = await ownConnection();
-  if (!userId) throw stopped('unknownUser');
-  const pace = options.pace ?? realPace;
-  return {
 /** A change of the password that the server hasn't heard of goes first, or the one of now would be refused */
 async function hasSentOwed(run: Run): Promise<boolean> {
   if (!(await syncRepository.getSealedDevice())?.owedKey) return false;
@@ -299,9 +299,15 @@ async function hasSentOwed(run: Run): Promise<boolean> {
 
 const isUncertain = async (): Promise<boolean> => !!(await ownRecord())?.isCommitSent;
 
+async function startRun(options: MoveOptions, copiedNoteIds: string[]): Promise<Run> {
+  if (options.signal?.aborted) throw new SealedSyncError('cancelled');
+  const { userId, ...asker } = await ownConnection();
+  if (!userId) throw stopped('unknownUser');
+  const pace = options.pace ?? realPace;
+  return {
     options, pace, asker: { ...asker, userId }, server: { ...asker.server, ...(options.signal && { signal: options.signal }) }, failures: 0,
     present: undefined, agreed: new Set([...options.agreed ?? []].map(agreementOn)), progress: { read: 0, sent: 0, files: 0 }, toldAt: -Infinity, activeAt: pace.now(),
-    copiedNoteIds, copied: new Map(), envelope: null, wrapped: new Map(),
+    copiedNoteIds, copied: new Map(), envelope: null, commits: { isLost: false }, wrapped: new Map(),
   };
 }
 
@@ -531,7 +537,9 @@ async function begin(run: Run, vault: Vault, takeOver: boolean): Promise<{ pendi
       throw error;
     });
     if (held && held.record.purpose === purpose && held.record.moveId === started.moveId && held.record.generation === started.generation) {
-      const { record: { wrappedPendingKey, cursor = '' }, syncKey } = held;
+      const { record: { wrappedPendingKey, cursor = '', isCommitSent }, syncKey } = held;
+      // The move is still there, so a commit from an earlier call wasn't made
+      if (isCommitSent) await settleCommit(run, wrappedPendingKey);
       return { cursor, pending: { ...started, wrappedPendingKey, syncKey, keys: await deriveSyncKeys(syncKey) } };
     }
 
@@ -547,6 +555,12 @@ async function begin(run: Run, vault: Vault, takeOver: boolean): Promise<{ pendi
     // What is there was sealed under a key that nobody has any more
     if (list) await endIt(run, started.moveId);
   }
+}
+
+/** It is known that no commit was made, unless the answer to one of this call was lost: that can still get there */
+async function settleCommit(run: Run, wrappedPendingKey: string): Promise<void> {
+  if (run.commits.isLost) return;
+  await storeRows(wrappedPendingKey, async (tx, { isCommitSent: _sent, ...record }) => { await putMoveIn(tx, record); });
 }
 
 async function newKey() {
@@ -611,9 +625,13 @@ async function carryOut(run: Moving): Promise<Result> {
       await patiently(run, () => commitMove(run.asker.server, {
         moveId, keyId, wrappedKey, keyUpdatedAt: run.present!.keyUpdatedAt, items: copy.items, blobs: copy.blobs, readUpTo: run.cursor,
         leftBehind: namesIn(left.map(([name]) => name)),
+      }).catch((error: unknown) => {
+        if (!isRefusal(error)) run.commits.isLost = true;
+        throw error;
       }));
     } catch (error) {
       if (!isRefusal(error)) return afterLostCommit(run, error, left.length);
+      await settleCommit(run, run.pending.wrappedPendingKey);
       switch (error.reason) {
         case 'copy_changed':
           refusedAgain('keepsChanging');
@@ -630,18 +648,20 @@ async function carryOut(run: Moving): Promise<Result> {
         case 'too_large':
           throw left.length > 0 ? stopped('tooMuchLeft') : error;
         default:
+          // One that it refuses can be there already, if the answer to an earlier one was lost
+          if (run.commits.isLost) return afterLostCommit(run, error, left.length);
           throw error;
       }
       continue;
     }
     // Only the vault says that it was made: to believe an answer would be to join with a key that the account doesn't have
-    let found: AccountSituation;
-    try {
-      found = await readAccount(run);
-    } catch (error) {
-      throw unsure(error);
+    const found = await readAccount(run);
+    // Of a server that was put back this says nothing
+    if (found.situation === 'oldServer' || found.situation === 'lowerGeneration') throw new SyncStopped(STOPS[found.situation]);
+    if (found.situation !== 'committed') {
+      await settleCommit(run, run.pending.wrappedPendingKey);
+      throw stopped('notCommitted');
     }
-    if (found.situation !== 'committed') throw stopped('notCommitted');
     tell(run, true);
     return finish(run, found, { leftBehind: left.length, isConfirmed: true });
   }
@@ -654,27 +674,18 @@ const isRefusal = (error: unknown): error is SealedSyncError => {
   return !stop || !RETRIED.has(stop.reason);
 };
 
-/** The commit was sent, and that is as much as is known. The vault says more, if it can be had: nobody is to be told that nothing came of it if something did */
+/** The commit was sent, and that is as much as is known, and as the record says. The vault says more, if it can be had */
 async function afterLostCommit(run: Moving, error: unknown, leftBehind: number): Promise<Result> {
   let found: AccountSituation;
   try {
     await requireSyncOn(run.asker);
     found = await readSituation(run.asker);
   } catch {
-    throw unsure(error);
+    throw error;
   }
   if (found.situation !== 'committed') throw error;
   tell(run, true);
   return finish(run, found, { leftBehind, isOwnCommit: true });
-}
-
-/** What ended a move whose commit was sent, with the word that it may have gone through */
-function unsure(error: unknown): Error {
-  const stop = stopFor(error);
-  return new Ended({
-    state: 'stopped', reason: stop?.reason ?? 'failed', mayBeDone: true,
-    ...(stop?.retryAfterSeconds !== undefined && { retryAfterSeconds: stop.retryAfterSeconds }), ...(!stop && { error }),
-  });
 }
 
 /** Another wrapping of the same key. Whoever wrote it, what was sent is still good */
@@ -1245,7 +1256,8 @@ export type GaveUp =
   /** It had gone through, so there is nothing to give up. `runMove` finishes it */
   | { state: 'committed' }
   | { state: 'syncIsRunning' }
-  | { state: 'stopped'; reason: MoveStop; retryAfterSeconds?: number; error?: unknown };
+  /** `mayBeDone`: as with `runMove` */
+  | { state: 'stopped'; reason: MoveStop; retryAfterSeconds?: number; error?: unknown; mayBeDone?: true };
 
 /**
  * End a move and delete its copy. A `runMove` that is under way has to be stopped first. This can be
@@ -1270,5 +1282,6 @@ export async function giveUpMove(moveId: string, options: Pick<MoveOptions, 'sig
       return { state: 'stopped', reason: stop?.reason ?? 'failed', ...(stop?.retryAfterSeconds !== undefined && { retryAfterSeconds: stop.retryAfterSeconds }), ...(!stop && { error }) };
     }
   });
-  return result === 'taken' ? { state: 'syncIsRunning' } : result;
+  if (result === 'taken') return { state: 'syncIsRunning' };
+  return result.state === 'stopped' && await isUncertain() ? { ...result, mayBeDone: true } : result;
 }
