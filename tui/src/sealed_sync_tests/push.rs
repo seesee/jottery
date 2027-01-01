@@ -863,8 +863,8 @@ fn a_skipped_version_of_a_note_that_the_server_lost_brings_the_note_back() {
     assert!(!device.is_unsent(&note));
 }
 
-/// The note goes up again as it is, and its versions with it. Then another device's deletion is
-/// there first: the server skips them again, and is right to.
+/// The note is to go up again as it is, and its versions with it. Then another device's deletion is
+/// there first: the server skips them again, and is right to. Nobody had edited the note, so it's gone.
 #[test]
 fn a_version_skipped_with_a_note_that_goes_up_again_is_no_contradiction() {
     let (account, device, note) = shared("One");
@@ -884,7 +884,8 @@ fn a_version_skipped_with_a_note_that_goes_up_again_is_no_contradiction() {
     Device::at_no_points();
     assert!(outcome.unverified.is_empty(), "{:?}", outcome.unverified);
     device.sync();
-    assert_eq!((account.note(&note).unwrap().content.as_str(), account.version_texts().len()), ("One", 1));
+    assert!(account.is_gone("note", &note) && account.version_texts().is_empty());
+    assert!(device.note(&note).deleted);
 }
 
 /// The server has taken nothing of the note, so nothing counts as taken until it has it again.

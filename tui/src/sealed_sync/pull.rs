@@ -271,10 +271,8 @@ pub fn version_skipped(run: &mut Run<'_>, version: &SealedItem) -> Result<()> {
 
 /// Ask for those notes. One that the server doesn't have goes up again as it is. This comes after
 /// the pull, as that brings the deletion if there is one: marked as unsent before, a note that
-/// was deleted elsewhere would come back.
-///
-/// One can still come back that another device deletes just after the server said that it has
-/// none. No text is lost by that, and the user can delete it again.
+/// was deleted elsewhere would look as if the server lacked it. A deletion that comes after the
+/// server said so still wins, as nobody has edited the note.
 pub fn ask_for_skipped(run: &mut Run<'_>) -> Result<()> {
     for (id, token) in std::mem::take(&mut run.skipped) {
         if clean_token(&run.read(|| run.notes().held(&id, run.key))?) != Some(&token) {

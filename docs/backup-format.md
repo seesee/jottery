@@ -299,7 +299,7 @@ you don't know as you would `sync` or `manual-sync`; don't refuse the version.
 ```
 
 Optional: `syncedAt`, `deletedAt`, `needsSync`, `extra`, and, from a device that has joined a
-sealed account, `contentHash`, `parentHash`, `hashChain` and `serverHash` as for a note. iOS and
+sealed account, `contentHash`, `parentHash`, `hashChain`, `serverHash` and `lackedToken` as for a note. iOS and
 the TUI write `serverHash` whether or not anything is unsent. A backup from an older web client can
 hold `name` and `query` as plaintext. Web encrypts those once, after restoring.
 
