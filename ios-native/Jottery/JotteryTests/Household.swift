@@ -50,6 +50,9 @@ final class Household: @unchecked Sendable {
         /// The tokens under which other devices held it as unsent then, if only because they never heard that their
         /// upload got through. That outlives a deletion (rows 13 and 17 of docs/sync-rules-fixture.json).
         let unsentElsewhere: Set<String>
+        /// The same of those that were put in the bin and nothing else. If one gets there before the deletion, that isn't
+        /// built on it, and the note is in the bin again (row 7).
+        let binnedElsewhere: Set<String>
     }
 
     enum Line { case good, bad, closes, busy }
@@ -832,7 +835,7 @@ final class Household: @unchecked Sendable {
         server.change { state in
             state.before = { [unowned self] request in
                 acting("before \(request.name)", isRequest: true) {
-                    if request.isCommit, !hasMoved { leavesVersionOne() }
+                    if request.isCommit, !hasMoved { leavesVersionOne(member) }
                     return dropped(member)
                 } ?? nil
             }
@@ -943,9 +946,13 @@ final class Household: @unchecked Sendable {
     }
 
     /// Just before a commit. One that is refused does no harm: the same is done for the next.
-    private func leavesVersionOne() {
+    private func leavesVersionOne(_ mover: Member) {
         guard isFromBefore else { return }
-        do { try ends() } catch { failures.append("at the commit: \(error)") }
+        do {
+            try ends()
+            // The sync that a move begins with has fetched some too
+            mover.strays = try files(mover).stored
+        } catch { failures.append("at the commit: \(error)") }
     }
 
     private func isCommitted() {
@@ -1241,12 +1248,13 @@ final class Household: @unchecked Sendable {
 
     private func purged(_ name: String, _ member: Member, other: String? = nil) throws {
         let isIn = try member.device.sync.isJoined()
-        let unsentElsewhere = try members.filter { $0 !== member }.flatMap { one in
-            try notes(one) { "note \($0.id)" == name && $0.isMarkedUnsent && !$0.isOnlyLacked && !$0.onlyBinned }.compactMap(\.contentHash)
+        let elsewhere = try members.filter { $0 !== member }.flatMap { one in
+            try notes(one) { "note \($0.id)" == name && $0.isMarkedUnsent && !$0.isOnlyLacked }
         }
         purges.append(Purge(
             name: name, by: member.name, seen: states[name]?[member.name] ?? [], date: isIn ? nil : Date(), other: other,
-            unsentElsewhere: Set(unsentElsewhere)
+            unsentElsewhere: Set(elsewhere.filter { !$0.onlyBinned }.compactMap(\.contentHash)),
+            binnedElsewhere: Set(elsewhere.filter(\.onlyBinned).compactMap(\.contentHash))
         ))
     }
 
@@ -1271,13 +1279,14 @@ final class Household: @unchecked Sendable {
         let there = try onServer()
         return purges.compactMap { purge in
             let (modifiedAt, chain): (String, [String])
+            var isInBin = false
             switch there[purge.name] {
             case .note(let note):
                 if let other = purge.other, note.hashChain.contains(other) {
                     Self.count("allowed: back as the other side of the conflict that it was deleted in")
                     return nil
                 }
-                (modifiedAt, chain) = (note.modifiedAt, note.hashChain)
+                (modifiedAt, chain, isInBin) = (note.modifiedAt, note.hashChain, note.deleted)
             case .search(let search) where !search.deleted: (modifiedAt, chain) = (search.modifiedAt, search.hashChain)
             default: return nil
             }
@@ -1290,6 +1299,10 @@ final class Household: @unchecked Sendable {
             if purge.date != nil { unseen = unseen.filter { !$0.hasSuffix(Self.binned) } }
             if unseen.isEmpty, !purge.unsentElsewhere.isDisjoint(with: chain) {
                 Self.count("allowed: back from a device that held it as unsent when it was deleted")
+                return nil
+            }
+            if unseen.isEmpty, isInBin, !purge.binnedElsewhere.isDisjoint(with: chain) {
+                Self.count("allowed: back in the bin from a device that hadn't sent that it was put there")
                 return nil
             }
             if unseen.isEmpty { return "\(purge.name), deleted by \(purge.by), who had seen \(purge.seen), and there is \(there[purge.name]!)" }
