@@ -126,7 +126,7 @@ struct UnjoinedChangeTests {
             "deleted_at": "-", "version": "0", "word_wrap": "1", "syntax_language": "markdown", "show_preview": "0",
             "color": "-", "content_hash": "new", "parent_hash": "-", "hash_chain": "new", "needs_sync": "1", "sync_hash": "-",
             "local_deleted_at": "-", "from_inbox": "0", "only_binned": "0", "deleted_elsewhere": "0", "extra": "-",
-            "is_brought": "0", "lacked_token": "-", "lost_token": "-",
+            "is_brought": "0", "lacked_token": "-", "lost_token": "-", "twofold_token": "-",
         ].merging(fields) { $1 }
     }
 

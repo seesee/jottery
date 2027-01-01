@@ -233,7 +233,7 @@ struct JoinedChangeTests {
             "deleted_at": "-", "version": "0", "word_wrap": "1", "syntax_language": "markdown", "show_preview": "0",
             "color": "-", "content_hash": "token", "parent_hash": "-", "hash_chain": "token", "needs_sync": "1",
             "sync_hash": "-", "local_deleted_at": "-", "from_inbox": "0", "only_binned": "0", "deleted_elsewhere": "0",
-            "extra": "-", "is_brought": "0", "lacked_token": "-", "lost_token": "-",
+            "extra": "-", "is_brought": "0", "lacked_token": "-", "lost_token": "-", "twofold_token": "-",
         ].merging(fields) { $1 }
     }
 
@@ -1065,9 +1065,10 @@ struct ChangeSitesTests {
         "SealedArrivals+Joining.swift": [
             "UPDATE notes", "deletion.delete(db", "deletion.update(db", "note.update(db", "search.update(db",
         ],
-        // Before it, every item gets the token that it goes by, and in it a mark for what the account has
+        // Before it, every item gets the token that it goes by, and in it a mark for what the account has. One notes which
+        // token of a conflict stood for two states
         "SyncRepository+Joining.swift": [
-            "UPDATE \\(", "UPDATE \\(", "UPDATE \\(", "UPDATE notes", "UPDATE notes", "UPDATE saved_searches",
+            "UPDATE \\(", "UPDATE \\(", "UPDATE \\(", "UPDATE notes", "UPDATE notes", "UPDATE notes", "UPDATE saved_searches",
         ],
         // The first marks a note that the server has lost, under the token that it has
         "SealedSync+Push.swift": [

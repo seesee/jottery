@@ -626,8 +626,9 @@ struct SealedJoinItemsTests {
 
     /// How the other side of the conflict differs from this one, whose token it has but in an ordinary conflict.
     enum Replaced: CaseIterable, Sendable { case bin, file, text, ordinary }
-    /// When a third device that had this side's state has gone on from it, or sent the same as this one has.
-    enum Third: CaseIterable, Sendable { case asItJoins, onceIn, sameAsItJoins, sameOnceIn }
+    /// When a third device that had this side's state has gone on from it, or sent the same as this one has, or has deleted
+    /// the note and brought it back.
+    enum Third: CaseIterable, Sendable { case asItJoins, onceIn, sameAsItJoins, sameOnceIn, afterDeletingIt }
 
     /// Its token is in the chain of what the server has then, which says that somebody knew it. Under that token, they knew
     /// this side. A joining ends the old conflict and raises it again from what it pulls, and that must be known afterwards.
@@ -652,13 +653,18 @@ struct SealedJoinItemsTests {
                 if isSame || replaced == .file { try asHere(&$0) }
             }
         }
-        if third == .onceIn || third == .sameOnceIn {
+        if [.onceIn, .sameOnceIn, .afterDeletingIt].contains(third) {
             try device.plant(Self.id, hasOwnText ? "their text" : "base", chain: ["one", "zero"].map(SealedDevice.hash)) {
                 $0.attachments = try SealedDevice.named(files)
             }
             try await device.joins()
             #expect(try device.conflict(Self.id)?.serverContent == (hasOwnText ? "their text" : "base"))
-            try goesOn(["two", "one", "zero"])
+            if third == .afterDeletingIt {
+                try device.plantDeletion(Self.id, chain: ["gone", "one", "zero"].map(SealedDevice.hash))
+                try await device.synced()
+                #expect(try device.conflict(Self.id)?.serverDeletedForGoodAt != nil)
+            }
+            try goesOn(["two"] + (third == .afterDeletingIt ? ["gone"] : []) + ["one", "zero"])
         } else {
             try goesOn(["two", "one", "zero"])
             try await device.joins()
