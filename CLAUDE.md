@@ -402,7 +402,7 @@ git commit -m "i18n: translate VersionHistoryModal component"
 
 **CI Triggers:**
 - PRs to main → CI runs (validates before merge)
-- Direct pushes to main → only CodeQL runs (they should not happen)
+- Pushes to main → only CodeQL runs, and after a change of the Rust dependencies `rust-caches.yml` (direct pushes should not happen)
 - Tags (`v*`) → `build-multiarch.yml` runs every suite, then publishes
 - Manual trigger available via GitHub Actions UI
 - `test.yml`, `repo-checks.yml` and CodeQL run on every PR. The admin, server, TUI, iOS, webview-bundles, Docker and audit workflows only run on PRs that touch their paths (TESTING.md lists them). The Android workflow runs only when started by hand
