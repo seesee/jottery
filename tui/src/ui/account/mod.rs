@@ -6,6 +6,7 @@
 //! With a server that doesn't offer the new kind of sync none of it is ever shown.
 
 pub mod cards;
+pub mod command;
 pub mod health;
 pub mod input;
 mod job;
@@ -73,6 +74,8 @@ pub struct AccountState {
     /// The person has said so while something was under way
     may_quit: bool,
     last_key: Option<(KeyCode, Instant)>,
+    /// For a command, nothing begins that it isn't about
+    is_command: bool,
 }
 
 impl AccountState {
@@ -360,7 +363,7 @@ fn stored_need(app: &App, is_offline: bool) -> Need {
 /// What this device had begun goes on by itself, unless the person had stopped it.
 fn go_on_after_unlock(app: &mut App) {
     let Need::Unfinished { purpose, .. } = app.account.need else { return };
-    if app.account.job.is_some() || app.account.moving.is_some() || app.is_editing() || has_answered(app, Answer::MoveStopped) {
+    if app.account.is_command || app.account.job.is_some() || app.account.moving.is_some() || app.is_editing() || has_answered(app, Answer::MoveStopped) {
         return;
     }
     if let Some(password) = app.unlock_password.clone() {

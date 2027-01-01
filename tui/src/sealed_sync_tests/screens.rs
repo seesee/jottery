@@ -15,13 +15,17 @@ use super::joining::vault::old_device;
 use super::keys::{opens, set_local_password, wrap_for};
 use super::moving::{account_of, has_synced, lines, once, set, texts_of, NewWorld, OldWorld, COMMIT, ITEMS};
 use super::server::{Answer as Reply, FakeServer, Seen};
+use crate::api::SessionClient;
 use crate::change_tests::vault::token;
 use crate::repository::account_answers::{AccountAnswers, Answer};
 use crate::db::Database;
 use crate::sealed_sync::lock::while_a_note_is_open;
 use crate::test_support::{database_password, made_up, text_of};
+use crate::sealed_move::MovePurpose;
+use crate::ui::account::command::{self, Options, Password};
 use crate::ui::account::{cards, holds_syncs, MoveView, Screen};
 use crate::ui::app::App;
+use crate::ui::operations::sync::perform_sync;
 use crate::ui::operations::{auth, settings};
 use crate::ui::state::AppState;
 
@@ -187,7 +191,7 @@ fn upgraded(password: &str) -> (Account, Device) {
     (account, device)
 }
 
-fn has(device: &Device, answer: Answer) -> bool {
+fn has_answer(device: &Device, answer: Answer) -> bool {
     AccountAnswers::new(device.conn()).has(&device.account.user_id, answer).unwrap()
 }
 
@@ -216,7 +220,7 @@ fn the_upgrade_is_offered_once_and_then_only_in_settings() {
     assert!(person.app(|app| app.all_notes().len()) == 1, "today's sync goes on");
 
     person.key('u').reads("upgrade.body").reads("upgrade.old_version").choose(&say("later"));
-    assert!(person.screen_is(None) && has(&world.device, Answer::OfferPutOff));
+    assert!(person.screen_is(None) && has_answer(&world.device, Answer::OfferPutOff));
     person.reads_nothing_of("upgrade.title").settings().reads("upgrade.title");
     person.lock().unlock().reads_nothing_of("upgrade.title");
     lines(&world.server);
@@ -245,7 +249,7 @@ fn a_device_that_never_synced_is_warned_and_an_enter_too_many_upgrades_nothing()
     let person = Person::at(&world.device);
     person.unlock().key('u').reads("upgrade.never_synced");
     person.press(KeyCode::Enter);
-    assert!(person.screen_is(None) && has(&world.device, Answer::OfferPutOff), "the safe one comes first");
+    assert!(person.screen_is(None) && has_answer(&world.device, Answer::OfferPutOff), "the safe one comes first");
     person.settings().key('u').choose(&say("upgrade.go_ahead")).reads("upgrade.body");
 }
 
@@ -259,7 +263,7 @@ fn what_cannot_be_converted_is_shown_and_stays_behind_only_by_its_own_button() {
     assert!(!world.device.sealed().is_joined().unwrap());
     // Enter alone agrees to nothing
     person.press(KeyCode::Enter).reads("stop.cancelled.title");
-    assert!(has(&world.device, Answer::MoveStopped) && !world.device.sealed().is_joined().unwrap());
+    assert!(has_answer(&world.device, Answer::MoveStopped) && !world.device.sealed().is_joined().unwrap());
 
     // What is new since is marked as such
     person.choose(&say("carry_on")).enter(database_password());
@@ -335,7 +339,7 @@ fn a_move_goes_on_after_an_unlock_unless_it_was_stopped() {
     // It can be given up, and the offer comes back
     person.key('u').choose(&say("move.give_up")).reads("move.gave_up").choose(&say("close"));
     assert_eq!(super::moving::move_id_of(&world.device), None);
-    assert!(!has(&world.device, Answer::MoveStopped));
+    assert!(!has_answer(&world.device, Answer::MoveStopped));
     person.reads("upgrade.title");
 }
 
@@ -453,6 +457,21 @@ fn a_new_password_is_said_to_have_changed_although_the_key_was_not() {
     person.enter(&new).enter(&new).reads("stop.offline.title").reads("move.password_changed");
     person.choose(&say("close"));
     person.app(|app| assert!(auth::verify_password(app, &new).unwrap()));
+}
+
+#[test]
+fn a_new_key_for_an_account_with_another_password_calls_a_wrong_one_wrong() {
+    let theirs = made_up();
+    let world = new_world();
+    let person = Person::at(&world.device);
+    person.unlock().settings().key('K').enter(database_password());
+    // Another device has changed it meanwhile
+    wrap_for(&world.account, &theirs, 2);
+    person.choose(&say("replace.keep")).reads("move.account_password").reads_nothing_of("join.wrong");
+    person.enter(&made_up()).reads("move.account_password").reads("join.wrong");
+    person.press(KeyCode::Esc).key('u').reads("join.wrong");
+    person.enter(&theirs).reads("move.replace_done");
+    assert!(opens(&world.moved(), &theirs) || opens(&world.moved(), database_password()));
 }
 
 // ---------------------------------------------------------------- The server's state
@@ -606,4 +625,209 @@ fn quitting_in_the_middle_asks_once_and_goes_on_the_next_time() {
         app.wait_for_sync(Duration::from_secs(10));
         assert!(matches!(app.account.moving.as_ref().unwrap().view, MoveView::Running { .. }));
     });
+}
+
+// ---------------------------------------------------------------- The commands
+
+/// Somebody at a terminal, or nobody at the end of a pipe
+#[derive(Default)]
+struct Typist {
+    passwords: Vec<String>,
+    /// None for nobody
+    agrees: Option<bool>,
+    said: String,
+    warned: String,
+}
+
+impl command::Person for Typist {
+    fn say(&mut self, line: &str) {
+        self.said += &format!("{line}\n");
+    }
+    fn warn(&mut self, line: &str) {
+        self.warned += &format!("{line}\n");
+    }
+    fn progress(&mut self, _: &str) {}
+    fn password(&mut self, prompt: &str) -> anyhow::Result<Option<Password>> {
+        self.warned += &format!("{prompt}\n");
+        Ok((!self.passwords.is_empty()).then(|| Password::new(self.passwords.remove(0))))
+    }
+    fn agrees(&mut self, _: &str) -> anyhow::Result<Option<bool>> {
+        Ok(self.agrees)
+    }
+    fn wait(&mut self) {}
+}
+
+fn run_command(device: &Device, purpose: MovePurpose, options: Options, typist: &mut Typist) -> bool {
+    set_local_password(device, database_password());
+    let (path, key) = (device.vault.borrow().path(), device.key);
+    let db = Database::open_another(&path, database_password()).unwrap();
+    let mut app = App::headless(path, db, key).unwrap();
+    app.settings.sync_enabled = true;
+    command::run(&mut app, purpose, Password::new(database_password().to_string()), options, typist).unwrap()
+}
+
+const YES: Options = Options { yes: true, leave_behind: false, keep_copies: false, take_over: false, new_password: false };
+
+#[track_caller]
+fn has(text: &str, key: &str) {
+    let wanted = say(key);
+    assert!(text.contains(wanted.split("%{").next().unwrap()), "{key} isn't there:\n{text}");
+}
+
+#[test]
+fn upgrade_sync_says_what_it_does_and_begins_only_with_a_yes() {
+    let world = old_world();
+    for agrees in [None, Some(false)] {
+        let mut typist = Typist { agrees, ..Typist::default() };
+        assert!(!run_command(&world.device, MovePurpose::Upgrade, Options::default(), &mut typist));
+        has(&typist.said, "upgrade.body");
+        has(&typist.said, "upgrade.old_version");
+        assert_eq!(typist.warned.contains(&say("cli.need_yes")), agrees.is_none());
+        assert!(!lines(&world.server).iter().any(|line| line.contains("vault/next")));
+    }
+    let mut typist = Typist { agrees: Some(true), ..Typist::default() };
+    assert!(run_command(&world.device, MovePurpose::Upgrade, Options::default(), &mut typist));
+    has(&typist.said, "move.upgrade_done");
+    assert_eq!(texts_of(&world.account()), set(["note groceries"]));
+
+    let mut typist = Typist::default();
+    assert!(run_command(&world.device, MovePurpose::Upgrade, Options::default(), &mut typist), "it is done already");
+    has(&typist.said, "stop.already_moved.title");
+}
+
+#[test]
+fn upgrade_sync_leaves_nothing_behind_without_its_own_flag() {
+    let world = old_world();
+    world.there("note", &id(2), "", json!({ "content": "nothing that opens" }));
+    let mut typist = Typist::default();
+    assert!(!run_command(&world.device, MovePurpose::Upgrade, YES, &mut typist));
+    has(&typist.warned, "left.reason.unreadable");
+    has(&typist.warned, "cli.leave_behind");
+    assert!(!world.device.sealed().is_joined().unwrap() && has_answer(&world.device, Answer::MoveStopped));
+
+    assert!(run_command(&world.device, MovePurpose::Upgrade, Options { leave_behind: true, ..YES }, &mut Typist::default()));
+    assert_eq!(texts_of(&world.account()), set(["note groceries"]));
+}
+
+#[test]
+fn a_command_whose_commit_got_lost_says_so_and_finishes_the_next_time() {
+    let world = old_world();
+    are_down(&world.server, COMMIT);
+    let mut typist = Typist::default();
+    assert!(!run_command(&world.device, MovePurpose::Upgrade, YES, &mut typist));
+    has(&typist.warned, "move.may_be_done");
+    has(&typist.warned, "cli.again");
+    assert!(!typist.warned.contains(&say("move.stopped")));
+    world.server.behave();
+    assert!(run_command(&world.device, MovePurpose::Upgrade, YES, &mut Typist::default()));
+}
+
+#[test]
+fn replace_key_changes_the_password_only_if_it_was_typed_twice_and_asks_for_the_account_s_no_more_than_three_times() {
+    let world = new_world();
+    let (new, options) = (made_up(), Options { new_password: true, ..YES });
+    let mut typist = Typist { passwords: vec![new.clone(), made_up()], ..Typist::default() };
+    assert!(!run_command(&world.device, MovePurpose::ReplaceKey, options, &mut typist));
+    assert!(typist.warned.contains(&*t!("password.change_mismatch")));
+    assert!(opens(&world.account, database_password()));
+
+    wrap_for(&world.account, &new, 2);
+    let mut typist = Typist { passwords: (0..9).map(|_| made_up()).collect(), ..Typist::default() };
+    assert!(!run_command(&world.device, MovePurpose::ReplaceKey, YES, &mut typist));
+    has(&typist.warned, "join.wrong");
+    assert_eq!(typist.passwords.len(), 6);
+    assert!(opens(&world.account, &new), "nothing was replaced");
+
+    let mut typist = Typist { passwords: vec![new.clone()], ..Typist::default() };
+    assert!(run_command(&world.device, MovePurpose::ReplaceKey, YES, &mut typist));
+    has(&typist.said, "move.replace_done");
+}
+
+#[test]
+fn a_command_that_cannot_run_names_what_settles_it() {
+    let (_, joining) = upgraded(&made_up());
+    let old = old_world();
+    let off = old_world();
+    off.server.store().is_switched_off = true;
+    let cases = [
+        (&joining, MovePurpose::Upgrade, "join.title", "cli.settle"),
+        (&old.device, MovePurpose::ReplaceKey, "cli.can_upgrade", "cli.can_upgrade"),
+        (&off.device, MovePurpose::Upgrade, "stop.switched_off.title", "stop.switched_off.body"),
+    ];
+    for (device, purpose, why, way) in cases {
+        let mut typist = Typist::default();
+        assert!(!run_command(device, purpose, YES, &mut typist), "{why}");
+        has(&typist.warned, why);
+        has(&typist.warned, way);
+    }
+}
+
+/// What `jottery sync` does and says, and whether it has synced
+fn sync_command(device: &Device) -> (bool, String) {
+    set_local_password(device, database_password());
+    let (path, key) = (device.vault.borrow().path(), device.key);
+    let db = Database::open_another(&path, database_password()).unwrap();
+    let mut app = App::headless(path, db, key).unwrap();
+    command::prepare(&mut app, &Password::new(database_password().to_string()));
+    let has_synced = perform_sync(&mut app, false).is_ok();
+    (has_synced, command::after_sync(&app, has_synced).join("\n"))
+}
+
+#[test]
+fn jottery_sync_syncs_as_before_and_names_the_upgrade_or_says_what_keeps_it_from_syncing() {
+    let world = old_world();
+    let (has_synced, said) = sync_command(&world.device);
+    assert!(has_synced && !said.contains('\n') && said.contains("jottery upgrade-sync"), "{said}");
+    assert_eq!(world.device.text(&id(1)), "groceries");
+
+    // Begun and not finished, it's no business of a sync to go on with it
+    world.server.before(|seen| seen.is(ITEMS).then(Reply::lost));
+    assert!(!run_command(&world.device, MovePurpose::Upgrade, YES, &mut Typist::default()));
+    world.server.behave();
+    lines(&world.server);
+    let (_, said) = sync_command(&world.device);
+    assert!(said.contains("jottery upgrade-sync"), "{said}");
+    assert!(!lines(&world.server).iter().any(|line| line.contains(ITEMS)));
+
+    // The password that opens the vault is tried on the account
+    let (_, device) = upgraded(database_password());
+    assert_eq!(sync_command(&device), (true, String::new()));
+    assert_eq!(device.text(&id(1)), "from elsewhere");
+
+    let (_, device) = upgraded(&made_up());
+    let (has_synced, said) = sync_command(&device);
+    assert!(!has_synced);
+    has(&said, "join.title");
+    has(&said, "cli.settle");
+
+    let world = old_world();
+    world.server.store().is_switched_off = true;
+    assert_eq!(sync_command(&world.device), (true, String::new()));
+}
+
+#[test]
+fn deleting_the_server_s_notes_names_the_highest_generation_seen_if_the_account_takes_one() {
+    let server = FakeServer::new();
+    let account = server.account();
+    for (seen_generation, is_taken) in [(0, true), (7, true), (7, false)] {
+        server.before(move |seen| {
+            if seen.line().contains("user/login") {
+                return Some(Reply::json(json!({ "sessionId": "session", "expiresAt": "2031-01-01T00:00:00Z" })));
+            }
+            let is_refused = !is_taken && seen.json().get("atLeastGeneration").is_some();
+            Some(if is_refused { Reply::refused(400) } else { Reply::bytes(204, Vec::new()) })
+        });
+        server.seen();
+        let password = made_up();
+        SessionClient::login(&account.endpoint, "someone@example.com", &password).unwrap().delete_all_notes(&password, seen_generation).unwrap();
+        let bodies: Vec<_> = server.seen().iter().skip(1).map(Seen::json).collect();
+        let named = json!({ "currentPassword": password, "atLeastGeneration": seen_generation });
+        let bare = json!({ "currentPassword": password });
+        let wanted = match (seen_generation, is_taken) {
+            (0, _) => vec![bare],
+            (_, true) => vec![named],
+            (_, false) => vec![named, bare],
+        };
+        assert_eq!(bodies, wanted);
+    }
 }

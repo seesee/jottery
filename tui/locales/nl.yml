@@ -1156,6 +1156,23 @@ account_sync:
   note_open:
     title: "Sluit eerst de notitie"
     body: "Er is een notitie open, hier of in een ander venster van Jottery. Sluit die en probeer het opnieuw."
+  cli:
+    can_upgrade: "Je gesynchroniseerde notities kunnen worden omgezet. Voer daarvoor uit: %{command}"
+    settle: "Start jottery zonder opdracht om dit te regelen."
+    carry_on: "Doorgaan?"
+    need_yes: "Er is niets gedaan, want hier kan niemand iets worden gevraagd. Voeg --yes toe om zonder vraag te beginnen."
+    again: "Voer dezelfde opdracht opnieuw uit om door te gaan."
+    leave_behind: "Er is niets overgezet. Voeg --leave-behind toe om deze achter te laten."
+    keep_copies: "Voeg ook --keep-copies toe om kopieën te bewaren van de notities waarbij dat kan."
+    take_over: "Voeg --take-over toe om het over te nemen."
+    yes_help: "Beginnen zonder te vragen. Dit stemt er niet mee in iets achter te laten"
+    leave_behind_help: "Achterlaten wat niet kan worden omgezet"
+    keep_copies_help: "Kopieën bewaren van de notities daaronder waarbij dat kan"
+    take_over_help: "Overnemen van een ander apparaat dat is gestopt"
+    new_password_help: "Een nieuw notitiewachtwoord voor de sleutel kiezen. Het ontgrendelt daarna ook dit apparaat"
+    run: "Voer dit uit om verder te gaan: %{command}"
+    upgrade_about: "Zet je gesynchroniseerde notities om, voor al je apparaten"
+    replace_about: "Vervang de versleutelingssleutel van je gesynchroniseerde notities"
   behind_command: "Voer dit uit om ze te verwijderen: %{command}"
   help:
     account: "Tonen wat je gesynchroniseerde notities van je nodig hebben"

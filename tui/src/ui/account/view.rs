@@ -77,6 +77,8 @@ pub struct View {
     pub rows: Vec<Row>,
     /// What came of a button, or what kept it from that. It stays in sight
     pub notice: Vec<Row>,
+    /// What is wrong with what was typed
+    pub problem: Option<String>,
     /// What is typed in each, hidden
     pub fields: Vec<String>,
     /// Something to tick, and whether it is
@@ -185,7 +187,10 @@ pub fn build(app: &App) -> Option<View> {
             .escape(Deed::Later),
         Screen::Upgrade => upgrade(app),
         Screen::CarryOn { purpose, may_be_done } => carry_on(*purpose, *may_be_done),
-        Screen::Move => moving(app, app.account.moving.as_ref()?, dialog),
+        Screen::Move => {
+            let now = app.account.moving.as_ref()?;
+            View { problem: wrong_before(&now.view), ..moving(app, now, dialog) }
+        }
         Screen::Password => password(app),
         Screen::UseOwn { is_in } => match app.account.joining {
             Some(joining) => getting(joining),
@@ -228,6 +233,7 @@ pub fn build(app: &App) -> Option<View> {
                 .escape(Deed::Close)
         }
     };
+    view.problem = dialog.problem.clone().or(view.problem);
     if let Some(stop) = &dialog.stop {
         view.notice.push(Row { text: stop.title.clone(), tone: Tone::Bad, ..Row::default() });
         view.notice.push(Row { text: stop.body.clone(), ..Row::default() });
@@ -385,6 +391,14 @@ fn known_text(known: Known) -> String {
         Known::Kept => "move.stopped",
         Known::NotGivenUp => "move.not_given_up",
     })
+}
+
+/// Of a password that a move had taken. It stays so until another is given
+fn wrong_before(view: &MoveView) -> Option<String> {
+    match view {
+        MoveView::Password { is_account, was_wrong: true } => Some(say(if *is_account { "join.wrong" } else { "join.wrong_here" })),
+        _ => None,
+    }
 }
 
 fn moving(app: &App, moving: &Moving, dialog: &Dialog) -> View {

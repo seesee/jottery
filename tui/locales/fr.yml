@@ -1156,6 +1156,23 @@ account_sync:
   note_open:
     title: "Fermez d'abord la note"
     body: "Une note est ouverte, ici ou dans une autre fenêtre de Jottery. Fermez-la, puis réessayez."
+  cli:
+    can_upgrade: "Vos notes synchronisées peuvent être mises à niveau. Pour cela, exécutez : %{command}"
+    settle: "Démarrez jottery sans commande pour régler cela."
+    carry_on: "Continuer ?"
+    need_yes: "Rien n'a été fait, car il n'y a personne à interroger ici. Ajoutez --yes pour commencer sans question."
+    again: "Exécutez à nouveau la même commande pour continuer."
+    leave_behind: "Rien n'a été basculé. Ajoutez --leave-behind pour laisser ceci de côté."
+    keep_copies: "Ajoutez aussi --keep-copies pour garder des copies des notes qui le permettent."
+    take_over: "Ajoutez --take-over pour prendre le relais."
+    yes_help: "Commencer sans demander. N'accepte pas de laisser quoi que ce soit de côté"
+    leave_behind_help: "Laisser de côté ce qui ne peut pas être converti"
+    keep_copies_help: "Garder des copies de celles de ces notes qui le permettent"
+    take_over_help: "Prendre le relais d'un autre appareil qui s'est arrêté"
+    new_password_help: "Choisir un nouveau mot de passe des notes pour la clé. Il déverrouille aussi cet appareil ensuite"
+    run: "Pour continuer, exécutez : %{command}"
+    upgrade_about: "Mettre à niveau vos notes synchronisées, pour tous les appareils"
+    replace_about: "Remplacer la clé de chiffrement de vos notes synchronisées"
   behind_command: "Pour les supprimer, exécutez : %{command}"
   help:
     account: "Afficher ce que vos notes synchronisées attendent de vous"

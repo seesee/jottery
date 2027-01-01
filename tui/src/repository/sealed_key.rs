@@ -107,7 +107,6 @@ impl SealedSyncRepository<'_> {
     }
 
     /// The highest generation this device has ever seen of an account, 0 for none.
-    #[allow(dead_code)] // For deleting the server's notes, which names it
     pub fn seen_generation(&self, user_id: &str) -> Result<u64> {
         Ok(self.known_account(user_id)?.highest_generation)
     }

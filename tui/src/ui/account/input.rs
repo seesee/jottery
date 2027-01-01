@@ -123,7 +123,7 @@ fn own_password(app: &mut App) -> Option<Password> {
     }
 }
 
-fn perform(app: &mut App, deed: Deed) {
+pub(super) fn perform(app: &mut App, deed: Deed) {
     match deed {
         Deed::Close => close(app),
         Deed::Later => {

@@ -1156,6 +1156,23 @@ account_sync:
   note_open:
     title: "Schließen Sie zuerst die Notiz"
     body: "Eine Notiz ist geöffnet, hier oder in einem anderen Fenster von Jottery. Schließen Sie sie, und versuchen Sie es dann erneut."
+  cli:
+    can_upgrade: "Ihre synchronisierten Notizen können umgestellt werden. Führen Sie dazu aus: %{command}"
+    settle: "Starten Sie jottery ohne Befehl, um das zu klären."
+    carry_on: "Fortfahren?"
+    need_yes: "Es wurde nichts getan, da hier niemand gefragt werden kann. Mit --yes beginnt es ohne Rückfrage."
+    again: "Führen Sie denselben Befehl erneut aus, um fortzufahren."
+    leave_behind: "Es wurde nichts umgeschaltet. Mit --leave-behind lassen Sie das hier zurück."
+    keep_copies: "Mit --keep-copies behalten Sie zusätzlich Kopien der Notizen, bei denen das geht."
+    take_over: "Mit --take-over übernehmen Sie."
+    yes_help: "Ohne Rückfrage beginnen. Das stimmt nicht zu, etwas zurückzulassen"
+    leave_behind_help: "Zurücklassen, was nicht umgestellt werden kann"
+    keep_copies_help: "Kopien der Notizen darunter behalten, bei denen das geht"
+    take_over_help: "Von einem anderen Gerät übernehmen, das aufgehört hat"
+    new_password_help: "Ein neues Notizen-Passwort für den Schlüssel wählen. Es entsperrt dann auch dieses Gerät"
+    run: "Zum Fortfahren ausführen: %{command}"
+    upgrade_about: "Ihre synchronisierten Notizen für alle Geräte umstellen"
+    replace_about: "Den Verschlüsselungsschlüssel Ihrer synchronisierten Notizen ersetzen"
   behind_command: "Zum Löschen führen Sie aus: %{command}"
   help:
     account: "Zeigen, was Ihre synchronisierten Notizen von Ihnen brauchen"

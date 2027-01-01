@@ -1156,6 +1156,23 @@ account_sync:
   note_open:
     title: "请先关闭笔记"
     body: "有笔记正处于打开状态，在此处或 Jottery 的另一个窗口中。请关闭它，然后重试。"
+  cli:
+    can_upgrade: "您已同步的笔记可以升级。请运行：%{command}"
+    settle: "请不带命令启动 jottery 来处理此事。"
+    carry_on: "继续吗？"
+    need_yes: "此处无法询问，因此未做任何操作。添加 --yes 可不经询问直接开始。"
+    again: "请再次运行同一命令以继续。"
+    leave_behind: "没有切换任何内容。添加 --leave-behind 可将这些内容留下。"
+    keep_copies: "再添加 --keep-copies 可为其中允许的笔记保留副本。"
+    take_over: "添加 --take-over 可接手。"
+    yes_help: "不经询问直接开始。这并不表示同意留下任何内容"
+    leave_behind_help: "留下无法转换的内容"
+    keep_copies_help: "为其中允许的笔记保留副本"
+    take_over_help: "从另一台已停止的设备接手"
+    new_password_help: "为密钥选择新的笔记密码。此后也用它解锁此设备"
+    run: "要继续，请运行：%{command}"
+    upgrade_about: "为所有设备升级已同步的笔记"
+    replace_about: "更换已同步笔记的加密密钥"
   behind_command: "要删除它们，请运行：%{command}"
   help:
     account: "显示已同步的笔记需要您做什么"

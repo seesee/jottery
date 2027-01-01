@@ -23,8 +23,6 @@ mod sealed_convert;
 mod sealed_fixtures;
 mod sealed_items;
 mod sealed_join_rules;
-// Until the interface moves an account
-#[allow(dead_code)]
 mod sealed_move;
 mod sealed_replies;
 mod sealed_sync;
@@ -50,7 +48,7 @@ use std::path::{Path, PathBuf};
 use std::fs::OpenOptions;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::env;
 use tracing::info;
 use zeroize::{Zeroize, Zeroizing};
@@ -60,6 +58,7 @@ use db::Database;
 use models::{Note, get_note_title, get_regular_tags};
 use repository::{NoteRepository, sync::SyncRepository};
 use terminal_text::{errln, outln};
+use ui::account::command::{self, Person};
 use ui::{App, EventHandler, Tui};
 
 /// A password a command was given or asked for. It is wiped when the command is done
@@ -148,6 +147,20 @@ fn build_translated_cli() -> clap::Command {
         sub.about(t!("cli.sync_about").to_string())
             .mut_arg("password", |a| a.help(t!("cli.password_decrypt_help").to_string()))
     });
+
+    for (name, about) in [("upgrade-sync", "account_sync.cli.upgrade_about"), ("replace-key", "account_sync.cli.replace_about")] {
+        cmd = cmd.mut_subcommand(name, |sub| {
+            let sub = sub.about(t!(about).to_string())
+                .mut_arg("yes", |a| a.help(t!("account_sync.cli.yes_help").to_string()))
+                .mut_arg("leave_behind", |a| a.help(t!("account_sync.cli.leave_behind_help").to_string()))
+                .mut_arg("keep_copies", |a| a.help(t!("account_sync.cli.keep_copies_help").to_string()))
+                .mut_arg("take_over", |a| a.help(t!("account_sync.cli.take_over_help").to_string()));
+            if name == "replace-key" {
+                return sub.mut_arg("new_password", |a| a.help(t!("account_sync.cli.new_password_help").to_string()));
+            }
+            sub
+        });
+    }
 
     cmd = cmd.mut_subcommand("register-user", |sub| {
         sub.about(t!("cli.register_user_about").to_string())
@@ -380,6 +393,20 @@ enum Commands {
         /// Password for decryption (will prompt if not provided)
         #[arg(short, long)]
         password: Option<String>,
+    },
+    /// Upgrade your synced notes, for every device
+    UpgradeSync {
+        #[command(flatten)]
+        answers: MoveAnswers,
+    },
+    /// Replace the encryption key of your synced notes
+    ReplaceKey {
+        #[command(flatten)]
+        answers: MoveAnswers,
+
+        /// Choose a new notes password for the key
+        #[arg(long)]
+        new_password: bool,
     },
     /// Register a new user account on the server
     RegisterUser {
@@ -742,6 +769,109 @@ fn open_editor(initial_content: &str) -> Result<String> {
     Ok(content)
 }
 
+/// What an upgrade or a new key would ask, answered before.
+#[derive(clap::Args)]
+struct MoveAnswers {
+    /// Begin without asking
+    #[arg(long)]
+    yes: bool,
+
+    /// Leave behind what can't be converted
+    #[arg(long)]
+    leave_behind: bool,
+
+    /// Keep copies of those notes among it that can have one
+    #[arg(long, requires = "leave_behind")]
+    keep_copies: bool,
+
+    /// Take over from another device that has stopped
+    #[arg(long)]
+    take_over: bool,
+}
+
+/// Whoever runs a command, at a terminal or through a pipe.
+struct AtTerminal {
+    /// A line about the progress stands there, to be written over
+    has_progress: bool,
+}
+
+impl AtTerminal {
+    fn clear(&mut self) {
+        if std::mem::take(&mut self.has_progress) {
+            eprint!("\r\x1b[K");
+        }
+    }
+}
+
+impl Person for AtTerminal {
+    fn say(&mut self, line: &str) {
+        self.clear();
+        outln!("{line}");
+    }
+
+    fn warn(&mut self, line: &str) {
+        self.clear();
+        errln!("{line}");
+    }
+
+    fn progress(&mut self, line: &str) {
+        self.clear();
+        if line.is_empty() || !io::stderr().is_terminal() {
+            return;
+        }
+        // One that wraps couldn't be written over
+        let width = crossterm::terminal::size().map_or(80, |(width, _)| width as usize);
+        eprint!("{}", ui::helpers::truncate_to_width(&terminal_text::sanitise_for_terminal(line), width.saturating_sub(1)));
+        self.has_progress = true;
+    }
+
+    fn password(&mut self, prompt: &str) -> Result<Option<Password>> {
+        self.clear();
+        if let Some(password) = password_from_stdin()? {
+            // Nothing more to read gives an empty one
+            return Ok(Some(password).filter(|password| !password.is_empty()));
+        }
+        if !io::stdin().is_terminal() {
+            return Ok(None);
+        }
+        eprint!("{}: ", terminal_text::sanitise_for_terminal(prompt.trim_end_matches([':', ' '])));
+        Ok(Some(Zeroizing::new(rpassword::read_password()?)))
+    }
+
+    fn agrees(&mut self, question: &str) -> Result<Option<bool>> {
+        self.clear();
+        if PASSWORD_ON_STDIN.load(Ordering::Relaxed) || !io::stdin().is_terminal() {
+            return Ok(None);
+        }
+        eprint!("{question} [y/N] ");
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer).context("Failed to read the answer")?;
+        Ok(Some(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes")))
+    }
+
+    fn wait(&mut self) {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+/// Run `jottery upgrade-sync` or `jottery replace-key`. Returns whether it's done.
+fn run_move_command(db_path: &Path, purpose: sealed_move::MovePurpose, options: command::Options) -> Result<bool> {
+    // A new key is only for whoever knows the password, so a remembered one doesn't do for it
+    let password = match purpose {
+        sealed_move::MovePurpose::Upgrade => get_password(None, db_path)?,
+        sealed_move::MovePurpose::ReplaceKey => required_password(None)?,
+    };
+    let db = Database::open(db_path, &password).context("Failed to open database. Check your password.")?;
+    let key = derive_key_from_db(&db, &password)?;
+    if !SyncRepository::new(db.connection()).get_metadata()?.is_some_and(|metadata| metadata.sync_enabled) {
+        anyhow::bail!("{}", t!("sync.no_api_key"));
+    }
+    let mut app = App::headless(db_path.to_path_buf(), db, *key)?;
+    ui::operations::notes::load_notes(&mut app)?;
+    app.enable_background_sync();
+    command::run(&mut app, purpose, password, options, &mut AtTerminal { has_progress: false })
+}
+
 /// Which server, user and password an account command is for.
 #[derive(clap::Args)]
 struct AccountLogin {
@@ -811,21 +941,37 @@ enum ColoursAction {
     },
 }
 
+/// An account that somebody has signed in to for a command
+struct Portal {
+    session: api::SessionClient,
+    email: String,
+    password: Password,
+    /// The highest generation that this vault has seen of the account, 0 for none, or if it wasn't asked for
+    /// the server
+    seen_generation: u64,
+}
+
 /// Sign in for an account command.
 fn portal_session(
     login: AccountLogin,
     db_path: &Path,
     allow_insecure_http: bool,
-) -> Result<(api::SessionClient, String, Password)> {
+) -> Result<Portal> {
+    let mut seen_generation = 0;
     let server = match login.server {
         Some(server) => server,
         None => {
             let password = get_password(None, db_path)?;
             let db = Database::open(db_path, &password).context("Failed to open database")?;
-            match SyncRepository::new(db.connection()).get_metadata()? {
+            let server = match SyncRepository::new(db.connection()).get_metadata()? {
                 Some(metadata) if !metadata.sync_endpoint.is_empty() => metadata.sync_endpoint,
                 _ => anyhow::bail!("No server specified and no sync endpoint configured. Use --server."),
+            };
+            let sealed = repository::sealed::SealedSyncRepository::new(db.connection());
+            if let Some(user_id) = sealed.user_id()? {
+                seen_generation = sealed.seen_generation(&user_id)?;
             }
+            server
         }
     };
     api::require_safe_endpoint(&server, allow_insecure_http)?;
@@ -834,7 +980,7 @@ fn portal_session(
     let session = api::SessionClient::login(&server, &login.email, &password)
         .context("Failed to login to server")?;
 
-    Ok((session, login.email, password))
+    Ok(Portal { session, email: login.email, password, seen_generation })
 }
 
 /// Ask for the account's email address before something that can't be undone. It isn't
@@ -854,7 +1000,7 @@ fn confirm_with_email(question: &str, email: &str) -> Result<()> {
 fn run_account_command(action: AccountAction, db_path: &Path, allow_insecure_http: bool) -> Result<()> {
     match action {
         AccountAction::Info { login } => {
-            let (session, _, _) = portal_session(login, db_path, allow_insecure_http)?;
+            let Portal { session, .. } = portal_session(login, db_path, allow_insecure_http)?;
             let info = session.account_info()?;
 
             let used_mb = format!("{:.1}", info.storage_used_bytes as f64 / (1024.0 * 1024.0));
@@ -866,13 +1012,13 @@ fn run_account_command(action: AccountAction, db_path: &Path, allow_insecure_htt
             }
         }
         AccountAction::DeleteNotes { login } => {
-            let (session, email, password) = portal_session(login, db_path, allow_insecure_http)?;
+            let Portal { session, email, password, seen_generation } = portal_session(login, db_path, allow_insecure_http)?;
             confirm_with_email(&t!("account.confirm_delete_notes"), &email)?;
-            session.delete_all_notes(&password)?;
+            session.delete_all_notes(&password, seen_generation)?;
             outln!("✓ {}", t!("account.notes_deleted"));
         }
         AccountAction::Delete { login } => {
-            let (session, email, password) = portal_session(login, db_path, allow_insecure_http)?;
+            let Portal { session, email, password, .. } = portal_session(login, db_path, allow_insecure_http)?;
             confirm_with_email(&t!("account.confirm_delete"), &email)?;
             session.delete_account(&password)?;
             outln!("✓ {}", t!("account.deleted"));
@@ -1037,10 +1183,11 @@ fn reset_vault(db_path: &Path, confirmed: bool) -> Result<()> {
 }
 
 /// Sync from the CLI, the same way the TUI does: a push and a full pull.
-fn perform_cli_sync(db_path: &Path, db: Database, key: [u8; 32]) -> Result<(App, ui::operations::sync::SyncOutcome)> {
+fn perform_cli_sync(db_path: &Path, db: Database, key: [u8; 32], password: &Password) -> Result<(App, Result<ui::operations::sync::SyncOutcome>)> {
     let mut app = App::headless(db_path.to_path_buf(), db, key)?;
     ui::operations::notes::load_notes(&mut app)?;
-    let outcome = ui::operations::sync::perform_sync(&mut app, false)?;
+    command::prepare(&mut app, password);
+    let outcome = ui::operations::sync::perform_sync(&mut app, false);
     Ok((app, outcome))
 }
 
@@ -1261,7 +1408,6 @@ fn run() -> Result<()> {
             let key = derive_key_from_db(&db, &password)?;
 
             // Check if content is being piped in
-            use std::io::IsTerminal;
             let content = if !io::stdin().is_terminal() {
                 // Reading from pipe
                 let mut buffer = String::new();
@@ -1300,7 +1446,7 @@ fn run() -> Result<()> {
             if let Ok(Some(metadata)) = metadata {
                 if metadata.sync_enabled {
                     outln!("{} {}...", t!("sync.pushing"), metadata.sync_endpoint);
-                    match perform_cli_sync(&db_path, db, *key) {
+                    match perform_cli_sync(&db_path, db, *key, &password).and_then(|(app, outcome)| Ok((app, outcome?))) {
                         Ok((app, outcome)) => {
                             report_sync(&app, &outcome);
                         }
@@ -1691,6 +1837,20 @@ fn run() -> Result<()> {
 
             return Ok(());
         }
+        Some(Commands::UpgradeSync { answers: MoveAnswers { yes, leave_behind, keep_copies, take_over } }) => {
+            let options = command::Options { yes, leave_behind, keep_copies, take_over, new_password: false };
+            if !run_move_command(&db_path, sealed_move::MovePurpose::Upgrade, options)? {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        Some(Commands::ReplaceKey { answers: MoveAnswers { yes, leave_behind, keep_copies, take_over }, new_password }) => {
+            let options = command::Options { yes, leave_behind, keep_copies, take_over, new_password };
+            if !run_move_command(&db_path, sealed_move::MovePurpose::ReplaceKey, options)? {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
         Some(Commands::Sync { password }) => {
             let password = get_password(password, &db_path)?;
             let db = Database::open(&db_path, &password)
@@ -1705,16 +1865,19 @@ fn run() -> Result<()> {
                     outln!("{} {}...", t!("sync.pushing"), metadata.sync_endpoint);
 
                     // Perform sync using helper function
-                    match perform_cli_sync(&db_path, db, *key) {
-                        Ok((app, outcome)) => {
-                            if !report_sync(&app, &outcome) {
-                                std::process::exit(1);
-                            }
-                        }
+                    let (app, outcome) = perform_cli_sync(&db_path, db, *key, &password)?;
+                    let is_done = match &outcome {
+                        Ok(outcome) => report_sync(&app, outcome),
                         Err(e) => {
                             errln!("✗ {}: {}", t!("sync.failed", error = ""), e);
-                            std::process::exit(1);
+                            false
                         }
+                    };
+                    for line in command::after_sync(&app, outcome.is_ok()) {
+                        if outcome.is_ok() { outln!("{line}") } else { errln!("{line}") }
+                    }
+                    if !is_done {
+                        std::process::exit(1);
                     }
                 }
                 _ => {

@@ -1192,6 +1192,23 @@ account_sync:
   note_open:
     title: "Close the note first"
     body: "A note is open, here or in another window of Jottery. Close it, then try again."
+  cli:
+    can_upgrade: "Your synced notes can be upgraded. To do that, run: %{command}"
+    settle: "Start jottery without a command to settle this."
+    carry_on: "Carry on?"
+    need_yes: "Nothing was done, as there's nobody to ask here. Add --yes to begin without a question."
+    again: "Run the same command again to carry on."
+    leave_behind: "Nothing was switched over. Add --leave-behind to leave these behind."
+    keep_copies: "Add --keep-copies as well to keep copies of the notes that can have one."
+    take_over: "Add --take-over to take over from it."
+    yes_help: "Begin without asking. It doesn't agree to leaving anything behind"
+    leave_behind_help: "Leave behind what can't be converted"
+    keep_copies_help: "Keep copies of those notes among it that can have one"
+    take_over_help: "Take over from another device that has stopped"
+    new_password_help: "Choose a new notes password for the key. It also unlocks this device from then on"
+    run: "To carry on, run: %{command}"
+    upgrade_about: "Upgrade your synced notes, for every device"
+    replace_about: "Replace the encryption key of your synced notes"
   behind_command: "To delete them, run: %{command}"
   help:
     account: "Show what your synced notes need from you"

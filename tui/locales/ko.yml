@@ -1156,6 +1156,23 @@ account_sync:
   note_open:
     title: "먼저 노트를 닫으세요"
     body: "여기 또는 Jottery의 다른 창에 노트가 열려 있습니다. 닫은 후 다시 시도하세요."
+  cli:
+    can_upgrade: "동기화된 노트를 업그레이드할 수 있습니다. 실행할 명령: %{command}"
+    settle: "명령 없이 jottery를 시작하여 해결하세요."
+    carry_on: "계속할까요?"
+    need_yes: "여기서는 물어볼 수 없어 아무것도 하지 않았습니다. 묻지 않고 시작하려면 --yes를 추가하세요."
+    again: "계속하려면 같은 명령을 다시 실행하세요."
+    leave_behind: "아무것도 전환되지 않았습니다. 이 항목을 남겨 두려면 --leave-behind를 추가하세요."
+    keep_copies: "사본을 만들 수 있는 노트의 사본을 보관하려면 --keep-copies도 추가하세요."
+    take_over: "이어받으려면 --take-over를 추가하세요."
+    yes_help: "묻지 않고 시작합니다. 무언가를 남겨 두는 데 동의하지는 않습니다"
+    leave_behind_help: "변환할 수 없는 항목을 남겨 둡니다"
+    keep_copies_help: "그중 사본을 만들 수 있는 노트의 사본을 보관합니다"
+    take_over_help: "중지된 다른 기기에서 이어받습니다"
+    new_password_help: "키에 사용할 새 노트 비밀번호를 선택합니다. 이후 이 기기의 잠금도 해제합니다"
+    run: "계속하려면 다음을 실행하세요: %{command}"
+    upgrade_about: "모든 기기의 동기화된 노트를 업그레이드"
+    replace_about: "동기화된 노트의 암호화 키 교체"
   behind_command: "삭제하려면 다음을 실행하세요: %{command}"
   help:
     account: "동기화된 노트에 필요한 작업 표시"

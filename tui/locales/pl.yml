@@ -1156,6 +1156,23 @@ account_sync:
   note_open:
     title: "Najpierw zamknij notatkę"
     body: "Jest otwarta notatka, tutaj lub w innym oknie Jottery. Zamknij ją i spróbuj ponownie."
+  cli:
+    can_upgrade: "Zsynchronizowane notatki można uaktualnić. Aby to zrobić, uruchom: %{command}"
+    settle: "Uruchom jottery bez polecenia, aby to załatwić."
+    carry_on: "Kontynuować?"
+    need_yes: "Nic nie zrobiono, bo nie ma tu kogo zapytać. Dodaj --yes, aby zacząć bez pytania."
+    again: "Uruchom to samo polecenie ponownie, aby kontynuować."
+    leave_behind: "Nic nie zostało przełączone. Dodaj --leave-behind, aby to pozostawić."
+    keep_copies: "Dodaj też --keep-copies, aby zachować kopie notatek, które mogą je mieć."
+    take_over: "Dodaj --take-over, aby przejąć."
+    yes_help: "Zacznij bez pytania. Nie oznacza zgody na pozostawienie czegokolwiek"
+    leave_behind_help: "Pozostaw to, czego nie można przekształcić"
+    keep_copies_help: "Zachowaj kopie tych spośród tych notatek, które mogą je mieć"
+    take_over_help: "Przejmij od innego urządzenia, które się zatrzymało"
+    new_password_help: "Wybierz nowe hasło do notatek dla klucza. Odtąd odblokowuje też to urządzenie"
+    run: "Aby kontynuować, uruchom: %{command}"
+    upgrade_about: "Uaktualnij zsynchronizowane notatki na wszystkich urządzeniach"
+    replace_about: "Wymień klucz szyfrowania zsynchronizowanych notatek"
   behind_command: "Aby je usunąć, uruchom: %{command}"
   help:
     account: "Pokaż, czego potrzebują Twoje zsynchronizowane notatki"

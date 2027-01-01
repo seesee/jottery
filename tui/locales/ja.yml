@@ -1156,6 +1156,23 @@ account_sync:
   note_open:
     title: "先にノートを閉じてください"
     body: "ここか、Jotteryの別のウィンドウでノートが開いています。閉じてからもう一度お試しください。"
+  cli:
+    can_upgrade: "同期ノートをアップグレードできます。実行するコマンド: %{command}"
+    settle: "コマンドを付けずにjotteryを起動して対応してください。"
+    carry_on: "続けますか？"
+    need_yes: "確認できる相手がいないため、何も行いませんでした。確認なしで始めるには--yesを付けてください。"
+    again: "続けるには、同じコマンドをもう一度実行してください。"
+    leave_behind: "何も切り替えられていません。これらを残していくには--leave-behindを付けてください。"
+    keep_copies: "コピーを作れるノートのコピーを残すには、--keep-copiesも付けてください。"
+    take_over: "引き継ぐには--take-overを付けてください。"
+    yes_help: "確認せずに始める。何かを残していくことには同意しません"
+    leave_behind_help: "変換できないものを残していく"
+    keep_copies_help: "そのうちコピーを作れるノートのコピーを残す"
+    take_over_help: "停止した別のデバイスから引き継ぐ"
+    new_password_help: "キー用に新しいノートのパスワードを選ぶ。以後このデバイスのロック解除にも使います"
+    run: "続けるには、次を実行してください: %{command}"
+    upgrade_about: "同期済みのノートをすべてのデバイスでアップグレードする"
+    replace_about: "同期済みのノートの暗号化キーを交換する"
   behind_command: "削除するには次を実行してください: %{command}"
   help:
     account: "同期ノートに必要な操作を表示"

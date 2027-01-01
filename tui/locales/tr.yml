@@ -1156,6 +1156,23 @@ account_sync:
   note_open:
     title: "Önce notu kapatın"
     body: "Burada veya Jottery'nin başka bir penceresinde bir not açık. Onu kapatın, sonra yeniden deneyin."
+  cli:
+    can_upgrade: "Eşitlenen notlarınız yükseltilebilir. Bunun için çalıştırın: %{command}"
+    settle: "Bunu çözmek için jottery'yi komutsuz başlatın."
+    carry_on: "Devam edilsin mi?"
+    need_yes: "Burada sorulacak kimse olmadığı için hiçbir şey yapılmadı. Sormadan başlamak için --yes ekleyin."
+    again: "Devam etmek için aynı komutu yeniden çalıştırın."
+    leave_behind: "Hiçbir şey değiştirilmedi. Bunları geride bırakmak için --leave-behind ekleyin."
+    keep_copies: "Kopyası olabilecek notların kopyalarını saklamak için --keep-copies de ekleyin."
+    take_over: "Devralmak için --take-over ekleyin."
+    yes_help: "Sormadan başla. Bir şeyi geride bırakmayı kabul etmez"
+    leave_behind_help: "Dönüştürülemeyenleri geride bırak"
+    keep_copies_help: "Bunların arasından kopyası olabilecek notların kopyalarını sakla"
+    take_over_help: "Durmuş olan başka bir cihazdan devral"
+    new_password_help: "Anahtar için yeni bir not parolası seç. Bundan sonra bu cihazın kilidini de açar"
+    run: "Devam etmek için çalıştırın: %{command}"
+    upgrade_about: "Eşitlenen notlarınızı tüm cihazlar için yükselt"
+    replace_about: "Eşitlenen notlarınızın şifreleme anahtarını değiştir"
   behind_command: "Silmek için şunu çalıştırın: %{command}"
   help:
     account: "Eşitlenen notlarınızın sizden ne istediğini göster"

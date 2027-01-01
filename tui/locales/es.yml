@@ -1156,6 +1156,23 @@ account_sync:
   note_open:
     title: "Cierra primero la nota"
     body: "Hay una nota abierta, aquí o en otra ventana de Jottery. Ciérrala e inténtalo de nuevo."
+  cli:
+    can_upgrade: "Tus notas sincronizadas se pueden convertir. Para hacerlo, ejecuta: %{command}"
+    settle: "Inicia jottery sin ningún comando para resolverlo."
+    carry_on: "¿Continuar?"
+    need_yes: "No se ha hecho nada, porque aquí no hay a quién preguntar. Añade --yes para empezar sin preguntas."
+    again: "Ejecuta el mismo comando de nuevo para continuar."
+    leave_behind: "No se ha cambiado nada en el servidor. Añade --leave-behind para dejar esto atrás."
+    keep_copies: "Añade también --keep-copies para conservar copias de las notas que lo permitan."
+    take_over: "Añade --take-over para tomar el relevo."
+    yes_help: "Empezar sin preguntar. No acepta dejar nada atrás"
+    leave_behind_help: "Dejar atrás lo que no se puede convertir"
+    keep_copies_help: "Conservar copias de las notas de esa lista que lo permitan"
+    take_over_help: "Tomar el relevo de otro dispositivo que se ha detenido"
+    new_password_help: "Elegir una contraseña de las notas nueva para la clave. Desde entonces también desbloquea este dispositivo"
+    run: "Para seguir, ejecuta: %{command}"
+    upgrade_about: "Convierte tus notas sincronizadas, para todos los dispositivos"
+    replace_about: "Sustituye la clave de cifrado de tus notas sincronizadas"
   behind_command: "Para eliminarlas, ejecuta: %{command}"
   help:
     account: "Mostrar lo que tus notas sincronizadas necesitan de ti"

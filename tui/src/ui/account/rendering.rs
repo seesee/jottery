@@ -170,7 +170,7 @@ fn bottom(view: &View, dialog: &Dialog, width: usize, scheme: &ColorScheme) -> (
         }
         lines.push(Line::styled(format!("{} {typed}", if is_focused { ">" } else { " " }), Style::default().fg(scheme.accent)));
     }
-    if let Some(problem) = &dialog.problem {
+    if let Some(problem) = &view.problem {
         lines.extend(lines_of(&Row { text: problem.clone(), tone: Tone::Bad, ..Row::default() }, width, false, scheme));
     }
     let chosen = Style::default().fg(scheme.background).bg(scheme.accent).add_modifier(Modifier::BOLD);

@@ -102,9 +102,11 @@ pub trait Pace {
     fn wait(&self, time: Duration, link: &SyncLink);
 }
 
+#[cfg_attr(test, allow(dead_code))] // Nobody waits in a test
 pub struct RealPace(Instant);
 
 impl RealPace {
+    #[cfg_attr(test, allow(dead_code))]
     pub fn new() -> Self {
         Self(Instant::now())
     }
@@ -239,7 +241,8 @@ pub enum MoveResult {
 #[derive(Debug)]
 pub struct MoveOutcome {
     pub result: MoveResult,
-    /// Notes that this call has made or brought up to date
+    /// Notes that this call has made or brought up to date. Whoever called reads them all again anyway
+    #[allow(dead_code)]
     pub copied_notes: Vec<String>,
 }
 
@@ -250,6 +253,7 @@ pub enum GaveUp {
     /// It had gone through, so there is nothing to give up. `run_move` finishes it
     Committed,
     SyncIsRunning,
+    #[allow(dead_code)] // Nothing goes on with it by itself, so nobody needs to know when
     Stopped { reason: MoveStop, retry_after: Option<Duration>, error: Option<anyhow::Error> },
 }
 

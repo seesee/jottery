@@ -96,7 +96,7 @@ fn told_card(app: &App) -> Option<Card> {
 }
 
 /// What is needed. Not while something is being done about it
-fn need_card(app: &App) -> Option<Card> {
+pub(super) fn need_card(app: &App) -> Option<Card> {
     let account = &app.account;
     if account.moving.is_some() || account.joining.is_some() {
         return None;

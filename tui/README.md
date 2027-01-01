@@ -92,6 +92,33 @@ jottery register-device -s https://your-server.com -e your@email.com -n "My Lapt
 jottery sync
 ```
 
+#### Upgrading the Synced Notes
+
+A server can offer a newer kind of sync, in which it can't alter or swap a note unseen. Nothing of it
+is shown with a server that doesn't. Otherwise the note list and Settings offer the upgrade (`u`), which is
+done once for the account: every other device needs a version of Jottery that knows it, and joins with the
+notes password. These do the same from a terminal:
+
+```bash
+# Upgrade the account, or carry on with an upgrade that was cut short
+jottery upgrade-sync
+
+# Upload everything again under a new encryption key, which every other device then asks for the
+# password of. It asks for the present one, also if a password is remembered
+jottery replace-key
+jottery replace-key --new-password   # and choose a new notes password, asked for twice
+
+# In a script: begin without a question
+jottery --password-stdin upgrade-sync --yes < ~/.jottery-password
+```
+
+`--yes` doesn't agree to leaving anything behind. If something can't be converted, the command lists it, switches
+nothing over, and exits with 1. Add `--leave-behind` to go on without it, and `--keep-copies` as well to have
+copies made of the notes that can have one. `--take-over` takes over from another device that has been
+silent for 15 minutes. Both commands exit with 0 only once the account has switched and this device is in it.
+
+`jottery sync` exits with 1 if the account needs something first, such as its notes password, and says what.
+
 #### Export/Import
 
 ```bash
