@@ -956,6 +956,16 @@ describe('the person', () => {
       await expectMoved(world);
     });
 
+    it('but it is a move from before: the one that this device has now is kept', async () => {
+      await stopHalfway();
+      const [record, rows] = [await syncRepository.getMove(), await rowsLeft()];
+      expect(await giveUpMove('before', pace)).toEqual({ state: 'gaveUp' });
+      expect(await syncRepository.getMove()).toEqual(record);
+      expect(await rowsLeft()).toBe(rows);
+      expect(await upgrade()).toMatchObject(done);
+      expect(count(world, ({ method }) => method === 'DELETE')).toBe(1); // of the one before
+    });
+
     it('but the commit gets there only once it was asked: the key is kept', async () => {
       world.old.blobs.delete(ID(44));
       const { fetch } = world.server;
