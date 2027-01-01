@@ -21,13 +21,12 @@ use crate::repository::sealed::{ItemKind, SealedSyncRepository};
 use crate::{
     crypto::{update_hash_chain, CryptoService, EncryptedData},
     db::Database,
-    models::{sync::{ConflictData, SyncSavedSearch}, Attachment, Note, SyntaxLanguage, UnknownFields, UserSettings},
+    models::{sync::SyncSavedSearch, Attachment, Note, SyntaxLanguage, UnknownFields, UserSettings},
     repository::{
-        attachment::AttachmentRepository, joining::place_without_conflict, saved_search::SearchSyncState, sync::SyncRepository,
+        attachment::AttachmentRepository, saved_search::SearchSyncState, sync::SyncRepository,
         EncryptionRepository, NoteRepository, NoteVersion, NoteVersionRepository, SavedSearchRepository,
         SettingsRepository, VersionReason,
     },
-    chain::ChainItem,
     sealed_body::Extra,
     ui::operations::sync::filename_from_sync,
     vault,
@@ -444,17 +443,6 @@ fn attachments_for_backup(
     Ok(serde_json::to_value(refs)?)
 }
 
-/// A note as a backup is to have it that leaves out its conflict, if the other side's token is in its chain.
-fn apart_from_other_side(note: &Note, conflict: &ConflictData) -> Option<Note> {
-    let item = ChainItem {
-        content_hash: note.content_hash.as_deref(), parent_hash: note.parent_hash.as_deref(), hash_chain: note.hash_chain.as_deref(),
-        accepted_token: note.accepted_token.as_deref(),
-    };
-    place_without_conflict(&item, conflict).map(|revision| Note {
-        content_hash: Some(revision.content_hash), parent_hash: revision.parent_hash, hash_chain: Some(revision.hash_chain), accepted_token: None, ..note.clone()
-    })
-}
-
 /// `in_conflict` is for a conflict that isn't settled. A backup leaves the conflict out, so
 /// all it can say of this side is that it's unsent.
 fn note_for_backup(crypto: &CryptoService, note: &Note, in_conflict: bool, lacked_token: Option<&String>, key: &[u8; 32]) -> Result<Value> {
@@ -666,7 +654,7 @@ pub fn create_backup(
     let listed = note_repo.list_everything(key)?; // Include deleted notes
     let mut skipped = listed.unreadable;
     let notes = listed.notes;
-    let conflicts = SyncRepository::new(db.connection()).open_conflicts()?;
+    let in_conflict: HashSet<String> = SyncRepository::new(db.connection()).get_conflict_note_ids()?.into_iter().collect();
 
     let sealed = SealedSyncRepository::new(db.connection());
     let lacked = sealed.lacked_tokens(ItemKind::Note)?;
@@ -674,9 +662,7 @@ pub fn create_backup(
     let mut note_items = Vec::with_capacity(notes.len());
     let mut version_items = Vec::new();
     for (i, note) in notes.iter().enumerate() {
-        let conflict = conflicts.get(&note.id);
-        let apart = conflict.and_then(Option::as_ref).and_then(|conflict| apart_from_other_side(note, conflict));
-        note_items.push(note_for_backup(&crypto, apart.as_ref().unwrap_or(note), conflict.is_some(), lacked.get(&note.id), key)?);
+        note_items.push(note_for_backup(&crypto, note, in_conflict.contains(&note.id), lacked.get(&note.id), key)?);
         let mut versions = version_repo.get_versions_for_note(&note.id, key)?;
         versions.retain(|version| !version.is_device_only());
         for (version, number) in versions.iter().zip(numbers_for_backup(&versions, note.version)) {

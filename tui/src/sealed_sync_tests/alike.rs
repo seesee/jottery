@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use serde_json::json;
 
 use super::device::{file_body, id, long_ago, note_body, Account, Device, LONG_AGO};
-use super::joining::vault::{join, joiner, old, old_device, Old};
+use super::joining::vault::{join, joiner, old, Old};
 use super::restored::{back_up, restore};
 use super::server::Answer;
 use crate::change_tests::vault::{token, Choice};
@@ -714,25 +714,6 @@ fn a_conflict_over_one_token_that_went_with_the_connection_is_there_again_once_t
         join(&world.account, &world.device);
         world.waits("mine");
         assert_remembered(&world, "joined before");
-    }
-}
-
-/// A backup doesn't hold the conflict either
-#[test]
-fn a_backup_made_in_such_a_conflict_has_it_again_on_another_computer_that_joins() {
-    for by in [By::Bin, By::File, By::Text] {
-        let (old, token) = one_hash(by, true);
-        let saved = back_up(&old.device);
-        let device = old_device(&old.account);
-        restore(&device, &saved);
-        joined(Old { device, ..old }, by, token).waits("text 1");
-
-        let mut world = OneToken::new(by);
-        let saved = back_up(&world.device);
-        world.device = old_device(&world.account);
-        restore(&world.device, &saved);
-        join(&world.account, &world.device);
-        world.waits("mine");
     }
 }
 

@@ -167,9 +167,7 @@ three clients write the first three, and only web writes the others:
 | `lackedToken` | The note is unsent only because the server lacks the state with this token. Nobody has changed it, unless by putting it in the bin |
 
 A backup doesn't hold conflicts that wait for a choice. A note in one is written with
-`needsSync: true`, so that a sync after a restore can't replace its text. If it has the other
-side's token, or has that in its chain, the TUI writes it with a new token and without the other
-one, so that it isn't taken for a note that was built on the other side.
+`needsSync: true`, so that a sync after a restore can't replace its text.
 
 iOS writes `needsSync` since 1.5.0, and goes by it after 1.6.2: a note that it says was
 unsent is unsent again once restored, if it also has a `syncedAt`. One that no server had when

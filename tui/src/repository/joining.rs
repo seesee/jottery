@@ -84,7 +84,7 @@ fn chain_of(conflict: &ConflictData, keys: &SyncKeys) -> Option<Vec<String>> {
 /// The place of a note whose open conflict is about to be forgotten, if the two sides have one token, or this one has
 /// the other's in its chain: without the conflict, either would say that this side was built on the other. Two
 /// without a hash would get the same one from the account. The note has to go up, or nobody would hear of it.
-pub fn place_without_conflict(note: &ChainItem<'_>, conflict: &ConflictData) -> Option<Revision> {
+fn place_without_conflict(note: &ChainItem<'_>, conflict: &ConflictData) -> Option<Revision> {
     let own = repair_chain(note);
     let theirs = repair_chain(&ChainItem {
         content_hash: conflict.server_content_hash.as_deref(),
