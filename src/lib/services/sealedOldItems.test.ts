@@ -483,9 +483,10 @@ describe('one of each', () => {
   /** How many points there are, found by a run that nothing gets in the way of */
   async function pointsOf(): Promise<Point[]> {
     const passed: Point[] = [];
+    await putRows(await oneOfEach());
     points.pass = async point => { passed.push(point); };
     vault.server.after = async () => { await points.pass?.('request'); return undefined; };
-    await joined(await oneOfEach());
+    await join(PASSWORD);
     reset();
     return passed;
   }
