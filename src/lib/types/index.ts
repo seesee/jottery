@@ -67,6 +67,7 @@ export type {
   SentKind,
   UnverifiedItem,
   HeldBackItem,
+  LostState,
   LostUploads,
   SyncStatus,
   SyncPushRequest,

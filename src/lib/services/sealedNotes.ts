@@ -5,7 +5,7 @@
  */
 
 import { MASS_DELETION_MINIMUM, MASS_DELETION_SHARE } from '../constants';
-import type { ConflictData, Note, NoteSyncMetadata, NoteVersion } from '../types';
+import type { ConflictData, LostState, Note, NoteSyncMetadata, NoteVersion } from '../types';
 import { filesIn } from '../utils/storedAttachments';
 import { asServerSide, conflictState, serverCopyForHistory } from './conflictService';
 import { STORES, getDB } from './db';
@@ -16,13 +16,13 @@ import { changeAnyway, revise } from './recordChange';
 import { asRead, RefusedBody, type DeletionBody, type NoteBody, type VersionBody } from './sealedBody';
 import { newToken } from './sealedFormat';
 import { bodyOfNote, bodyOfVersion, deletionFrom, noteFrom, UnwritableItem, versionFrom } from './sealedItems';
-import { readIn, type SealedRun } from './sealedRun';
+import { putRecords, readIn, type SealedRun } from './sealedRun';
 import {
   asRemote, change, hasChainOf, lackedByServer, markVersionsUnsent, noteAsLocal, noteAsServers, noteIn, putNote, removeNote, SETTLED,
   type Change, type HeldNote,
 } from './sealedState';
 import { countLive, filesOf } from './sealedWork';
-import { acceptedTokenOf, isInConflict, needsPush, updateNoteStateIn } from './syncRepository';
+import { acceptedTokenOf, isInConflict, lostStateKey, needsPush, updateNoteStateIn } from './syncRepository';
 import { storageToSync } from './tagConversionService';
 import { deleteVersionsIn, keepReplacedIn } from './versionRepository';
 
@@ -99,6 +99,9 @@ const isSameSide = (conflict: ConflictData | undefined, { state, token }: { stat
   conflict?.serverContentHash === token && conflict.serverCreatedAt !== undefined && conflict.serverAcceptedHash === undefined
   && (conflict.serverDeletedAt !== undefined) === (state === 'gone');
 
+/** What the server had taken of a note and lost since, if it did */
+const lostStateOf = async (id: string) => (await getDB().get(STORES.SEALED_SYNC, lostStateKey(id)) as LostState | undefined)?.token;
+
 export async function applyNote(run: SealedRun, id: string, body: NoteBody | DeletionBody, arrival: NoteArrival = {}): Promise<void> {
   const remote = asRemote(body);
   const { changedNoteIds, conflictNoteIds, lostByServer } = run.outcome;
@@ -120,6 +123,7 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
       await keepReplacedIn(tx, stored, onlyHere, { ...metadata, isOnlyHere: true });
       await putNote(tx, stored);
       await updateNoteStateIn(tx, id, syncState);
+      await putRecords(tx, { [lostStateKey(id)]: undefined });
       const kept = new Set(filesOf(await noteIn(id)(tx)).map(file => file.id));
       dropped = filesOf(held).map(file => file.id).filter(file => !kept.has(file));
     };
@@ -159,7 +163,8 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
     const isLost = isUnknown && !isCut(remote.chain, local.chain);
     // A note from a backup counts as clean, but comes without a sync state: this account may never have had it.
     // Nor need it have had what another server took, before this device joined
-    const isToTell = isLost && !!state && !run.isJoining && !note?.lackedToken;
+    // One that the server lacks is only its loss if it was known to have it
+    const isToTell = isLost && !!state && !run.isJoining && (!note?.lackedToken || note.lackedToken === await lostStateOf(id));
 
     switch (action) {
       case 'report':
@@ -222,9 +227,12 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
           return undefined;
         }
         const updated: Note = { ...note, ...(local.token && lackedByServer(note, local.token, accepted, local)), serverHash: remote.token };
+        // It had taken this, if the note was in step with it
+        const lost = !note.lackedToken && !run.isJoining && state ? updated.lackedToken : undefined;
         return {
           write: async tx => {
             await putNote(tx, updated);
+            if (lost) await putRecords(tx, { [lostStateKey(id)]: { token: lost } });
             await markVersionsUnsent(tx, id);
           },
           after: () => { run.hasMoreToPush = true; },
@@ -291,6 +299,7 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
             write: async tx => {
               await putNote(tx, kept);
               await updateNoteStateIn(tx, id, synced());
+              await putRecords(tx, { [lostStateKey(id)]: undefined });
               await markVersionsUnsent(tx, id);
             },
             after: () => {

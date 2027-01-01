@@ -220,8 +220,13 @@ export interface LostUploads {
   lost: number;
 }
 
+/** The state of a note that the server had taken, and has lost since. It goes up again, and counts as unchanged meanwhile */
+export interface LostState {
+  token: string;
+}
+
 /** `brought`: the pull of this joining had something under that name, so it isn't to be sent for being missing there */
-export type SealedSyncRecord = SealedDevice | UnverifiedItem | HeldBackItem | LostUploads | { sent: true } | { brought: true };
+export type SealedSyncRecord = SealedDevice | UnverifiedItem | HeldBackItem | LostUploads | LostState | { sent: true } | { brought: true };
 
 // Current sync status for UI display
 export interface SyncStatus {

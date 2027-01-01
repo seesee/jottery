@@ -22,13 +22,13 @@ import {
   bodyOfDeletion, bodyOfNote, bodyOfSearch, bodyOfVersion, isKnownKind, openSealed, sealBody, sealDeletion, UnwritableItem,
 } from './sealedItems';
 import { accuse, clearRecordsIn, giveUp, gotThrough, holdAccused, holdBack, isHeldNow, nameOf, requireSense } from './sealedRecords';
-import { readIn, storeIn, type ItemName, type ReadTransaction, type SealedRun } from './sealedRun';
+import { putRecords, readIn, storeIn, type ItemName, type ReadTransaction, type SealedRun } from './sealedRun';
 import { applySearch } from './sealedSearches';
 import { asServers, change, noteAsServers, noteIn, putNote, putSearch, searchIn, SETTLED, tokenOf, type HeldNote, type HeldSearch } from './sealedState';
 import { isUuid } from './syncValidation';
 import { isOnlyHere, versionAccepted, versionIn, withToken } from './sealedVersions';
 import { filesToSend, isThere, readWork } from './sealedWork';
-import { isInConflict, isUnsent, needsPush, sentKey, syncRepository, unverifiedKey, updateNoteStateIn } from './syncRepository';
+import { isInConflict, isUnsent, lostStateKey, needsPush, sentKey, syncRepository, unverifiedKey, updateNoteStateIn } from './syncRepository';
 import { deleteVersionsIn } from './versionRepository';
 
 /** So that a crowd of small items isn't sealed all at once */
@@ -348,6 +348,7 @@ function noteAccepted(run: SealedRun, id: string, pushed: Note, token: string, c
         } else if (isSame) {
           await putNote(tx, { ...note, ...noteAsServers(token, chain) });
           await updateNoteStateIn(tx, id, { ...SETTLED, lastSyncStatus: 'synced', syncedAt: new Date().toISOString() });
+          await putRecords(tx, { [lostStateKey(id)]: undefined });
         } else if (needsPush(note)) {
           await putNote(tx, { ...note, serverHash: token, lackedToken: undefined, syncedAt: new Date().toISOString(), onlyBinned: isBinning });
         }

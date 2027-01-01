@@ -682,6 +682,25 @@ describe('what goes up only because the account lacks it', () => {
     expect(await marks()).toEqual(TAKEN);
   });
 
+  it.each([false, true])('though the server had taken it, is told as lost when a deletion wins that doesn\'t know it (binned here: %s)', async isBinned => {
+    await there(1, [hash('note 1')], { content: 'text 1', tags: [] });
+    await joined({ notes: [await oldNote(1)] });
+    const before = vault.server.held(vault.account, 'note', ID(1))!;
+    await noteService.updateNote(ID(1), { content: 'an hour of work' });
+    await synced();
+    plant(before); // The server was put back
+    vault.server.before = async ({ path }) => { if (path === '/api/v2/sync/push') throw new TypeError('lost'); return undefined; };
+    expect((await syncSealed(vault.account)).lostByServer).toEqual([]);
+    vault.server.before = undefined;
+    expect(await note(1)).toMatchObject({ needsSync: true, lackedToken: (await note(1))!.contentHash });
+    if (isBinned) await noteService.deleteNote(ID(1));
+    await goneThere(1, [token('gone'), hash('note 1')]);
+    expect((await syncSealed(vault.account)).lostByServer).toEqual([ID(1)]);
+    expect(await note(1)).toMatchObject({ deleted: true, deletionHeld: true });
+    expect(await textOf(1)).toBe('an hour of work');
+    expect((await syncSealed(vault.account)).lostByServer).toEqual([]);
+  });
+
   it('in the state of a server that was put back, goes with a deletion, and into the bin if that knew another text', async () => {
     const chain = (n: number) => ({ hashChain: [hash(`note ${n}`), hash('before')] });
     await there(1, [hash('before')]);

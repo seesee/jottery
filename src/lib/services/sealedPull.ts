@@ -18,7 +18,7 @@ import { putRecords, readIn, storeIn, SyncStopped, type SealedRun } from './seal
 import { applySearch } from './sealedSearches';
 import { asRemote, change, lackedByServer, markVersionsUnsent, noteAsLocal, noteIn, putNote, type HeldNote } from './sealedState';
 import { applyVersion } from './sealedVersions';
-import { broughtKey, isUnsent, saveProgressIn, syncRepository, unverifiedKey } from './syncRepository';
+import { broughtKey, isUnsent, lostStateKey, saveProgressIn, syncRepository, unverifiedKey } from './syncRepository';
 
 /** A server says at first how much is left. It may get more meanwhile, but a pull ends, whatever it says later */
 const itemsAtMost = (remaining: number) => 2 * remaining + 10_000;
@@ -189,6 +189,7 @@ export async function askForSkipped(run: SealedRun): Promise<void> {
       return {
         write: async tx => {
           await putNote(tx, unsent);
+          if (held.state) await putRecords(tx, { [lostStateKey(id)]: { token } });
           await markVersionsUnsent(tx, id);
         },
         after: () => { run.hasMoreToPush = true; },

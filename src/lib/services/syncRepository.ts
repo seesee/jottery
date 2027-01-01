@@ -110,6 +110,8 @@ export function keysUnder(prefix: string): IDBKeyRange {
 export const unverifiedKey = (kind: UnverifiedItem['kind'], id: string) => `unverified:${kind}:${id}`;
 export const heldKey = (kind: HeldBackItem['kind'], id: string) => `held:${kind}:${id}`;
 export const lostUploadsKey = (fileId: string) => `lost:file:${fileId}`;
+/** Where it says that the server had taken a note's state, and lost it */
+export const lostStateKey = (noteId: string) => `lost:note:${noteId}`;
 /** Where it says that the pull of this joining had a note or a search, or its deletion */
 export const broughtKey = (kind: 'note' | 'search', id: string) => `brought:${kind}:${id}`;
 
