@@ -722,7 +722,7 @@ A note that this device has changed and that meets a copy not built on it is a c
 
 1. Takes the server's copy, with its dates and chain. The note counts as synced, and isn't pushed.
 2. Sends the steps of the note's history that only this device has, as it does for any note that the server has.
-3. Sends the note's files, **also one that it had sent before**. While a note waits in a conflict nothing on the server may have named its file, which is then deleted after [seven days](#files), and `missingBlobs` would only say so to whoever pushes the note. A file that the server still has gets 200.
+3. Sends the note's files, **also one that it had sent before**. While a note waits in a conflict nothing on the server may have named its file, which is then deleted after [seven days](#files), and `missingBlobs` would only say so to whoever pushes the note. They are marked as still to be sent **in the same transaction that takes the note**: if the app is closed in between, nothing else would ever send them. A file that the server still has gets 200.
 4. Removes none of those files here before the server has them.
 
 Dates are `createdAt`, `modifiedAt`, `archivedAt`, `lockedAt` and `deletedAt`, and the chain is `contentHash`, `parentHash`, `hashChain` and `version`. Everything else counts, and so do fields that the client doesn't know. A conflict that waits for the person ends in the same way if the server comes to have this device's side of it; the other side goes into the history. `casesOfSameNote` in [sync-rules-fixture.json](sync-rules-fixture.json) has the cases.

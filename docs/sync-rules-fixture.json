@@ -672,6 +672,13 @@
       "action": "conflict"
     },
     {
+      "name": "row 19: the same files in another order",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "live", "token": "t3", "chain": ["t3", "t1"] },
+      "differs": { "attachments": [[{"id": "5f0c2a1e-7b3d-4c89-9e21-6a4d8f1b2c30", "filename": "list.png", "mimeType": "image/png", "size": 2048}, {"id": "6a1d3b2f-8c4e-4d9a-8f32-7b5e9a2c3d41", "filename": "shop.png", "mimeType": "image/png", "size": 2048}], [{"id": "6a1d3b2f-8c4e-4d9a-8f32-7b5e9a2c3d41", "filename": "shop.png", "mimeType": "image/png", "size": 2048}, {"id": "5f0c2a1e-7b3d-4c89-9e21-6a4d8f1b2c30", "filename": "list.png", "mimeType": "image/png", "size": 2048}]] },
+      "action": "conflict"
+    },
+    {
       "name": "row 19: pinned here",
       "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
       "remote": { "state": "live", "token": "t3", "chain": ["t3", "t1"] },
