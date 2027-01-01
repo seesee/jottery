@@ -7,6 +7,7 @@ use serde_json::json;
 
 use super::either::{Either, PURPOSES};
 use super::*;
+use crate::repository::sealed_move::FILE;
 use crate::sealed_sync::run::StopReason;
 use crate::sealed_sync_tests::device::{id, note_body};
 use crate::sealed_sync_tests::keys::{change_password_of, opens};
@@ -41,15 +42,22 @@ fn names_sent(server: &FakeServer) -> BTreeMap<String, usize> {
 fn nothing_is_sent_that_only_a_key_opens_which_is_stored_nowhere() {
     for purpose in PURPOSES {
         let world = Either::new(purpose);
+        if let Some(old) = world.server.store().old.as_mut() {
+            let data = old.blobs.values().next().unwrap().clone();
+            old.blobs.insert(id(90), data); // Only the server names it, when it's asked to commit
+        }
         let (seen, conn_path) = (std::sync::Arc::new(std::sync::Mutex::new(Vec::new())), world.device.vault.borrow().path());
         let noted = seen.clone();
         world.server.before(move |request| {
-            if request.is("PUT vault/next") {
+            let file = request.line().strip_prefix("PUT vault/next/blobs/").map(str::to_string);
+            if request.is(ITEMS) || file.is_some() {
                 let other = crate::db::Database::open_another(&conn_path, crate::test_support::database_password()).unwrap();
                 let count = |what: &str| other.connection().query_row(&format!("SELECT COUNT(*) FROM {what}"), [], |row| row.get::<_, i64>(0)).unwrap();
-                let named = request.items().iter().all(|item| {
-                    count(&format!("move_items WHERE kind = '{}' AND id = '{}'", item.kind, item.id)) == 1
-                });
+                let is_named = |kind: &str, id: &str| count(&format!("move_items WHERE kind = '{kind}' AND id = '{id}'")) == 1;
+                let named = match &file {
+                    Some(id) => is_named(FILE, id),
+                    None => request.items().iter().all(|item| is_named(&item.kind, &item.id)),
+                };
                 noted.lock().unwrap().push((count("pending_key"), named));
             }
             None

@@ -249,6 +249,23 @@ fn a_password_that_another_device_changes_is_asked_for_and_the_move_goes_on_with
     assert!(opens(&world.account(), &other));
 }
 
+/// Somebody who gives the account a new password says which it has. That of another device isn't to be lost unseen.
+#[test]
+fn a_password_that_was_chosen_does_not_go_over_one_that_another_device_gave_meanwhile() {
+    let world = NewWorld::new();
+    world.device.write(&id(1), "groceries");
+    let (others, chosen) = (made_up(), made_up());
+    let wrapped = crate::crypto::sealed::wrap_sync_key(&world.account.sync_key(), &others, &world.account.on_server.user_id, 2).unwrap();
+    let on = world.account.on_server.clone();
+    once(&world.server, COMMIT, move |server| server.vault(&on, |vault| vault.wrap(&wrapped)));
+    let ask = Ask { new_password: Some(chosen.clone()), ..world.ask() };
+    assert!(matches!(ask.by(&world.device).result, MoveResult::NeedsPassword));
+    assert!(opens(&world.account, &others));
+    let ask = Ask { password: others, ..ask };
+    assert_eq!(assert_done(&world.device, &ask.by(&world.device)), (0, true));
+    assert!(opens(&world.moved(), &chosen));
+}
+
 #[test]
 fn a_key_that_another_device_wraps_anew_under_the_same_password_asks_nobody() {
     let world = NewWorld::new();

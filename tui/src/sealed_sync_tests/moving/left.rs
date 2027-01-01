@@ -8,8 +8,8 @@ use serde_json::json;
 use super::*;
 use crate::repository::sealed_move::LeftReason;
 use crate::sealed_sync::run::Point;
-use crate::sealed_sync_tests::device::{id, Device};
-use crate::sealed_sync_tests::server::Answer;
+use crate::sealed_sync_tests::device::{id, note_body, Device};
+use crate::sealed_sync_tests::server::{Answer, WireItem};
 
 const BAD: &str = "not-a-uuid";
 
@@ -85,6 +85,28 @@ fn a_note_that_is_damaged_there_and_good_here_says_so_and_goes_up_afterwards() {
     assert!(texts_of(&world.account()).contains("note groceries"));
 }
 
+/// The same of a sealed account, where one kind of item can't be told from another once it's damaged.
+#[test]
+fn a_note_of_a_sealed_account_that_is_damaged_there_goes_up_from_here() {
+    let world = NewWorld::new();
+    for number in 1..=2 {
+        world.account.put_note(note_body(&id(number), &format!("text {number}"), &[&token("one")]));
+    }
+    world.device.sync();
+    for (number, is_here) in [(1, true), (3, false)] {
+        let data = STANDARD.encode([7; 200]);
+        let good = world.account.head("note", &id(2)).unwrap();
+        world.account.plant(WireItem { id: id(number), rev: token(&format!("{number}")), data, ..good });
+        let left = left_of(world.ask().by(&world.device));
+        assert_eq!(left.len(), if is_here { 1 } else { 2 });
+        let item = left.iter().find(|item| item.name.id == id(number)).unwrap();
+        assert_eq!((item.reason, item.is_held_here, &item.title), (LeftReason::Unreadable, is_here, &None), "{item:?}");
+    }
+    let left = left_of(world.ask().by(&world.device));
+    assert_eq!(assert_done(&world.device, &world.ask().agreeing(&left).by(&world.device)).0, 2);
+    assert_eq!(texts_of(&world.moved()), set(["note text 1", "note text 2"]));
+}
+
 #[test]
 fn nobody_is_asked_about_the_history_of_a_note_that_is_deleted_by_then() {
     let world = OldWorld::new();
@@ -128,6 +150,20 @@ fn a_file_that_the_server_finds_too_large_is_left_behind_if_the_user_agrees() {
 
     // This device had one, and keeps that
     assert_eq!(world.device.file_text(&id(51)).as_deref(), Some("a receipt"));
+}
+
+/// Version 1 deletes a note and keeps its files. Nothing but the server's refusal says that they are there.
+#[test]
+fn files_that_nothing_names_any_more_are_moved_however_many_there_are() {
+    let world = OldWorld::new();
+    world.there("note", &id(1), "groceries", json!({}));
+    for number in 0..1_200 {
+        world.file(&id(1000 + number), &format!("file {number}"));
+    }
+    assert_eq!(assert_done(&world.device, &world.ask().by(&world.device)).0, 0);
+    assert_eq!(texts_of(&world.account()).len(), 1_201);
+    let commits = lines(&world.server).iter().filter(|line| *line == COMMIT).count();
+    assert!(commits <= 3, "{commits} commits");
 }
 
 // ---------------------------------------------------------------- Copies
