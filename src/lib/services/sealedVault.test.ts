@@ -11,7 +11,7 @@ import {
   KEY_ID, LOCAL_KEY, OTHER_KEY_ID, OTHER_PASSWORD, OTHER_SERVER, OTHER_SYNC_KEY, PASSWORD, SYNC_KEY, THIRD_PASSWORD,
 } from '../../test/secrets';
 import { ApplicationLockedError } from '../errors';
-import type { SealedDevice } from '../types';
+import type { EncryptionMetadata, MoveRecord, SealedDevice } from '../types';
 import { createBatchedBackup, type BackupData } from './backupService';
 import { closeDB, getDB, initDB, STORES } from './db';
 import { changePassword, deleteAllLocalData, lock, restoreFromBackup, tryMigrateToEnvelope, unlock } from './initService';
@@ -414,6 +414,27 @@ describe('a first key', () => {
     vault.server.before = async request => isKeyPut(request) ? new Response('', { status: 503 }) : undefined;
     expect(await reasonOf(putFirstKey(OTHER_PASSWORD))).toBe('busy');
     expect(keyPuts().length).toBeLessThan(10);
+  });
+
+  it('is wrapped once however often it is tried, and what the server has of this device\'s stays known', async () => {
+    await sentUnheard();
+    const made = (await move())!;
+    const [there] = (made as unknown as { ownKeys: string[] }).ownKeys;
+    const others = Array.from({ length: 19 }, (_, n) => `of another try ${n}`);
+    await getDB().put(STORES.SEALED_MOVE, { ...made, ownKeys: [there, ...others] } as MoveRecord, 'move');
+    vault.server.before = async request => isKeyPut(request) ? new Response('', { status: 503 }) : undefined;
+    for (let calls = 1; calls <= 2; calls++) {
+      vault.server.requests = [];
+      expect(await reasonOf(putFirstKey(OTHER_PASSWORD))).toBe('busy');
+      expect(new Set(keyPuts().map(({ body }) => (body as { wrappedKey: string }).wrappedKey)).size).toBe(1);
+      const { ownKeys } = await move() as unknown as { ownKeys: string[] };
+      expect(ownKeys).toHaveLength(20);
+      expect(ownKeys).toContain(there);
+      expect(ownKeys.filter(hash => !others.includes(hash))).toHaveLength(1 + calls);
+    }
+    vault.server.before = undefined;
+    expect(await putFirstKey(OTHER_PASSWORD)).toMatchObject({ isStored: true });
+    await opensWith(OTHER_PASSWORD);
   });
 
   it('isn\'t sent once another tab has made another in its place, as only that one is kept', async () => {
@@ -950,6 +971,58 @@ describe('the server\'s key held against the vault\'s password', () => {
     vault.server.before = undefined;
     expect(await checkServerPassword(OTHER_PASSWORD)).toBe('inStep');
     expect(await unwrapSyncKey(theirs().wrappedKey, OTHER_PASSWORD, USER, 1)).toEqual(SYNC_KEY);
+  });
+
+  it('is still told to be under another password if this device can\'t read its sync key, and so couldn\'t send the new one', async () => {
+    await readSituation();
+    await changePassword(PASSWORD, OTHER_PASSWORD);
+    const row = await getDB().get(STORES.SEALED_SYNC, 'device') as SealedDevice;
+    await getDB().put(STORES.SEALED_SYNC, { ...row, wrappedSyncKey: '{}' }, 'device');
+    await changePassword(OTHER_PASSWORD, THIRD_PASSWORD);
+    expect(await isTold()).toBe(true);
+    expect(await checkServerPassword(THIRD_PASSWORD)).toBe('changedElsewhere');
+    expect(await isTold()).toBe(true);
+  });
+
+  it('isn\'t given a password that another tab had changed before the check began, nor told of by it', async () => {
+    await readSituation();
+    await changePassword(PASSWORD, OTHER_PASSWORD);
+    const first = { wrappedKey: theirs().wrappedKey, keyUpdatedAt: theirs().keyUpdatedAt };
+    await changePassword(OTHER_PASSWORD, THIRD_PASSWORD);
+    await changePassword(THIRD_PASSWORD, PASSWORD);
+    Object.assign(theirs(), first); // put back
+    vault.server.requests = [];
+    const before = await device();
+    expect(await checkServerPassword(THIRD_PASSWORD)).toBe('inStep');
+    expect(keyPuts()).toEqual([]);
+    expect(await device()).toEqual(before);
+    // Nor does one that the server's key opens with say that all is well
+    await opening(THIRD_PASSWORD);
+    await getDB().put(STORES.SEALED_SYNC, { ...await getDB().get(STORES.SEALED_SYNC, 'device') as SealedDevice, passwordChangedElsewhere: true }, 'device');
+    expect(await checkServerPassword(THIRD_PASSWORD)).toBe('changedElsewhere');
+    Object.assign(theirs(), first);
+    expect(await checkServerPassword(PASSWORD)).toBe('inStep');
+    expect(await unwrapSyncKey(theirs().wrappedKey, PASSWORD, USER, 1)).toEqual(SYNC_KEY);
+    expect(await isTold()).toBe(false);
+  });
+
+  it('isn\'t given one that is changed between the look at the server and the sending', async () => {
+    await readSituation();
+    await changePassword(PASSWORD, OTHER_PASSWORD);
+    const first = { wrappedKey: theirs().wrappedKey, keyUpdatedAt: theirs().keyUpdatedAt };
+    await changePassword(OTHER_PASSWORD, THIRD_PASSWORD);
+    Object.assign(theirs(), first);
+    // Changed by a tab that couldn't wrap the key, so that only the vault itself says so
+    vault.server.after = async ({ path }) => {
+      if (path !== '/api/v2/vault') return undefined;
+      vault.server.after = undefined;
+      await getDB().put(STORES.ENCRYPTION, { ...(await getDB().get(STORES.ENCRYPTION, 'metadata')) as EncryptionMetadata, localWrappedMaster: 'another' }, 'metadata');
+      return undefined;
+    };
+    vault.server.requests = [];
+    await checkServerPassword(THIRD_PASSWORD);
+    expect(keyPuts()).toEqual([]);
+    expect((await device()).owedKey).toBeUndefined();
   });
 
   it('can\'t be if the server doesn\'t answer, has another key, or this device hasn\'t joined', async () => {

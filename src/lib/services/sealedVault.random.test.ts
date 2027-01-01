@@ -12,9 +12,12 @@ import type { FakeRequest } from '../../test/fakeSealedServer';
 import { closeVault, joinedVault, type JoinedVault } from '../../test/sealedVault';
 import { KEY_ID, SYNC_KEY } from '../../test/secrets';
 import { STORES, writeTogether } from './db';
+import { encryptionRepository } from './encryptionRepository';
 import type * as Format from './sealedFormat';
 import { checkServerPassword, readSituation, sendOwedKey, wrapForServer } from './sealedVault';
 import { syncRepository } from './syncRepository';
+import type * as VaultPassword from './vaultPassword';
+import type { EncryptionMetadata } from '../types';
 
 interface Wrapped { password: string; n: number }
 
@@ -31,6 +34,16 @@ vi.mock('./sealedFormat', async original => {
     },
   };
 });
+
+// So does the vault itself
+vi.mock('./vaultPassword', async original => ({
+  ...await original<typeof VaultPassword>(),
+  envelopeOpenedBy: async (password: string) => {
+    const envelope = await encryptionRepository.getMetadata();
+    return envelope?.localWrappedMaster === password ? envelope : null;
+  },
+}));
+const asMetadata = (password: string) => ({ localWrappedMaster: password } as EncryptionMetadata);
 
 const SEEDS = Number(process.env.SEEDS ?? 150);
 const FROM = Number(process.env.FROM ?? 1);
@@ -62,6 +75,7 @@ async function play(seed: number, { isAtOnce, knowsTime }: { isAtOnce: boolean; 
   const log: string[] = [];
   let count = 0;
   let password = 'at first';
+  let older = password;
   let isOfAnother = true;
   /** To a key that this device had sent before its newest. A sync can't tell without the password */
   let isPutBack = false;
@@ -71,6 +85,7 @@ async function play(seed: number, { isAtOnce, knowsTime }: { isAtOnce: boolean; 
   const moment = async () => { for (let n = isAtOnce ? pick(12) : 0; n > 0; n--) await new Promise(resolve => setImmediate(resolve)); };
 
   server.before = server.after = undefined;
+  await encryptionRepository.setMetadata(asMetadata(password));
   Object.assign(theirs(), { state: 'ready', generation: 1, keyId: KEY_ID });
   put(JSON.stringify({ password, n: 0 }), `start ${seed}`);
   await syncRepository.join(SYNC_KEY, 1, KEY_ID, knowsTime ? theirs().keyUpdatedAt : undefined);
@@ -102,7 +117,11 @@ async function play(seed: number, { isAtOnce, knowsTime }: { isAtOnce: boolean; 
         const owe = await wrapForServer(next);
         isStored = await writeTogether([STORES.ENCRYPTION, STORES.SEALED_SYNC], async tx => {
           const isOwed = await owe(tx);
-          if (isOwed) password = next;
+          if (isOwed) {
+            await encryptionRepository.setMetadataIn(tx, asMetadata(next));
+            older = password;
+            password = next;
+          }
           return isOwed;
         });
       }
@@ -125,8 +144,10 @@ async function play(seed: number, { isAtOnce, knowsTime }: { isAtOnce: boolean; 
     },
     sync: async () => { await readSituation(); return sendOwedKey(); },
     check: () => checkServerPassword(password),
+    // By a tab that was unlocked with it, before another one changed it
+    checkOlder: () => checkServerPassword(older),
   };
-  const names = ['change', 'change', 'elsewhere', 'putBack', 'sync', 'sync', 'check'];
+  const names = ['change', 'change', 'elsewhere', 'putBack', 'sync', 'sync', 'check', 'checkOlder'];
   const step = async () => {
     const name = names[pick(names.length)];
     log.push(name);
@@ -138,7 +159,12 @@ async function play(seed: number, { isAtOnce, knowsTime }: { isAtOnce: boolean; 
   await readSituation();
   const standing = await sendOwedKey();
   const story = `seed ${seed}: ${log.join(' | ')}`;
-  if (!isOfAnother && !isPutBack) expect({ standing, opens: passwordThere() === password }, story).toEqual({ standing: 'inStep', opens: true });
+  if (!isOfAnother && !isPutBack) {
+    expect(passwordThere(), story).toBe(password);
+    // Of two tabs that send the same key just as another device writes one, the later can take it
+    // for lost to that. The look with the password below says that it isn't
+    if (!isAtOnce) expect(standing, story).toBe('inStep');
+  }
   // Whoever has the password at hand finds out in any case, and puts right what is this device's own
   const answer = await checkServerPassword(password);
   const opens = passwordThere() === password;

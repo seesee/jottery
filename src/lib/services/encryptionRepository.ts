@@ -18,6 +18,11 @@ class IndexedDBEncryptionRepository implements EncryptionRepository {
     return metadata || null;
   }
 
+  /** `getMetadata`, within a transaction */
+  async getMetadataIn(tx: Pick<IDBPTransaction<JotteryDB, ['encryption'], 'readonly' | 'readwrite'>, 'objectStore'>): Promise<EncryptionMetadata | undefined> {
+    return tx.objectStore(STORES.ENCRYPTION).get(METADATA_KEY);
+  }
+
   /**
    * Store encryption metadata
    */

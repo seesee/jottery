@@ -25,6 +25,7 @@ import { backupSchedulerService } from './backupSchedulerService';
 import { clearAllStores, deleteDB, initDB, STORES, writeTogether } from './db';
 import { sendOwedKey, wrapForServer } from './sealedVault';
 import { syncService } from './syncService';
+import { passwordUnlocksVault } from './vaultPassword';
 import { pendingSyncSetup, restrictConnections, serverToAllow } from './cspService';
 import { searchService } from './searchService';
 import { AccountKeyExistsError, AccountKeyUnreadableError, LocalNotesOrphanedError, ValidationError } from '../errors';
@@ -498,49 +499,6 @@ export async function changePassword(
 
   console.log('[ChangePassword] ✓ Password changed successfully (no re-encryption needed)');
   return { serverKeyUpdated };
-}
-
-/**
- * Check whether a password unlocks the vault held in memory.
- *
- * The password is checked against the local encryption metadata rather than
- * against whatever the caller happens to know, so a mistyped or wrong password
- * (for example the server password) is caught before it is used to wrap
- * anything.
- */
-async function passwordUnlocksVault(
-  password: string,
-  metadata: EncryptionMetadata,
-  masterKeyBytes: Uint8Array
-): Promise<boolean> {
-  try {
-    let candidate: Uint8Array;
-
-    if (metadata.envelopeVersion) {
-      const deviceKey = await cryptoService.deriveKey({
-        password,
-        salt: base64ToUint8Array(metadata.deviceSalt!),
-        iterations: CRYPTO_PBKDF2_ITERATIONS,
-        extractable: false,
-      });
-      candidate = await cryptoService.unwrapMasterKey(deviceKey, JSON.parse(metadata.localWrappedMaster!));
-    } else if (metadata.salt) {
-      const legacyKey = await cryptoService.deriveKey({
-        password,
-        salt: base64ToUint8Array(metadata.salt),
-        iterations: metadata.iterations!,
-        algorithm: 'PBKDF2',
-        extractable: true,
-      });
-      candidate = new Uint8Array(await crypto.subtle.exportKey('raw', legacyKey));
-    } else {
-      return false;
-    }
-
-    return candidate.length === masterKeyBytes.length && candidate.every((byte, i) => byte === masterKeyBytes[i]);
-  } catch {
-    return false;
-  }
 }
 
 /**
