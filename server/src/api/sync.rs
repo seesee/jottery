@@ -106,6 +106,53 @@ fn is_not_older(pushed: &str, stored: &str) -> bool {
     }
 }
 
+/// A stored hash chain. One that can't be read counts as none.
+fn read_chain(json: Option<&str>) -> Option<Vec<String>> {
+    serde_json::from_str(json?).ok()
+}
+
+/// Whether a pushed note goes over the server's copy, when both have a content hash.
+///
+/// Every state of a note has a hash, and a push names those it was made from, so the
+/// hashes say whether it has seen this copy. Times can't: a note put in the bin on a
+/// device that is behind is later than the edit it knows nothing of. They only choose
+/// between two copies of one first text, where no text is at stake: the newer flags win,
+/// and a file that iOS before 1.6.0 added without a new hash stays.
+fn goes_over(
+    note: &SyncNote,
+    hash: &str,
+    server_hash: &str,
+    server_parent: Option<&str>,
+    server_chain: &[String],
+    server_modified_at: &str,
+) -> bool {
+    let is_first_state = note.parent_hash.is_none();
+    if server_hash == hash {
+        return !is_first_state || is_not_older(&note.modified_at, server_modified_at);
+    }
+
+    let chain = note.hash_chain.as_deref().unwrap_or_default();
+    if note.parent_hash.as_deref() == Some(server_hash)
+        || chain.iter().any(|known| known == server_hash)
+    {
+        return true;
+    }
+
+    // Two notes that no chain links can still be one save with two hashes: an export
+    // imported over its own note gets a new one, and so does a note from before hashes
+    // on each device. A client that does this leaves the time as it was.
+    let is_superseded = server_parent == Some(hash) || server_chain.iter().any(|known| known == hash);
+    is_first_state && !is_superseded && is_same_time(&note.modified_at, server_modified_at)
+}
+
+/// Whether two times are one instant, however they are written.
+fn is_same_time(pushed: &str, stored: &str) -> bool {
+    match (read_time(pushed), read_time(stored)) {
+        (Some(pushed), Some(stored)) => pushed == stored,
+        _ => pushed == stored,
+    }
+}
+
 /// Whether an edit made at `edit` wins over a deletion made at `deletion`.
 ///
 /// The same rule applies whichever arrives first, so devices agree. Clients
@@ -420,40 +467,22 @@ pub async fn push(
         .fetch_optional(&mut *tx)
         .await?;
 
-        // Hash-based conflict detection (like git)
-        let should_accept = match &existing {
-            None => true, // New note - always accept
-            Some(existing_note) => {
-                // If incoming note has hash chain fields, use hash-based detection
-                if let (Some(incoming_content_hash), Some(incoming_parent_hash)) =
-                    (&note.content_hash, &note.parent_hash)
-                {
-                    if let Some(server_content_hash) = &existing_note.content_hash {
-                        // Case 1: Server hash == incoming parent hash -> clean fast-forward
-                        // Case 2: Same content hash -> identical content, no-op accept
-                        if server_content_hash == incoming_parent_hash
-                            || server_content_hash == incoming_content_hash
-                        {
-                            true
-                        }
-                        // Case 3: Check if server hash exists in incoming hash chain
-                        else if let Some(incoming_chain) = &note.hash_chain {
-                            incoming_chain.contains(server_content_hash)
-                        }
-                        // Case 4: No match in chain -> conflict
-                        else {
-                            false
-                        }
-                    } else {
-                        // Server has no hash yet (legacy note) - use timestamp fallback
-                        is_not_older(&note.modified_at, &existing_note.modified_at)
-                    }
-                } else {
-                    // Client doesn't have hash fields (legacy client) - use timestamp fallback
-                    // Not older, to avoid false conflicts when timestamps are identical
-                    is_not_older(&note.modified_at, &existing_note.modified_at)
-                }
-            }
+        // Without a hash on both sides the times decide: a note from before there were
+        // hashes, or a client that doesn't send them
+        let hashes = existing
+            .as_ref()
+            .and_then(|stored| note.content_hash.as_deref().zip(stored.content_hash.as_deref()));
+        let should_accept = match (&existing, hashes) {
+            (None, _) => true,
+            (Some(stored), Some((hash, server_hash))) => goes_over(
+                &note,
+                hash,
+                server_hash,
+                stored.parent_hash.as_deref(),
+                &read_chain(stored.hash_chain.as_deref()).unwrap_or_default(),
+                &stored.modified_at,
+            ),
+            (Some(stored), None) => is_not_older(&note.modified_at, &stored.modified_at),
         };
 
         if should_accept {
@@ -606,53 +635,42 @@ pub async fn push(
                 .unwrap_or_default();
 
             // Parse server hash chain from JSON
-            let server_hash_chain: Option<Vec<String>> = server_note.hash_chain
-                .as_ref()
-                .and_then(|json| serde_json::from_str(json).ok());
+            let server_hash_chain = read_chain(server_note.hash_chain.as_deref());
 
-            // Try to find common ancestor for 3-way merge
-            let mut ancestor_hash: Option<String> = None;
+            // The common ancestor, for a 3-way merge: the newest state of the pushed note
+            // that the server's copy came from. A chain begins with the note's own hash, but
+            // a first text may come without one, and can be the ancestor itself.
+            let server_states: HashSet<&String> =
+                server_note.parent_hash.iter().chain(server_hash_chain.iter().flatten()).collect();
+            let ancestor_hash = note.content_hash.iter()
+                .chain(note.hash_chain.iter().flatten())
+                .find(|hash| server_states.contains(hash))
+                .cloned();
+
             let mut ancestor_content: Option<String> = None;
             let mut ancestor_tags: Option<Vec<String>> = None;
-
-            // Find common ancestor by checking if incoming parent exists in server chain
-            // or server parent exists in incoming chain
-            if let (Some(incoming_chain), Some(server_chain)) = (&note.hash_chain, &server_hash_chain) {
-                // Look for common hash in both chains
-                let server_chain_set: std::collections::HashSet<&String> = server_chain.iter().collect();
-                for hash in incoming_chain {
-                    if server_chain_set.contains(hash) {
-                        ancestor_hash = Some(hash.clone());
-                        break;
-                    }
-                }
-
-                // If we found an ancestor hash, try to retrieve its content from note_versions
-                if let Some(ref anc_hash) = ancestor_hash {
-                    // Look up version by content hash
-                    if let Ok(Some(version_row)) = sqlx::query!(
-                        r#"SELECT content, tags FROM note_versions
+            if let Some(ref anc_hash) = ancestor_hash {
+                // Look up version by content hash
+                if let Ok(Some(version_row)) = sqlx::query!(
+                    r#"SELECT content, tags FROM note_versions
                            WHERE note_id = ? AND user_id = ? AND content_hash = ?
                            LIMIT 1"#,
-                        note.id,
-                        client_info.user_id,
-                        anc_hash
-                    )
-                    .fetch_optional(&mut *tx)
-                    .await
-                    {
-                        ancestor_content = Some(version_row.content);
-                        ancestor_tags = serde_json::from_str(&version_row.tags).ok();
-                    }
+                    note.id,
+                    client_info.user_id,
+                    anc_hash
+                )
+                .fetch_optional(&mut *tx)
+                .await
+                {
+                    ancestor_content = Some(version_row.content);
+                    ancestor_tags = serde_json::from_str(&version_row.tags).ok();
                 }
             }
 
             // Determine rejection reason based on conflict type
-            let rejection_reason = if note.content_hash.is_some() && note.parent_hash.is_some() {
-                // Hash-based conflict detection was used
+            let rejection_reason = if hashes.is_some_and(|(hash, server_hash)| hash != server_hash) {
                 "Conflict: diverged from common ancestor".to_string()
             } else {
-                // Timestamp-based fallback was used
                 "Server has newer version".to_string()
             };
 
