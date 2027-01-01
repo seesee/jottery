@@ -30,8 +30,9 @@ fn are_of_the_same_millisecond(one: &Body, other: &Body) -> bool {
 impl Household {
     fn sent(&self) -> Sent {
         let mut sent = Sent { notes: BTreeMap::new(), gone: BTreeSet::new(), versions: BTreeMap::new(), searches: BTreeMap::new() };
-        for item in self.account.server.vault(&self.account.on_server, |vault| vault.all()) {
-            match self.account.open(&item).unwrap() {
+        let account = self.account();
+        for item in account.server.vault(&account.on_server, |vault| vault.all()) {
+            match account.open(&item).unwrap() {
                 Body::Note(note) => { sent.notes.insert(item.id, note); }
                 Body::Deletion(_) if item.kind == "note" => { sent.gone.insert(item.id); }
                 Body::Deletion(_) => {}
@@ -84,7 +85,7 @@ impl Household {
                 continue;
             }
             let row = StoredNote { attachments_complete: true, ..device.notes().stored(&id).unwrap().unwrap() };
-            let here = SealedItems::new(&device.key, &self.account.keys).body_of_note(&row).unwrap();
+            let here = SealedItems::new(&device.key, &self.account().keys).body_of_note(&row).unwrap();
             let Some(Body::Note(here)) = as_read_back(&Body::Note(here)) else { panic!("{}", about(&id)) };
             let there = sent.notes.get(&id).unwrap_or_else(|| panic!("it isn't there: {}", about(&id)));
             assert_eq!(&here, there, "{}", about(&id));
@@ -95,7 +96,8 @@ impl Household {
     }
 
     fn check_searches(&self, home: &Home, sent: &Sent) {
-        let items = SealedItems::new(&home.device.key, &self.account.keys);
+        let account = self.account();
+        let items = SealedItems::new(&home.device.key, &account.keys);
         let here: BTreeMap<String, Body> = home.device.searches().list(&home.device.key).unwrap().into_iter()
             .map(|search| {
                 let body = items.body_of_search(&home.device.searches().stored(&search.id).unwrap().unwrap()).unwrap();
@@ -121,7 +123,8 @@ impl Household {
     /// Whether this device has the versions that the server has. `comebacks` has to know of each that
     /// it lacks, and of each that only it has, which is counted.
     fn has_same_history(&self, home: &Home, sent: &Sent, is_last: bool) -> bool {
-        let items = SealedItems::new(&home.device.key, &self.account.keys);
+        let account = self.account();
+        let items = SealedItems::new(&home.device.key, &account.keys);
         let mut here: BTreeMap<String, Body> = BTreeMap::new();
         for id in home.note_ids().into_iter().filter(|id| !home.device.note(id).deleted_elsewhere) {
             for version in home.device.history(&id).into_iter().filter(|version| !version.is_device_only()) {
@@ -195,10 +198,10 @@ impl Household {
 
     /// Another sync sends nothing and stores nothing.
     fn check_quiet(&self, home: &Home) {
-        self.account.server.seen();
+        self.account().server.seen();
         let before = home.device.keep();
         home.device.sync();
-        let pushed = self.account.pushes().concat();
+        let pushed = self.account().pushes().concat();
         assert!(pushed.is_empty(), "{} sends {:?}", home.name, pushed.iter().map(|item| (&item.kind, &item.id)).collect::<Vec<_>>());
         assert!(home.device.keep().is_same_but_for(&before, &["sync_metadata"]), "{} stores something", home.name);
     }

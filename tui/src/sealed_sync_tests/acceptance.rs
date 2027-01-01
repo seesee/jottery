@@ -926,3 +926,20 @@ fn two_devices_join_at_once_through_the_server_of_these_tests() {
     let other = server.another(&account);
     super::joining::entering::at_once_through_a_server([account, other]);
 }
+
+/// `SEALED_SERVER_WHOLE_MOVE` names a file with two devices of an account that has nothing yet, with its `userId`.
+#[test]
+#[ignore = "needs a real server"]
+fn two_devices_move_an_account_at_once_through_the_real_server() {
+    let file = std::env::var("SEALED_SERVER_WHOLE_MOVE").unwrap();
+    let devices: Vec<TestAccount> = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    super::moving::whole::by_two_devices(devices.try_into().unwrap());
+}
+
+#[test]
+fn two_devices_move_an_account_at_once_through_the_server_of_these_tests() {
+    let server = FakeServer::new();
+    let account = server.old_account();
+    let other = server.another(&account);
+    super::moving::whole::by_two_devices([account, other]);
+}

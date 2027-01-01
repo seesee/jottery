@@ -4,6 +4,7 @@ use rusqlite::params;
 use serde_json::json;
 
 use super::*;
+use crate::repository::sealed::SealedSyncRepository;
 use crate::repository::sealed_key::KeyPurpose;
 use crate::sealed_sync::run::StopReason;
 use crate::sealed_sync_tests::device::id;
@@ -189,6 +190,50 @@ fn a_password_that_was_chosen_stays_when_this_vaults_is_changed_during_the_move(
             world.own = new;
             world.server.behave();
             assert_kept(name, &world);
+        }
+    }
+}
+
+/// Also between the commit and the moment that this device is in the account, whenever that is
+#[test]
+fn a_password_that_was_chosen_stays_when_this_vaults_is_changed_before_this_device_is_in() {
+    for nth in 0.. {
+        let mut is_late = [false; 2];
+        for (at, (name, mut world)) in chosen().into_iter().enumerate() {
+            let new = made_up();
+            let committed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let seen_it = committed.clone();
+            world.server.after(move |seen, answer| {
+                seen_it.fetch_or(seen.is(COMMIT), std::sync::atomic::Ordering::SeqCst);
+                answer
+            });
+            let (vault, password, changed) = (world.device.vault.clone(), new.clone(), std::rc::Rc::new(std::cell::Cell::new(false)));
+            let (is_changed, mut passed, conn) = (changed.clone(), 0, crate::db::Database::open_another(&world.device.vault.borrow().path(), crate::test_support::database_password()).unwrap());
+            Device::at_points(move |_| {
+                let is_in = || SealedSyncRepository::new(conn.connection()).pending_key_id("50000000-0000-4000-8000-000000000000").unwrap().is_none();
+                if is_changed.get() || !committed.load(std::sync::atomic::Ordering::SeqCst) || is_in() {
+                    return;
+                }
+                passed += 1;
+                if passed > nth {
+                    is_changed.set(true);
+                    change_password_of(&mut vault.borrow_mut().app, &password);
+                }
+            });
+            let outcome = world.ask.by(&world.device);
+            Device::at_no_points();
+            world.server.behave();
+            is_late[at] = !changed.get();
+            if is_late[at] {
+                continue;
+            }
+            assert_eq!(assert_done(&world.device, &outcome), (0, true), "{name} at {nth}");
+            world.own = new;
+            assert_kept(&format!("{name} at {nth}"), &world);
+        }
+        if is_late == [true; 2] {
+            assert!(nth > 2, "only {nth} moments");
+            break;
         }
     }
 }

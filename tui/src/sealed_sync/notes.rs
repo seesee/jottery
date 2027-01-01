@@ -484,7 +484,12 @@ impl Meeting<'_, '_> {
     fn delete(mut self) -> Result<()> {
         // One that waits for the user's yes is no news
         if !self.run.notes().holds_deletion(self.id, &self.token)? && self.trace() == Trace::Lost {
-            self.name_as_lost();
+            // One from version 1 names nothing that it deleted. A note of that time, out of a backup, can meet it at
+            // any time. Version 1's hashes are longer than tokens
+            let is_from_before = self.chain.len() == 1 && self.held.accepted.as_ref().is_some_and(|hash| hash.len() == 44);
+            if !is_from_before {
+                self.name_as_lost();
+            }
             // It had this very state. Who wins isn't changed by that, but nobody else has the text
             if self.held.is_lacked_state_lost {
                 self.run.outcome.lost_by_server.insert(self.id.to_string());

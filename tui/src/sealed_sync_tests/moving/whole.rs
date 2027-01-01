@@ -1,5 +1,8 @@
 //! What is in an account after a move, and how it gets there
 
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Barrier};
+
 use serde_json::json;
 
 use super::*;
@@ -7,7 +10,7 @@ use crate::repository::sealed::ItemKind;
 use crate::sealed_sync::run::StopReason;
 use crate::sealed_sync_tests::device::{id, note_body, search_body, version_body};
 use crate::sealed_sync_tests::keys::opens;
-use crate::sealed_sync_tests::server::Answer;
+use crate::sealed_sync_tests::server::{Answer, TestAccount};
 
 /// One with a thing of each kind in it, which another device has sent
 fn full() -> OldWorld {
@@ -165,4 +168,101 @@ fn a_move_waits_for_no_sync_that_runs() {
     assert!(matches!(world.ask().by(&world.device).result, MoveResult::SyncIsRunning));
     assert!(matches!(give_up(&world.device, "any"), GaveUp::SyncIsRunning));
     assert!(!lines(&world.server).iter().any(|line| line.contains("vault/next")));
+}
+
+/// Two devices of an account that has nothing yet, each in a thread of its own, on the server of these tests
+/// or a real one: `acceptance` calls it with both. They fill it as programs of today do, move it at the same
+/// moment, and give it another key later, which ends half-way at first.
+pub fn by_two_devices(devices: [TestAccount; 2]) {
+    let (key, password, chosen) = (*generate_sync_key(), made_up(), made_up());
+    let (together, moved) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+    let threads: Vec<_> = devices.into_iter().enumerate().map(|(place, on_server)| {
+        let (together, moved, password, chosen) = (together.clone(), moved.clone(), password.clone(), chosen.clone());
+        std::thread::spawn(move || {
+            let device = OldWorld::device_of(&on_server, key, &password);
+            let sync_as_ever = || sync_vault(device.conn(), &CryptoService::new(), &device.key, false, &|_| {}, &device.link, std::time::Instant::now());
+            let give_key = || device.act(|vault| crate::ui::operations::envelope::repair_server_key(&mut vault.app, &password)).unwrap();
+            let join_it = |password: &str| joiner(&device, |joiner| crate::sealed_sync::join(joiner, Some(password), &mut |_, _| {}));
+            if place == 1 {
+                together.wait();
+            }
+            for number in 1..=30 {
+                device.write(&id(number + 100 * place as u32), &format!("text {number} of {place}"));
+            }
+            device.attach(&id(1 + 100 * place as u32), "a receipt");
+            device.edit(&id(2 + 100 * place as u32), &format!("edited by {place}"));
+            device.save_search(&format!("Search {place}"));
+            sync_as_ever().unwrap();
+            give_key();
+            device.purge(&id(3 + 100 * place as u32));
+            sync_as_ever().unwrap();
+            if place == 0 {
+                together.wait();
+            }
+            together.wait();
+
+            // Both at once: one moves it, and the other is told who does
+            device.write(&id(90 + place as u32), &format!("unsent at {place}"));
+            together.wait();
+            let outcome = Ask::upgrade(&password).by(&device);
+            moved.wait();
+            let has_moved = match outcome.result {
+                MoveResult::Done { .. } => {
+                    assert_eq!(assert_done(&device, &outcome), (0, false));
+                    true
+                }
+                MoveResult::InProgress(_) | MoveResult::Stopped { reason: MoveStop::Sync(StopReason::NeedsKey), .. } => {
+                    assert!(sync_as_ever().is_err(), "version 1 is over");
+                    assert!(matches!(join_it(&password), JoinResult::Joined { has_other_password: false, .. }));
+                    false
+                }
+                other => panic!("{other:?}"),
+            };
+            for _ in 0..3 {
+                together.wait();
+                device.sync();
+            }
+            let everything = || {
+                let files = device.files().list_ids().unwrap();
+                device.all_texts().into_iter().chain(files.iter().map(|id| format!("file {id}: {}", device.file_text(id).unwrap()))).collect::<BTreeSet<_>>()
+            };
+            let in_old_key = everything();
+
+            // The other one gives it a new key and a password of its own
+            if !has_moved {
+                let ask = Ask { new_password: Some(chosen.clone()), ..Ask::replace(&password) };
+                let (link, vault, mut passed) = (device.link.cancelled.clone(), device.vault.clone(), 0);
+                Device::at_points(move |_| {
+                    let sent = "SELECT COUNT(*) FROM move_items WHERE state = 'taken'";
+                    passed += vault.borrow().app.db.as_ref().unwrap().connection().query_row(sent, [], |row| row.get::<_, i64>(0)).unwrap();
+                    link.store(passed > 0, Ordering::SeqCst);
+                });
+                assert_eq!(stop_of(&ask.by(&device)), (MoveStop::Sync(StopReason::Locked), false));
+                Device::at_no_points();
+                device.link.cancelled.store(false, Ordering::SeqCst);
+                assert!(device.count("move_items WHERE state = 'taken'") > 0);
+                assert_eq!(assert_done(&device, &ask.by(&device)), (0, true));
+            }
+            moved.wait();
+            if has_moved {
+                assert_eq!(device.try_sync().stopped.map(|stop| stop.reason), Some(StopReason::NeedsKey));
+                assert!(matches!(join_it(&password), JoinResult::WrongPassword { .. }));
+                assert!(matches!(join_it(&chosen), JoinResult::Joined { has_other_password: true, .. }));
+            }
+            for _ in 0..2 {
+                together.wait();
+                let outcome = device.sync();
+                assert!(outcome.unverified.is_empty() && outcome.held_back.is_empty() && outcome.lost_by_server.is_empty());
+            }
+            assert_eq!(everything(), in_old_key);
+            (has_moved, in_old_key, device.search_names())
+        })
+    }).collect();
+    let [(one, its_texts, its_searches), (two, texts, searches)]: [_; 2] = threads.into_iter().map(|thread| thread.join().unwrap()).collect::<Vec<_>>().try_into().unwrap();
+    assert!(one != two, "one of them moved it");
+    assert_eq!((&its_texts, its_searches), (&texts, searches));
+    for text in ["text 1 of 0", "text 30 of 1", "text 2 of 0", "edited by 0", "edited by 1", "unsent at 0", "unsent at 1", "a receipt"] {
+        assert!(texts.iter().any(|known| known.contains(text)), "{text} isn't among {texts:?}");
+    }
+    assert!(!texts.contains("text 3 of 0") && !texts.contains("text 3 of 1"));
 }

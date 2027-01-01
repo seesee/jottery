@@ -8,7 +8,10 @@ use serde_json::json;
 use super::device::{id, Account, Device, LONG_AGO};
 use super::moving::OldWorld;
 use super::server::FakeServer;
+use crate::backup::{create_backup, restore_backup, RestoreKeys};
 use crate::crypto::CryptoService;
+use crate::db::Database;
+use crate::test_support::database_password;
 use crate::ui::operations::sync::sync_vault;
 
 /// Sync with an account that isn't sealed
@@ -103,4 +106,28 @@ fn a_joining_that_begins_as_the_bin_is_cleared_keeps_everything_in_it() {
         Device::at_no_points();
         assert!(device.find(&id(1)).is_some());
     }
+}
+
+/// A device that is in the account gets its notes back from before the account was sealed, and bins one that
+/// another had deleted for good by then. That deletion doesn't say of which state, so the server lost nothing.
+#[test]
+fn a_note_from_an_old_backup_that_was_deleted_since_is_nothing_that_the_server_lost() {
+    let world = OldWorld::new();
+    world.device.write(&id(1), "groceries");
+    world.device.write(&id(2), "so that there is an account");
+    sync_old(&world.device);
+    let of_db = |device: &Device| Database::open_another(&device.vault.borrow().path(), database_password()).unwrap();
+    let saved = create_backup(&of_db(&world.device), &world.device.key, None).unwrap();
+    world.device.purge(&id(1));
+    sync_old(&world.device);
+    world.ask().by(&world.device);
+
+    let device = world.account().device();
+    let mut keys = RestoreKeys::within(world.device.key);
+    keys.vault_key = device.key;
+    restore_backup(&of_db(&device), &saved, &keys, None).unwrap();
+    device.bin(&id(1));
+    let outcome = device.sync();
+    assert!(outcome.lost_by_server.is_empty(), "{outcome:?}");
+    assert!(device.find(&id(1)).is_none_or(|note| note.deleted));
 }

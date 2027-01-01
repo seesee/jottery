@@ -11,7 +11,7 @@ mod passwords;
 mod record;
 mod refused;
 mod stops;
-mod whole;
+pub mod whole;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;

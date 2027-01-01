@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use rusqlite::params;
 
 use super::comebacks::ComeBacks;
+use super::moves::{first_password, Named};
 use super::texts::{numbers_in, FileGone, Gone, InHistory, Texts};
 use super::{Counts, Dice};
 use chrono::{DateTime, Utc};
@@ -18,11 +19,12 @@ use crate::crypto::sealed::generate_sync_key;
 use crate::crypto::CryptoService;
 use crate::repository::encryption::EncryptionRepository;
 use crate::sealed_body::Body;
-use crate::sealed_sync::run::SealedOutcome;
+use crate::sealed_sync::run::{SealedOutcome, StopReason};
 use crate::sealed_sync::{join_with, JoinResult};
 use crate::sealed_sync_tests::device::{id, Account, Device};
 use crate::sealed_sync_tests::entries::connect;
 use crate::sealed_sync_tests::joining::vault::{joiner, key_of};
+use crate::sealed_sync_tests::keys::{set_local_password, wrap_for};
 use crate::sealed_sync_tests::old_server::OldServer;
 use crate::sealed_sync_tests::server::{Answer, State};
 use crate::ui::operations::sync::{apply_held_deletions, refuse_held_deletions, sync_vault};
@@ -56,6 +58,9 @@ pub struct Home {
     pub files_of_before: RefCell<BTreeSet<String>>,
     /// What the history of each note had when somebody last looked
     histories_seen: RefCell<BTreeMap<String, BTreeSet<u32>>>,
+    /// What unlocks this vault. Only a run that moves its account has any
+    pub password: RefCell<String>,
+    pub named: RefCell<Named>,
 }
 
 /// What the server has of a note
@@ -68,7 +73,7 @@ struct There {
 }
 
 pub struct Household {
-    pub account: Account,
+    account: RefCell<Rc<Account>>,
     pub homes: RefCell<Vec<Rc<Home>>>,
     pub dice: RefCell<Dice>,
     pub texts: RefCell<Texts>,
@@ -87,10 +92,15 @@ pub struct Household {
     /// Of an account that was synced with version 1 until somebody moves it, the key of all its devices
     master_key: Option<[u8; 32]>,
     moves_at: usize,
+    /// The devices move the account themselves, and give it another key after so many acts
+    is_moving: bool,
+    replaced_at: [usize; 2],
+    /// What the account's key is under
+    pub account_password: RefCell<String>,
 }
 
 impl Home {
-    fn new(name: String, account: &Account, master_key: Option<[u8; 32]>) -> Rc<Self> {
+    fn new(name: String, account: &Account, master_key: Option<[u8; 32]>, password: Option<String>) -> Rc<Self> {
         let mut device = match master_key {
             Some(key) => {
                 let device = Device::with_key(account.server.another(&account.on_server), key);
@@ -101,11 +111,19 @@ impl Home {
             }
             None => account.device(),
         };
+        if password.is_some() {
+            connect(&device);
+            device.vault.borrow_mut().app.settings.sync_enabled = false;
+        }
         // The program's own, so that a sync knows what is open, and the program what a sync changed
         device.link.gate = device.vault.borrow().app.sync_gate.clone();
         // A backup wants one, and with a real one each device would take longer than its run
-        EncryptionRepository::new(device.conn()).save_envelope(1, "AAAA", "{}", 1).unwrap();
-        Rc::new(Self { name, device, on_screen: RefCell::default(), files_open: RefCell::default(), is_syncing: Cell::default(), read: RefCell::default(), files_of_before: RefCell::default(), histories_seen: RefCell::default() })
+        match &password {
+            Some(password) => set_local_password(&device, password),
+            None => EncryptionRepository::new(device.conn()).save_envelope(1, "AAAA", "{}", 1).unwrap(),
+        }
+        let named = Named { had: password.iter().cloned().collect(), ..Default::default() };
+        Rc::new(Self { name, device, on_screen: RefCell::default(), files_open: RefCell::default(), is_syncing: Cell::default(), read: RefCell::default(), files_of_before: RefCell::default(), histories_seen: RefCell::default(), password: RefCell::new(password.unwrap_or_default()), named: RefCell::new(named) })
     }
 
     /// The texts in each note: in the note itself, its history, and the other side of a conflict
@@ -208,8 +226,9 @@ impl Home {
 }
 
 impl Household {
-    /// `is_old`: all of them have synced with version 1, until somebody moves the account
-    pub fn new(seed: u64, is_old: bool) -> Rc<Self> {
+    /// `is_old`: all of them have synced with version 1, until somebody moves the account. With `is_moving` that is one
+    /// of them, and the account gets other keys too. Otherwise it's done in one stroke, or not at all
+    pub fn new(seed: u64, is_old: bool, is_moving: bool) -> Rc<Self> {
         let account = Account::new();
         let master_key = is_old.then(|| *generate_sync_key());
         let mut dice = Dice(seed);
@@ -217,18 +236,24 @@ impl Household {
         // In a quarter of the runs all of it happens to one note, and in some there are many
         let notes = [1, 3, 4, 14][match dice.throw(12) { 0..=2 => 0, 3..=6 => 1, 7..=10 => 2, _ => 3 }];
         let away_until = if dice.throw(3) == 0 { super::ACTS * 3 / 4 } else { 0 };
-        let homes: Vec<_> = (1..=count).map(|number| Home::new(format!("device {number}"), &account, master_key)).collect();
+        let homes: Vec<_> = (1..=count).map(|number| Home::new(format!("device {number}"), &account, master_key, is_moving.then(first_password))).collect();
         let moves_at = if is_old { dice.throw(super::ACTS) } else { usize::MAX };
+        let replaced_at = if is_moving { [dice.throw(super::ACTS), dice.throw(2 * super::ACTS)] } else { [usize::MAX; 2] };
         if is_old {
             account.server.store().old = Some(OldServer::default());
             account.server.vault(&account.on_server, |vault| vault.state = State::Legacy);
         }
         let household = Rc::new(Self {
-            account, homes: RefCell::new(homes), dice: RefCell::new(dice), texts: RefCell::default(), saved: RefCell::default(),
+            account: RefCell::new(Rc::new(account)), homes: RefCell::new(homes), dice: RefCell::new(dice), texts: RefCell::default(), saved: RefCell::default(),
             said: RefCell::new(vec![format!("seed {seed}: {count} devices, {notes} notes")]), there: RefCell::default(),
             opened: RefCell::default(), comebacks: RefCell::default(), away_until, acts: Cell::default(), is_offline: Cell::default(),
-            names: Cell::new(count), master_key, moves_at,
+            names: Cell::new(count), master_key, moves_at, is_moving, replaced_at, account_password: RefCell::new(first_password()),
         });
+        match (is_moving, is_old) {
+            (true, true) => household.wrap_old(&first_password()),
+            (true, false) => wrap_for(&household.account(), &first_password(), 1),
+            _ => {}
+        }
         for number in 1..=notes {
             let (_, text) = household.texts.borrow_mut().new_text();
             household.homes()[0].device.write(&id(number), &text);
@@ -237,6 +262,18 @@ impl Household {
             household.sync(&home, false);
         }
         household
+    }
+
+    pub fn account(&self) -> Rc<Account> {
+        self.account.borrow().clone()
+    }
+
+    pub fn set_account(&self, account: Account) {
+        self.account.replace(Rc::new(account));
+    }
+
+    pub fn master_key(&self) -> [u8; 32] {
+        self.master_key.unwrap()
     }
 
     pub fn homes(&self) -> Vec<Rc<Home>> {
@@ -271,13 +308,16 @@ impl Household {
 
     /// Open what has come there since the last look, which this device sent, and see what was
     /// deleted for good or came back.
-    fn look_there(&self, home: &Home) {
-        let items = self.account.server.vault(&self.account.on_server, |vault| vault.all());
+    pub fn look_there(&self, home: &Home) {
+        if self.is_moving && !self.is_in_version_1() {
+            self.take_new_key();
+        }
+        let items = self.account().server.vault(&self.account().on_server, |vault| vault.all());
         let mut there: BTreeMap<String, There> = BTreeMap::new();
         let mut opened = self.opened.borrow_mut();
         for item in items.iter().filter(|item| item.kind != "search") {
             let name = (item.kind.clone(), item.id.clone(), item.rev.clone());
-            let (note, texts, gone_at) = opened.entry(name).or_insert_with(|| match self.account.open(item).expect("everything there opens") {
+            let (note, texts, gone_at) = opened.entry(name).or_insert_with(|| match self.account().open(item).expect("everything there opens") {
                 Body::Note(note) => (note.id, numbers_in(&note.content), None),
                 Body::Version(version) => (version.note_id, numbers_in(&version.content), None),
                 Body::Deletion(deletion) => (item.id.clone(), BTreeSet::new(), Some(deletion.deleted_at)),
@@ -328,9 +368,9 @@ impl Household {
 
     pub fn files_there(&self) -> BTreeSet<String> {
         if self.is_in_version_1() {
-            return self.account.server.store().old.as_ref().unwrap().blobs.keys().cloned().collect();
+            return self.account().server.store().old.as_ref().unwrap().blobs.keys().cloned().collect();
         }
-        self.account.server.vault(&self.account.on_server, |vault| vault.blobs.keys().cloned().collect())
+        self.account().server.vault(&self.account().on_server, |vault| vault.blobs.keys().cloned().collect())
     }
 
     /// Whether anybody but this one has a text or a file
@@ -371,7 +411,7 @@ impl Household {
         self.comebacks.borrow_mut().forget_deletions(home);
         self.names.set(self.names.get() + 1);
         // Somebody who installs it today joins with nothing from before
-        let new = Home::new(format!("device {}", self.names.get()), &self.account, self.master_key.filter(|_| self.is_in_version_1()));
+        let new = Home::new(format!("device {}", self.names.get()), &self.account(), self.master_key.filter(|_| self.is_in_version_1()), self.is_moving.then(|| self.account_password.borrow().clone()));
         new.device.clock.set(home.device.clock.get());
         let mut said = format!("{} is lost, {} takes its place", home.name, new.name);
         let backups = self.saved.borrow().clone();
@@ -390,8 +430,15 @@ impl Household {
     /// Somebody does something, or a device syncs.
     pub fn go_on(self: &Rc<Self>) {
         self.acts.set(self.acts.get() + 1);
-        if self.acts.get() > self.moves_at && self.is_in_version_1() {
-            self.move_account();
+        let is_old = self.is_in_version_1();
+        if self.acts.get() > self.moves_at && is_old {
+            self.move_it();
+        } else if self.replaced_at.contains(&self.acts.get()) && !is_old {
+            self.move_themselves();
+        }
+        if self.is_moving && self.throw(25) == 0 {
+            let homes = self.homes();
+            self.change_the_password(&homes[self.throw(homes.len())]);
         }
         let homes = self.homes();
         let home = &homes[self.throw(homes.len())];
@@ -402,7 +449,7 @@ impl Household {
         }
     }
 
-    fn is_away(&self, home: &Rc<Home>) -> bool {
+    pub fn is_away(&self, home: &Rc<Home>) -> bool {
         self.acts.get() < self.away_until && self.acts.get() > 0 && Rc::ptr_eq(home, self.homes.borrow().last().unwrap())
     }
 
@@ -429,7 +476,7 @@ impl Household {
         if kind == 7 {
             self.is_offline.set(true);
             let mut answered = 0;
-            self.account.server.after(move |_, answer| {
+            self.account().server.after(move |_, answer| {
                 answered += 1;
                 if answered > nth % 8 { Answer::lost() } else { answer }
             });
@@ -457,18 +504,18 @@ impl Household {
         Device::at_no_points();
         let may_stop = kind >= 5 || self.is_offline.get();
         if kind == 7 {
-            self.account.server.behave();
+            self.account().server.behave();
             self.is_offline.set(false);
         }
         home.device.link.cancelled.store(false, Ordering::SeqCst);
         self.count("syncs");
-        for seen in self.account.server.seen().iter().filter(|seen| seen.path.contains("/blobs/")) {
+        for seen in self.account().server.seen().iter().filter(|seen| seen.path.contains("/blobs/")) {
             self.say(format!("  {}", seen.line()));
         }
         self.look_there(home);
         self.look_at_gone(home);
         if !home.has_joined() {
-            assert!(may_stop && !was_in);
+            assert!(may_stop && (!was_in || self.is_moving));
             return Some(outcome);
         }
         self.check_outcome(home, &outcome, may_stop);
@@ -476,6 +523,16 @@ impl Household {
             self.comebacks.borrow_mut().has_synced(home, begun);
         }
 
+        self.check_nothing_went(home, &before);
+        if self.is_moving {
+            // What this device owes the key goes with its syncs
+            self.look_at_password(home, None);
+        }
+        Some(outcome)
+    }
+
+    /// What a device had is here, or elsewhere, or there's a reason.
+    pub fn check_nothing_went(&self, home: &Rc<Home>, before: &BTreeSet<u32>) {
         let after = home.texts();
         // Another device can have it in a note that waits in a conflict
         let elsewhere = self.elsewhere(home, self.texts_there(), Home::texts);
@@ -486,19 +543,18 @@ impl Household {
         for (note, texts) in home.histories() {
             self.texts.borrow_mut().was_in_history(&note, texts);
         }
-        Some(outcome)
     }
 
     // ------------------------------------------------------------ An account from before
 
     /// Nobody has moved it yet.
     pub fn is_in_version_1(&self) -> bool {
-        self.account.server.store().old.as_ref().is_some_and(|old| !old.is_sealed)
+        self.account().server.store().old.as_ref().is_some_and(|old| !old.is_sealed)
     }
 
     fn old_texts(&self) -> BTreeSet<InHistory> {
         let key = self.master_key.unwrap();
-        self.account.server.store().old.as_ref().unwrap().texts(&key).into_iter()
+        self.account().server.store().old.as_ref().unwrap().texts(&key).into_iter()
             .flat_map(|(note, text)| numbers_in(&text).into_iter().map(move |number| (note.clone(), number))).collect()
     }
 
@@ -509,32 +565,52 @@ impl Household {
         self.count("syncs of version 1");
         if let Some(nth) = nth {
             let mut answered = 0;
-            self.account.server.after(move |_, answer| {
+            self.account().server.after(move |_, answer| {
                 answered += 1;
                 if answered > nth { Answer::lost() } else { answer }
             });
         }
+        self.account().server.seen();
         let Device { key, link, .. } = &home.device;
         let begun = self.comebacks.borrow_mut().now();
         let synced = sync_vault(home.device.conn(), &CryptoService::new(), key, false, &|_| {}, link, std::time::Instant::now());
-        self.account.server.behave();
+        self.account().server.behave();
         if synced.is_ok() {
             self.comebacks.borrow_mut().has_synced(home, begun);
         }
         assert!(nth.is_some() || synced.is_ok(), "{:?}", synced.err());
-        assert!(self.account.server.seen().iter().all(|seen| seen.path.starts_with("/api/v1/")), "it hasn't joined");
+        assert!(self.account().server.seen().iter().all(|seen| seen.path.starts_with("/api/v1/")), "it hasn't joined");
         assert!(home.device.conn().query_row("SELECT NOT EXISTS (SELECT 1 FROM sealed_sync)", [], |row| row.get::<_, bool>(0)).unwrap());
         assert_eq!(home.count_of("notes WHERE brought = 1"), 0);
+    }
+
+    fn move_it(self: &Rc<Self>) {
+        if !self.is_moving {
+            return self.move_account();
+        }
+        self.excuse_version_1();
+        self.move_themselves();
+    }
+
+    /// What is nowhere by then was lost by version 1, and not by moving.
+    fn excuse_version_1(&self) {
+        let (mut texts, mut histories) = (self.texts_there(), self.in_histories_there());
+        for home in &self.homes() {
+            texts.extend(home.texts());
+            texts.extend(home.on_screen.borrow().iter());
+            histories.extend(home.in_histories());
+        }
+        self.texts.borrow_mut().was_lost_before(&texts, &histories);
     }
 
     /// Somebody moves it. What is nowhere by then was lost by version 1, and not by joining.
     fn move_account(&self) {
         self.say("the account is moved".to_string());
-        let old = self.account.server.store().old.take();
+        let old = self.account().server.store().old.take();
         let mut old = old.unwrap();
-        self.account.server.vault(&self.account.on_server, |vault| vault.state = State::Ready);
-        old.move_into(&self.account, &self.master_key.unwrap());
-        self.account.server.store().old = Some(old);
+        self.account().server.vault(&self.account().on_server, |vault| vault.state = State::Ready);
+        old.move_into(&self.account(), &self.master_key.unwrap());
+        self.account().server.store().old = Some(old);
         let homes = self.homes();
         self.look_there(&homes[0]);
         let (mut texts, mut histories) = (self.texts_there(), self.in_histories_there());
@@ -551,7 +627,11 @@ impl Household {
     /// A device that hasn't joined does, with whatever it holds.
     fn sync_or_join(&self, home: &Home) -> SealedOutcome {
         if home.has_joined() {
-            return home.device.try_sync();
+            let outcome = home.device.try_sync();
+            if !self.is_moving || outcome.stopped.is_none_or(|stop| stop.reason != StopReason::NeedsKey) {
+                return outcome;
+            }
+            self.count("joining for another key");
         }
         self.say(format!("{} joins", home.name));
         self.count("joining");
@@ -565,8 +645,11 @@ impl Household {
                 self.count(&format!("joining with {what}"));
             }
         }
-        let key = key_of(&self.account, &home.device);
-        match joiner(&home.device, |joiner| join_with(joiner, &key, &mut |_, _| {})) {
+        let result = if self.is_moving { self.join_by_password(home) } else {
+            let key = key_of(&self.account(), &home.device);
+            joiner(&home.device, |joiner| join_with(joiner, &key, &mut |_, _| {}))
+        };
+        match result {
             JoinResult::Joined { sync, .. } => *sync,
             JoinResult::Stopped { stop, error, sync, is_in, .. } => {
                 assert_eq!(is_in, home.has_joined());
@@ -588,7 +671,7 @@ impl Household {
     }
 
     /// During a sync of this one, it goes on, or another does something or syncs.
-    fn act_during(self: &Rc<Self>, home: &Rc<Home>) {
+    pub fn act_during(self: &Rc<Self>, home: &Rc<Home>) {
         self.count("acts during a sync");
         self.say("  meanwhile".to_string());
         self.look_there(home);
@@ -641,7 +724,7 @@ impl Household {
         self.say("--- the end".to_string());
         self.acts.set(usize::MAX);
         if self.is_in_version_1() {
-            self.move_account();
+            self.move_it();
         }
         for home in self.homes() {
             self.see_changes(|| self.close(&home));
@@ -665,6 +748,9 @@ impl Household {
             if is_done {
                 break;
             }
+        }
+        if self.is_moving {
+            self.check_passwords();
         }
         self.check_agreement();
     }

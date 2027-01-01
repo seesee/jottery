@@ -109,6 +109,10 @@ impl OldServer {
         self.wrapped_key = Some((key, writes + 1));
     }
 
+    pub fn wrapped(&self) -> Option<Value> {
+        self.wrapped_key.as_ref().map(|(key, _)| key.clone())
+    }
+
     pub fn key_updated_at(&self) -> Option<String> {
         self.wrapped_key.as_ref().map(|(_, writes)| format!("old write {writes}"))
     }

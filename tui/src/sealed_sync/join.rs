@@ -23,6 +23,7 @@ use crate::repository::joining::OldDeletionRow;
 use crate::repository::sealed::{ItemKind, SealedSyncRepository};
 use crate::repository::sync::SyncRepository;
 use crate::sealed_join_rules::{read_old_date, settle_old_deletion, OldDeletion, ServerItem, Situation};
+use crate::sealed_client::VaultRef;
 use crate::sealed_replies::{Vault, VaultState};
 use crate::sealed_vault::{reason_to_stop, AccountKey, AccountVault, FirstKey, OpenedWith, PasswordChanged, Reading};
 use crate::ui::operations::sync::{credentials, SyncLink};
@@ -115,13 +116,13 @@ pub mod in_turn {
             if vault != (key.generation, key.key_id.as_str()) {
                 return Ok(ControlFlow::Break(JoinResult::stopped_beside(StopReason::Moving, account.has_own_key(reading)?)));
             }
-            begin(account, key)
+            begin(account, reading, key)
         })
     }
 
     pub fn join_with_own_key(_turn: &SyncLock, joiner: &Joiner<'_>, on_page: OnPage<'_>) -> JoinResult {
         until_joined(joiner, on_page, |account, reading| match account.own_key(reading)? {
-            Some(key) => begin(account, &key),
+            Some(key) => begin(account, reading, &key),
             None if reading.situation == Situation::Committed => Ok(ControlFlow::Break(JoinResult::NeedsPassword { has_own_key: false, is_in: false })),
             None => Ok(ControlFlow::Break(stopped_by(reading.situation))),
         })
@@ -210,13 +211,27 @@ fn ready(reading: &Reading) -> Option<(u64, &str)> {
 }
 
 /// Store the key, with which this device is in the account, and have every row ready for the pull
-fn begin(account: &AccountVault<'_>, key: &AccountKey) -> Entered {
+fn begin(account: &AccountVault<'_>, reading: &Reading, key: &AccountKey) -> Entered {
     let keys = SyncKeys::derive(&key.sync_key);
     account.store(|| {
+        drop_owed_to_others_password(account.conn, reading, key)?;
         enter(account.conn, key, account.local_key)?;
         SealedSyncRepository::new(account.conn).begin_joining(&keys)
     })?;
     Ok(ControlFlow::Continue(()))
+}
+
+/// The account is under a password that this vault never had. If the vault's own is changed just before this
+/// device is in, that isn't to go over it: nobody has told the user yet that the two differ.
+fn drop_owed_to_others_password(conn: &Connection, reading: &Reading, key: &AccountKey) -> Result<()> {
+    let sealed = SealedSyncRepository::new(conn);
+    let Some(VaultState::Ready(there)) = reading.vault.as_ref().map(|vault| &vault.state) else {
+        return Ok(());
+    };
+    if matches!(key.opened, OpenedWith::Own(_)) || sealed.is_own_wrapping(&there.wrapped_key)? {
+        return Ok(());
+    }
+    sealed.drop_owed_to(&VaultRef { generation: key.generation, key_id: key.key_id.clone() })
 }
 
 fn enter_with_password(account: &AccountVault<'_>, reading: &Reading, password: Option<&str>) -> Entered {
@@ -229,7 +244,7 @@ fn enter_with_password(account: &AccountVault<'_>, reading: &Reading, password: 
     };
     let wrong = || Ok(ControlFlow::Break(JoinResult::WrongPassword { has_own_key, is_in: false }));
     let error = match account.open_account_key(vault, password) {
-        Ok(key) => return begin(account, &key),
+        Ok(key) => return begin(account, reading, &key),
         Err(error) => error,
     };
     match error.downcast_ref::<SealedDataError>() {
@@ -241,7 +256,7 @@ fn enter_with_password(account: &AccountVault<'_>, reading: &Reading, password: 
     // This vault's password, changed since this device gave the account its key. It is given that
     // again under this one
     match account.own_key_or_not(account.read_situation()?, password) {
-        Ok(FirstKey::Stored(key)) if matches!(key.opened, OpenedWith::Own(_)) => begin(account, &key),
+        Ok(FirstKey::Stored(key)) if matches!(key.opened, OpenedWith::Own(_)) => begin(account, reading, &key),
         Ok(FirstKey::Stored(_) | FirstKey::NeedsPassword(_)) => wrong(),
         Ok(FirstKey::NotEmpty(reading)) => Ok(ControlFlow::Break(stopped_by(reading.situation))),
         Err(error) if error.is::<PasswordChanged>() => wrong(),
