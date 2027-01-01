@@ -74,11 +74,11 @@ jobs:
 
   # Of each kind 200 instead of the suite's 5. The faults that it is for show in a few of them
   random-devices:
-    name: Random Devices
+    name: TUI Random Devices
     # Not for the caches of main (rust-caches.yml): it saves none
     if: github.workflow != 'Rust Caches'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -94,9 +94,13 @@ jobs:
       # Each kind is a test, so they run beside each other
       - name: Run 200 random lives of each kind
         working-directory: tui
-        run: cargo test --locked --bin jottery agree_in_the_end
+        shell: bash  # Which stops at a failure in a pipe too
         env:
           SEEDS: 200
+        run: |
+          cargo test --locked --bin jottery agree_in_the_end | tee "$RUNNER_TEMP/random-devices.log"
+          # With another name for the tests none would run, and that passes too
+          grep -qx "running 4 tests" "$RUNNER_TEMP/random-devices.log"
 
   # The Windows code paths (file permissions, temporary files, the editor command)
   # are behind cfg(windows), so only a Windows build compiles them. Built the way
