@@ -779,7 +779,7 @@ actor SealedMove {
                 case .tooLarge where !mayBeThere: throw left.isEmpty ? error : Ended(.tooMuchLeft)
                 default:
                     guard mayBeThere else { throw error }
-                    return try await afterLostCommit(error, leftBehind: left.count)
+                    return try await afterLostCommit(error)
                 }
                 continue
             } catch {
@@ -797,13 +797,13 @@ actor SealedMove {
             guard !Self.saysNothing(found) else { throw unsure(misfit(of: found).map { Ended($0) } ?? Ended(.notCommitted)) }
             guard found.situation == .committed else { throw Ended(.notCommitted) }
             tell(isLast: true)
-            return try await finish(found, leftBehind: left.count, isOwnCommit: true, isConfirmed: true)
+            return try await finish(found, isOwnCommit: true, isConfirmed: true)
         }
     }
 
     /// The commit was sent, and that is as much as is known. The vault says more, if it can be had: nobody is to be
     /// told that nothing came of it if something did.
-    private func afterLostCommit(_ error: SealedSyncError, leftBehind: Int) async throws -> MoveResult {
+    private func afterLostCommit(_ error: SealedSyncError) async throws -> MoveResult {
         let found: SealedVaultService.Standing
         do { found = try await vault(stopper.steady).readSituation() } catch let unread {
             // A lock can have come since
@@ -812,7 +812,7 @@ actor SealedMove {
         guard !Self.saysNothing(found) else { throw unsure(error) }
         guard found.situation == .committed else { throw error }
         tell(isLast: true)
-        return try await finish(found, leftBehind: leftBehind, isOwnCommit: true)
+        return try await finish(found, isOwnCommit: true)
     }
 
     /// A server that lets this device in no more, or was put back, can have committed all the same.
@@ -1227,16 +1227,19 @@ actor SealedMove {
     /// server answered the commit, so the copies from before are deleted too. `isOwnCommit`: it was this call's, so its
     /// password was right.
     private func finish(
-        _ found: SealedVaultService.Standing, leftBehind: Int = 0, isOwnCommit: Bool = false, isConfirmed: Bool = false
+        _ found: SealedVaultService.Standing, isOwnCommit: Bool = false, isConfirmed: Bool = false
     ) async throws -> MoveResult {
-        let record = try read { try Row.fetchOne($0, sql: "SELECT purpose, generation FROM sealed_move") }
+        // What was left is forgotten as this device joins
+        let (record, left) = try read {
+            (try Row.fetchOne($0, sql: "SELECT purpose, generation FROM sealed_move"), try SyncRepository.leftBehind(in: $0).count)
+        }
         guard let vault = found.vault, let there = vault.key, let record, vault.generation == record["generation"] else {
             throw SealedSyncError.unreadableReply
         }
         let isReplacement = record["purpose"] == PendingKey.Purpose.replace.rawValue
         var mayHoldOldCopies = false
         if isReplacement, !isConfirmed { mayHoldOldCopies = try await !commitAgain(there.wrapped) }
-        return .done(join: await joinMoved(isOwnCommit: isOwnCommit), leftBehind: leftBehind, mayHoldOldCopies: mayHoldOldCopies)
+        return .done(join: await joinMoved(isOwnCommit: isOwnCommit), leftBehind: left, mayHoldOldCopies: mayHoldOldCopies)
     }
 
     /// The same commit once more, for the server to finish deleting. It knows it by its key.

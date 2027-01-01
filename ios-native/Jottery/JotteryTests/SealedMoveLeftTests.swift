@@ -139,6 +139,13 @@ struct SealedMoveLeftTests {
         #expect(Set(about.compactMap(\.title)) == ["Kept", "undated"] && about.contains { $0.date != nil })
     }
 
+    @Test("What was left behind is told too if the answer to the commit was lost") func itIsCountedWhenTheCommitIsFoundAgain() async throws {
+        let device = try SealedDevice.toUpgrade { try $0.plantNote(ID(60), content: "{}"); try $0.plantNote(ID(1)) }
+        let agreed = await device.upgrades().agreements
+        await device.losesTheReply { await device.upgrades(agreed: agreed) }
+        #expect(await device.upgrades().said == "done: joined, 1 left")
+    }
+
     // MARK: - Copies
 
     @Test("A note that no sealed account can have is kept as another, with its history and files") func aNoteIsKeptAsACopy() async throws {
