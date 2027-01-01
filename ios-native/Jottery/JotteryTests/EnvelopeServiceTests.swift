@@ -181,9 +181,9 @@ private final class SlowKeyServerProtocol: URLProtocol, @unchecked Sendable {
 @MainActor
 struct EnvelopeServiceTests {
 
-    private let userId = "b3c1f5a2-8f0e-4c55-9d52-2f6a1c0e7a11"
-    private let notesPassword = "notes-password-correct-horse"
-    private let serverPassword = "server-password-battery-staple"
+    private let userId = MadeUp.userId
+    private let notesPassword = MadeUp.password
+    private let serverPassword = MadeUp.accountPassword
 
     private func makeState() throws -> AppState {
         let dir = FileManager.default.temporaryDirectory
@@ -198,7 +198,7 @@ struct EnvelopeServiceTests {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [FakeKeyServerProtocol.self]
         return SyncClient(
-            endpoint: "https://sync.example.test", apiKey: "device-key", configuration: configuration
+            endpoint: MadeUp.server, apiKey: "device-key", configuration: configuration
         )
     }
 
@@ -345,7 +345,7 @@ struct EnvelopeServiceTests {
             #expect(try device.syncRepo?.getMetadata()?.serverKeyOpened == true)
         }
 
-        let newPassword = "a-brand-new-notes-password"
+        let newPassword = MadeUp.nextPassword
         await EnvelopeService.changePasswordServer(
             syncRepo: try #require(deviceA.syncRepo),
             syncClient: makeClient(),
@@ -621,7 +621,7 @@ struct EnvelopeServiceTests {
         FakeKeyServerProtocol.reset(blob: try wrap(masterKey, with: notesPassword))
         try syncRepo.updateLastSync(at: Date().iso8601)
         try syncRepo.markServerKeyOpened()
-        let newPassword = "a-brand-new-notes-password"
+        let newPassword = MadeUp.nextPassword
         try syncRepo.savePendingWrappedKey(try wrap(masterKey, with: newPassword))
 
         #expect(try await runEnvelopeSetup(on: state, password: newPassword))
@@ -674,7 +674,7 @@ struct EnvelopeServiceTests {
         try await state.createVault(password: notesPassword)
         let masterKey = try #require(state.keyManager.masterKey)
 
-        try state.settingsRepo?.updateSync(enabled: true, endpoint: "https://sync.example.test")
+        try state.settingsRepo?.updateSync(enabled: true, endpoint: MadeUp.server)
         state.settings.syncEnabled = true
         if var meta = try state.syncRepo?.getMetadata() {
             meta.userId = userId
@@ -1469,7 +1469,7 @@ struct EnvelopeServiceTests {
 
     // MARK: - The password is changed while the server is asked
 
-    private let nextPassword = "a-brand-new-notes-password"
+    private let nextPassword = MadeUp.nextPassword
 
     enum Moment: CaseIterable, Sendable { case asked, uploading }
 
@@ -1712,7 +1712,7 @@ struct EnvelopeServiceTests {
         SlowKeyServerProtocol.reset()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [SlowKeyServerProtocol.self]
-        let client = SyncClient(endpoint: "https://sync.example.test", apiKey: "device-key", configuration: configuration)
+        let client = SyncClient(endpoint: MadeUp.server, apiKey: "device-key", configuration: configuration)
 
         try sync.savePendingWrappedKey("older")
         let older = Task { try await EnvelopeService.flushPendingWrappedKey(syncClient: client, syncRepo: sync) }
@@ -1735,14 +1735,14 @@ struct EnvelopeServiceTests {
         SlowKeyServerProtocol.reset()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [SlowKeyServerProtocol.self]
-        let client = SyncClient(endpoint: "https://sync.example.test", apiKey: "device-key", configuration: configuration)
+        let client = SyncClient(endpoint: MadeUp.server, apiKey: "device-key", configuration: configuration)
         func send() -> Task<Void, Error> {
             Task { try await EnvelopeService.flushPendingWrappedKey(syncClient: client, syncRepo: sync) }
         }
         try sync.savePendingWrappedKey("left")
         let left = send()
         try #require(await waitUntil { SlowKeyServerProtocol.isHolding })
-        try sync.beginAccount(userId: "5d0f8f0e-3c1b-4c55-9d52-2f6a1c0e7a99")
+        try sync.beginAccount(userId: MadeUp.otherUserId)
         try sync.savePendingWrappedKey("next")
         let next = send()
         #expect(await waitUntil { SlowKeyServerProtocol.kept == ["next"] || sync.db.syncTurns.keysInLine == 2 })
@@ -1778,7 +1778,7 @@ struct EnvelopeServiceTests {
         FakeKeyServerProtocol.reset(blob: isMerge ? try wrap(CryptoService.generateMasterKey(), with: notesPassword) : nil)
         let state = try await isMerge ? makeSyncedLegacyVault() : makeSyncedState()
         let sync = try #require(state.syncRepo)
-        let next = "5d0f8f0e-3c1b-4c55-9d52-2f6a1c0e7a99"
+        let next = MadeUp.otherUserId
         switch left {
         case .onceChanged:
             try await state.changePassword(currentPassword: notesPassword, newPassword: nextPassword)

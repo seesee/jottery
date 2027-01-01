@@ -15,7 +15,7 @@ import Testing
 @MainActor
 struct BackupFormatTests {
 
-    private let password = "notes-password-correct-horse"
+    private let password = MadeUp.password
 
     private func temporaryFile(_ contents: Data? = nil) throws -> URL {
         let url = FileManager.default.temporaryDirectory
