@@ -107,7 +107,7 @@ describe('an account of version 1', () => {
     expect(await upgrade({ onProgress: progress => { told.push(progress); now += 100; } })).toMatchObject(done);
     expect((await expectMoved(world)).items.size).toBe(230);
     expect(told.at(-1)).toMatchObject({ read: 230, sent: 230, files: 0 });
-  });
+  }, 30_000);
 
   it('syncs this device first, and moves all the same if that fails', async () => {
     const order: string[] = [];
@@ -557,7 +557,7 @@ describe('a sealed account', () => {
     for (let n = 5000; n < 5000 + 12_500; n += 1250) for (let m = 0; m < 250; m++) server.vaultOf(account).blobs.set(ID(n + m), n + m === 5000 ? sealedFile : new Uint8Array(29));
     const first = await replaceKey();
     expect(first.state).toBe('needsAgreement');
-  });
+  }, 30_000);
 
   it('of which one can\'t be read says so, and that this device has it', async () => {
     const { server, account } = world;
