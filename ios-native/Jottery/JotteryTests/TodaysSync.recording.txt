@@ -1,0 +1,178 @@
+== The first sync
+POST https://sync.example.test/api/v1/sync/push
+  Authorization: Bearer device-key
+  Content-Length: (length)
+  Content-Type: application/json
+  attachments + {data base64 sealed(one), id (file one)}
+  attachments + {data base64 sealed(two), id (file two)}
+  attachmentsAuthoritative = true
+  notes + {archived false, attachments [{data (file one), filename sealed(one.txt), id (file one), mimeType text/plain, size 3}, {data (file two), filename sealed(two.txt), id (file two), mimeType text/plain, size 3}], content sealed(The plan\nthird), contentHash (hash 1), createdAt (now), deleted false, hashChain [(hash 1), (hash 2), (hash 3)], id (plan), locked false, modifiedAt (now), parentHash (hash 2), pinned false, showPreview false, syntaxLanguage markdown, tags [sealed("Work"), sealed("home")], version 1, wordWrap true}
+  notes + {archived false, attachments [], content sealed(# List), contentHash (hash 4), createdAt (now), deleted false, hashChain [(hash 4)], id (list), locked false, modifiedAt (now), pinned true, showPreview false, syntaxLanguage markdown, tags [sealed("work")], version 0, wordWrap true}
+  notes + {archived false, attachments [], content sealed(In the bin), contentHash (hash 5), createdAt (now), deleted true, deletedAt (now), hashChain [(hash 5)], id (binned), locked false, modifiedAt (now), pinned false, showPreview false, syntaxLanguage markdown, tags [], version 0, wordWrap true}
+  notes + {archived false, attachments [], content sealed(For good), contentHash (hash 6), createdAt (now), deleted false, hashChain [(hash 6)], id (gone), locked false, modifiedAt (now), pinned false, showPreview false, syntaxLanguage markdown, tags [], version 0, wordWrap true}
+  versions = []
+POST https://sync.example.test/api/v1/sync/push
+  Authorization: Bearer device-key
+  Content-Length: (length)
+  Content-Type: application/json
+  attachments = []
+  notes = []
+  savedSearches + {createdAt (now), deleted false, id (search), modifiedAt (now), name sealed(Plans), order 1, query sealed(#work), version 1}
+  savedSearches + {createdAt (now), deleted false, id (other search), modifiedAt (now), name sealed(Others), order 2, query sealed(-#work), version 1}
+  versions = []
+POST https://sync.example.test/api/v1/sync/pull
+  Authorization: Bearer device-key
+  Content-Length: (length)
+  Content-Type: application/json
+  cursor = 
+  knownAttachmentIds + (file one)
+  knownAttachmentIds + (file two)
+  knownNoteIds = []
+  limit = 100
+  offset = 0
+  attachments: data sealed(one), filename , id (file one), mime_type text/plain, size 3, uploaded 1
+  attachments: data sealed(two), filename , id (file two), mime_type text/plain, size 3, uploaded 1
+  encryption_metadata: algorithm AES-256-GCM, created_at (now), device_salt (random), envelope_version 1, id 1, iterations 0, local_wrapped_master (random), salt (random), verification sealed(jottery-vault-ok), wrapping_kdf_version 1
+  note_versions: attachments json [{data (file one), filename sealed(one.txt), id (file one), mimeType text/plain, size 3}, {data (file two), filename sealed(two.txt), id (file two), mimeType text/plain, size 3}], content sealed(The plan\nfirst), content_hash (hash 3), created_at (now), note_id (plan), reason manual-sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed(["Work","home"]), version 0, version_key (plan):local:(id 1), word_wrap 1
+  note_versions: attachments json [{data (file one), filename sealed(one.txt), id (file one), mimeType text/plain, size 3}, {data (file two), filename sealed(two.txt), id (file two), mimeType text/plain, size 3}], content sealed(The plan\nthird), content_hash (hash 1), created_at (now), note_id (plan), parent_hash (hash 2), reason sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed(["Work","home"]), version 1, version_key (plan):1, word_wrap 1
+  note_versions: attachments json [], content sealed(# List), content_hash (hash 4), created_at (now), note_id (list), reason sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed(["work"]), version 1, version_key (list):1, word_wrap 1
+  note_versions: attachments json [], content sealed(In the bin), content_hash (hash 5), created_at (now), note_id (binned), reason sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed([]), version 1, version_key (binned):1, word_wrap 1
+  note_versions: attachments json [], content sealed(For good), content_hash (hash 6), created_at (now), note_id (gone), reason sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed([]), version 1, version_key (gone):1, word_wrap 1
+  notes: archived 0, attachments json [{data (file one), filename sealed(one.txt), id (file one), mimeType text/plain, size 3}, {data (file two), filename sealed(two.txt), id (file two), mimeType text/plain, size 3}], content sealed(The plan\nthird), content_hash (hash 1), created_at (now), deleted 0, from_inbox 0, hash_chain json [(hash 1), (hash 2), (hash 3)], id (plan), locked 0, modified_at (now), needs_sync 0, parent_hash (hash 2), pinned 0, show_preview 0, sync_hash (hash 1), synced_at 2026-05-09T10:00:00.000Z, syntax_language markdown, tags sealed(["Work","home"]), version 1, word_wrap 1
+  notes: archived 0, attachments json [], content sealed(# List), content_hash (hash 4), created_at (now), deleted 0, from_inbox 0, hash_chain json [(hash 4)], id (list), locked 0, modified_at (now), needs_sync 0, pinned 1, show_preview 0, sync_hash (hash 4), synced_at 2026-05-09T10:00:00.000Z, syntax_language markdown, tags sealed(["work"]), version 1, word_wrap 1
+  notes: archived 0, attachments json [], content sealed(In the bin), content_hash (hash 5), created_at (now), deleted 1, deleted_at (now), from_inbox 0, hash_chain json [(hash 5)], id (binned), local_deleted_at (now), locked 0, modified_at (now), needs_sync 0, pinned 0, show_preview 0, sync_hash (hash 5), synced_at 2026-05-09T10:00:00.000Z, syntax_language markdown, tags sealed([]), version 1, word_wrap 1
+  notes: archived 0, attachments json [], content sealed(For good), content_hash (hash 6), created_at (now), deleted 0, from_inbox 0, hash_chain json [(hash 6)], id (gone), locked 0, modified_at (now), needs_sync 0, pinned 0, show_preview 0, sync_hash (hash 6), synced_at 2026-05-09T10:00:00.000Z, syntax_language markdown, tags sealed([]), version 1, word_wrap 1
+  notes: archived 0, attachments json [], content sealed(Another device's), content_hash (their hash), created_at 2026-05-01T10:00:00.000Z, deleted 0, from_inbox 0, hash_chain json [(their hash)], id (theirs), locked 0, modified_at 2026-05-02T10:00:00.000Z, needs_sync 0, pinned 1, show_preview 0, sync_hash (their hash), synced_at (now), syntax_language markdown, tags sealed([]), version 2, word_wrap 1
+  saved_searches: created_at (now), deleted 0, display_order 1, id (search), modified_at (now), name sealed(Plans), needs_sync 0, query sealed(#work), synced_at (now), version 1
+  saved_searches: created_at (now), deleted 0, display_order 2, id (other search), modified_at (now), name sealed(Others), needs_sync 0, query sealed(-#work), synced_at (now), version 1
+  settings: auto_lock_timeout 15, id 1, language system, sort_order recent, sync_enabled 0, theme auto
+  sync_metadata: auto_sync_interval 5, id 1, last_pull_at (now), last_push_at (now), last_sync_at 2026-05-09T09:58:00.000Z, pull_cursor 1, server_key_opened 0, sync_enabled 0, user_id (id 2)
+== After changes, and a deletion for good
+POST https://sync.example.test/api/v1/sync/push
+  Authorization: Bearer device-key
+  Content-Length: (length)
+  Content-Type: application/json
+  attachments + {data base64 sealed(three), id (file three)}
+  attachmentsAuthoritative = true
+  notes + {archived false, attachments [{data (file one), filename sealed(one.txt), id (file one), mimeType text/plain, size 3}, {data (file two), filename sealed(two.txt), id (file two), mimeType text/plain, size 3}], content sealed(The plan\nfourth), contentHash (hash 7), createdAt (now), deleted false, hashChain [(hash 7), (hash 1), (hash 2), (hash 3)], id (plan), locked false, modifiedAt (now), parentHash (hash 1), pinned false, showPreview false, syntaxLanguage markdown, tags [sealed("Work"), sealed("home")], version 1, wordWrap true}
+  notes + {archived false, attachments [{data (file three), filename sealed(three.txt), id (file three), mimeType text/plain, size 5}], content sealed(# List), contentHash (hash 8), createdAt (now), deleted false, hashChain [(hash 8), (hash 4)], id (list), locked false, modifiedAt (now), parentHash (hash 4), pinned true, showPreview false, syntaxLanguage markdown, tags [sealed("work")], version 1, wordWrap true}
+  notes + {archived false, attachments [], content sealed(Another device's, and mine), contentHash (hash 9), createdAt 2026-05-01T10:00:00.000Z, deleted false, hashChain [(hash 9), (their hash)], id (theirs), locked false, modifiedAt (now), parentHash (their hash), pinned true, showPreview false, syntaxLanguage markdown, tags [], version 2, wordWrap true}
+  versions + {attachments [{data (file one), filename sealed(one.txt), id (file one), mimeType text/plain, size 3}, {data (file two), filename sealed(two.txt), id (file two), mimeType text/plain, size 3}], content sealed(The plan\nthird), contentHash (hash 1), createdAt (now), noteId (plan), parentHash (hash 2), reason sync, showPreview false, syncedAt (now), syntaxLanguage markdown, tags [sealed("Work"), sealed("home")], version 1, versionKey (plan):1, wordWrap true}
+  versions + {attachments [], content sealed(# List), contentHash (hash 4), createdAt (now), noteId (list), reason sync, showPreview false, syncedAt (now), syntaxLanguage markdown, tags [sealed("work")], version 1, versionKey (list):1, wordWrap true}
+POST https://sync.example.test/api/v1/sync/push
+  Authorization: Bearer device-key
+  Content-Length: (length)
+  Content-Type: application/json
+  attachments = []
+  deletions + {deletedAt (now), id (gone)}
+  notes = []
+  versions = []
+POST https://sync.example.test/api/v1/sync/push
+  Authorization: Bearer device-key
+  Content-Length: (length)
+  Content-Type: application/json
+  attachments = []
+  notes = []
+  savedSearches + {createdAt (now), deleted false, id (search), modifiedAt (now), name sealed(All plans), order 1, query sealed(#work), version 2}
+  savedSearches + {createdAt (now), deleted true, deletedAt (now), id (other search), modifiedAt (now), name sealed(Others), order 2, query sealed(-#work), version 2}
+  versions = []
+POST https://sync.example.test/api/v1/sync/pull
+  Authorization: Bearer device-key
+  Content-Length: (length)
+  Content-Type: application/json
+  cursor = 1
+  knownAttachmentIds + (file one)
+  knownAttachmentIds + (file three)
+  knownAttachmentIds + (file two)
+  knownNoteIds = []
+  lastSyncAt = 2026-05-09T09:58:00.000Z
+  limit = 100
+  offset = 0
+  attachments: data sealed(one), filename , id (file one), mime_type text/plain, size 3, uploaded 1
+  attachments: data sealed(two), filename , id (file two), mime_type text/plain, size 3, uploaded 1
+  attachments: data sealed(three), filename , id (file three), mime_type text/plain, size 5, uploaded 1
+  encryption_metadata: algorithm AES-256-GCM, created_at (now), device_salt (random), envelope_version 1, id 1, iterations 0, local_wrapped_master (random), salt (random), verification sealed(jottery-vault-ok), wrapping_kdf_version 1
+  note_versions: attachments json [{data (file one), filename sealed(one.txt), id (file one), mimeType text/plain, size 3}, {data (file two), filename sealed(two.txt), id (file two), mimeType text/plain, size 3}], content sealed(The plan\nfirst), content_hash (hash 3), created_at (now), note_id (plan), reason manual-sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed(["Work","home"]), version 0, version_key (plan):local:(id 1), word_wrap 1
+  note_versions: attachments json [{data (file one), filename sealed(one.txt), id (file one), mimeType text/plain, size 3}, {data (file two), filename sealed(two.txt), id (file two), mimeType text/plain, size 3}], content sealed(The plan\nthird), content_hash (hash 1), created_at (now), note_id (plan), parent_hash (hash 2), reason sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed(["Work","home"]), version 1, version_key (plan):1, word_wrap 1
+  note_versions: attachments json [], content sealed(# List), content_hash (hash 4), created_at (now), note_id (list), reason sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed(["work"]), version 1, version_key (list):1, word_wrap 1
+  note_versions: attachments json [], content sealed(In the bin), content_hash (hash 5), created_at (now), note_id (binned), reason sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed([]), version 1, version_key (binned):1, word_wrap 1
+  note_versions: attachments json [{data (file one), filename sealed(one.txt), id (file one), mimeType text/plain, size 3}, {data (file two), filename sealed(two.txt), id (file two), mimeType text/plain, size 3}], content sealed(The plan\nfourth), content_hash (hash 7), created_at (now), note_id (plan), parent_hash (hash 1), reason sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed(["Work","home"]), version 1, version_key (plan):local:(id 3), word_wrap 1
+  note_versions: attachments json [{data (file three), filename sealed(three.txt), id (file three), mimeType text/plain, size 5}], content sealed(# List), content_hash (hash 8), created_at (now), note_id (list), parent_hash (hash 4), reason sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed(["work"]), version 1, version_key (list):local:(id 4), word_wrap 1
+  note_versions: attachments json [], content sealed(Another device's, and mine), content_hash (hash 9), created_at (now), note_id (theirs), parent_hash (their hash), reason sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed([]), version 1, version_key (theirs):1, word_wrap 1
+  notes: archived 0, attachments json [{data (file one), filename sealed(one.txt), id (file one), mimeType text/plain, size 3}, {data (file two), filename sealed(two.txt), id (file two), mimeType text/plain, size 3}], content sealed(The plan\nfourth), content_hash (hash 7), created_at (now), deleted 0, from_inbox 0, hash_chain json [(hash 7), (hash 1), (hash 2), (hash 3)], id (plan), locked 0, modified_at (now), needs_sync 0, parent_hash (hash 1), pinned 0, show_preview 0, sync_hash (hash 7), synced_at 2026-05-09T10:00:00.000Z, syntax_language markdown, tags sealed(["Work","home"]), version 1, word_wrap 1
+  notes: archived 0, attachments json [{data (file three), filename sealed(three.txt), id (file three), mimeType text/plain, size 5}], content sealed(# List), content_hash (hash 8), created_at (now), deleted 0, from_inbox 0, hash_chain json [(hash 8), (hash 4)], id (list), locked 0, modified_at (now), needs_sync 0, parent_hash (hash 4), pinned 1, show_preview 0, sync_hash (hash 8), synced_at 2026-05-09T10:00:00.000Z, syntax_language markdown, tags sealed(["work"]), version 1, word_wrap 1
+  notes: archived 0, attachments json [], content sealed(In the bin), content_hash (hash 5), created_at (now), deleted 1, deleted_at (now), from_inbox 0, hash_chain json [(hash 5)], id (binned), local_deleted_at (now), locked 0, modified_at (now), needs_sync 0, pinned 0, show_preview 0, sync_hash (hash 5), synced_at 2026-05-09T10:00:00.000Z, syntax_language markdown, tags sealed([]), version 1, word_wrap 1
+  notes: archived 0, attachments json [], content sealed(Another device's, and mine), content_hash (hash 9), created_at 2026-05-01T10:00:00.000Z, deleted 0, from_inbox 0, hash_chain json [(hash 9), (their hash)], id (theirs), locked 0, modified_at (now), needs_sync 0, parent_hash (their hash), pinned 1, show_preview 0, sync_hash (hash 9), synced_at 2026-05-09T10:00:00.000Z, syntax_language markdown, tags sealed([]), version 1, word_wrap 1
+  saved_searches: created_at (now), deleted 0, display_order 1, id (search), modified_at (now), name sealed(All plans), needs_sync 0, query sealed(#work), synced_at (now), version 2
+  saved_searches: created_at (now), deleted 1, deleted_at (now), display_order 2, id (other search), modified_at (now), name sealed(Others), needs_sync 0, query sealed(-#work), synced_at (now), version 2
+  settings: auto_lock_timeout 15, id 1, language system, sort_order recent, sync_enabled 0, theme auto
+  sync_metadata: auto_sync_interval 5, id 1, last_pull_at (now), last_push_at (now), last_sync_at 2026-05-09T09:58:00.000Z, pull_cursor 2, server_key_opened 0, sync_enabled 0, user_id (id 2)
+== After a new password
+PUT https://sync.example.test/api/v1/auth/wrapped-key
+  Authorization: Bearer device-key
+  Content-Length: (length)
+  Content-Type: application/json
+  blob = sealed(under another key)
+  kdfIterations = 1000000
+  kdfVersion = 1
+  replace = true
+POST https://sync.example.test/api/v1/sync/pull
+  Authorization: Bearer device-key
+  Content-Length: (length)
+  Content-Type: application/json
+  cursor = 2
+  knownAttachmentIds + (file one)
+  knownAttachmentIds + (file three)
+  knownAttachmentIds + (file two)
+  knownNoteIds = []
+  lastSyncAt = 2026-05-09T09:58:00.000Z
+  limit = 100
+  offset = 0
+  attachments: data sealed(one), filename , id (file one), mime_type text/plain, size 3, uploaded 1
+  attachments: data sealed(two), filename , id (file two), mime_type text/plain, size 3, uploaded 1
+  attachments: data sealed(three), filename , id (file three), mime_type text/plain, size 5, uploaded 1
+  encryption_metadata: algorithm AES-256-GCM, created_at (now), device_salt (random), envelope_version 1, id 1, iterations 0, local_wrapped_master (random), salt (random), verification sealed(jottery-vault-ok), wrapping_kdf_version 1
+  note_versions: attachments json [{data (file one), filename sealed(one.txt), id (file one), mimeType text/plain, size 3}, {data (file two), filename sealed(two.txt), id (file two), mimeType text/plain, size 3}], content sealed(The plan\nfirst), content_hash (hash 3), created_at (now), note_id (plan), reason manual-sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed(["Work","home"]), version 0, version_key (plan):local:(id 1), word_wrap 1
+  note_versions: attachments json [{data (file one), filename sealed(one.txt), id (file one), mimeType text/plain, size 3}, {data (file two), filename sealed(two.txt), id (file two), mimeType text/plain, size 3}], content sealed(The plan\nthird), content_hash (hash 1), created_at (now), note_id (plan), parent_hash (hash 2), reason sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed(["Work","home"]), version 1, version_key (plan):1, word_wrap 1
+  note_versions: attachments json [], content sealed(# List), content_hash (hash 4), created_at (now), note_id (list), reason sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed(["work"]), version 1, version_key (list):1, word_wrap 1
+  note_versions: attachments json [], content sealed(In the bin), content_hash (hash 5), created_at (now), note_id (binned), reason sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed([]), version 1, version_key (binned):1, word_wrap 1
+  note_versions: attachments json [{data (file one), filename sealed(one.txt), id (file one), mimeType text/plain, size 3}, {data (file two), filename sealed(two.txt), id (file two), mimeType text/plain, size 3}], content sealed(The plan\nfourth), content_hash (hash 7), created_at (now), note_id (plan), parent_hash (hash 1), reason sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed(["Work","home"]), version 1, version_key (plan):local:(id 3), word_wrap 1
+  note_versions: attachments json [{data (file three), filename sealed(three.txt), id (file three), mimeType text/plain, size 5}], content sealed(# List), content_hash (hash 8), created_at (now), note_id (list), parent_hash (hash 4), reason sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed(["work"]), version 1, version_key (list):local:(id 4), word_wrap 1
+  note_versions: attachments json [], content sealed(Another device's, and mine), content_hash (hash 9), created_at (now), note_id (theirs), parent_hash (their hash), reason sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed([]), version 1, version_key (theirs):1, word_wrap 1
+  notes: archived 0, attachments json [{data (file one), filename sealed(one.txt), id (file one), mimeType text/plain, size 3}, {data (file two), filename sealed(two.txt), id (file two), mimeType text/plain, size 3}], content sealed(The plan\nfourth), content_hash (hash 7), created_at (now), deleted 0, from_inbox 0, hash_chain json [(hash 7), (hash 1), (hash 2), (hash 3)], id (plan), locked 0, modified_at (now), needs_sync 0, parent_hash (hash 1), pinned 0, show_preview 0, sync_hash (hash 7), synced_at 2026-05-09T10:00:00.000Z, syntax_language markdown, tags sealed(["Work","home"]), version 1, word_wrap 1
+  notes: archived 0, attachments json [{data (file three), filename sealed(three.txt), id (file three), mimeType text/plain, size 5}], content sealed(# List), content_hash (hash 8), created_at (now), deleted 0, from_inbox 0, hash_chain json [(hash 8), (hash 4)], id (list), locked 0, modified_at (now), needs_sync 0, parent_hash (hash 4), pinned 1, show_preview 0, sync_hash (hash 8), synced_at 2026-05-09T10:00:00.000Z, syntax_language markdown, tags sealed(["work"]), version 1, word_wrap 1
+  notes: archived 0, attachments json [], content sealed(In the bin), content_hash (hash 5), created_at (now), deleted 1, deleted_at (now), from_inbox 0, hash_chain json [(hash 5)], id (binned), local_deleted_at (now), locked 0, modified_at (now), needs_sync 0, pinned 0, show_preview 0, sync_hash (hash 5), synced_at 2026-05-09T10:00:00.000Z, syntax_language markdown, tags sealed([]), version 1, word_wrap 1
+  notes: archived 0, attachments json [], content sealed(Another device's, and mine), content_hash (hash 9), created_at 2026-05-01T10:00:00.000Z, deleted 0, from_inbox 0, hash_chain json [(hash 9), (their hash)], id (theirs), locked 0, modified_at (now), needs_sync 0, parent_hash (their hash), pinned 1, show_preview 0, sync_hash (hash 9), synced_at 2026-05-09T10:00:00.000Z, syntax_language markdown, tags sealed([]), version 1, word_wrap 1
+  saved_searches: created_at (now), deleted 0, display_order 1, id (search), modified_at (now), name sealed(All plans), needs_sync 0, query sealed(#work), synced_at (now), version 2
+  saved_searches: created_at (now), deleted 1, deleted_at (now), display_order 2, id (other search), modified_at (now), name sealed(Others), needs_sync 0, query sealed(-#work), synced_at (now), version 2
+  settings: auto_lock_timeout 15, id 1, language system, sort_order recent, sync_enabled 0, theme auto
+  sync_metadata: auto_sync_interval 5, id 1, last_pull_at (now), last_push_at (now), last_sync_at 2026-05-09T09:58:00.000Z, pull_cursor 2, server_key_opened 1, sync_enabled 0, user_id (id 2)
+== Everything once more
+POST https://sync.example.test/api/v1/sync/pull
+  Authorization: Bearer device-key
+  Content-Length: (length)
+  Content-Type: application/json
+  cursor = 
+  knownAttachmentIds = []
+  knownNoteIds = []
+  limit = 100
+  offset = 0
+  attachments: data sealed(one), filename , id (file one), mime_type text/plain, size 3, uploaded 1
+  attachments: data sealed(two), filename , id (file two), mime_type text/plain, size 3, uploaded 1
+  attachments: data sealed(three), filename , id (file three), mime_type text/plain, size 5, uploaded 1
+  encryption_metadata: algorithm AES-256-GCM, created_at (now), device_salt (random), envelope_version 1, id 1, iterations 0, local_wrapped_master (random), salt (random), verification sealed(jottery-vault-ok), wrapping_kdf_version 1
+  note_versions: attachments json [{data (file one), filename sealed(one.txt), id (file one), mimeType text/plain, size 3}, {data (file two), filename sealed(two.txt), id (file two), mimeType text/plain, size 3}], content sealed(The plan\nfirst), content_hash (hash 3), created_at (now), note_id (plan), reason manual-sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed(["Work","home"]), version 0, version_key (plan):local:(id 1), word_wrap 1
+  note_versions: attachments json [{data (file one), filename sealed(one.txt), id (file one), mimeType text/plain, size 3}, {data (file two), filename sealed(two.txt), id (file two), mimeType text/plain, size 3}], content sealed(The plan\nthird), content_hash (hash 1), created_at (now), note_id (plan), parent_hash (hash 2), reason sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed(["Work","home"]), version 1, version_key (plan):1, word_wrap 1
+  note_versions: attachments json [], content sealed(# List), content_hash (hash 4), created_at (now), note_id (list), reason sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed(["work"]), version 1, version_key (list):1, word_wrap 1
+  note_versions: attachments json [], content sealed(In the bin), content_hash (hash 5), created_at (now), note_id (binned), reason sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed([]), version 1, version_key (binned):1, word_wrap 1
+  note_versions: attachments json [{data (file one), filename sealed(one.txt), id (file one), mimeType text/plain, size 3}, {data (file two), filename sealed(two.txt), id (file two), mimeType text/plain, size 3}], content sealed(The plan\nfourth), content_hash (hash 7), created_at (now), note_id (plan), parent_hash (hash 1), reason sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed(["Work","home"]), version 1, version_key (plan):local:(id 3), word_wrap 1
+  note_versions: attachments json [{data (file three), filename sealed(three.txt), id (file three), mimeType text/plain, size 5}], content sealed(# List), content_hash (hash 8), created_at (now), note_id (list), parent_hash (hash 4), reason sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed(["work"]), version 1, version_key (list):local:(id 4), word_wrap 1
+  note_versions: attachments json [], content sealed(Another device's, and mine), content_hash (hash 9), created_at (now), note_id (theirs), parent_hash (their hash), reason sync, show_preview 0, synced_at (now), syntax_language markdown, tags sealed([]), version 1, version_key (theirs):1, word_wrap 1
+  notes: archived 0, attachments json [{data (file one), filename sealed(one.txt), id (file one), mimeType text/plain, size 3}, {data (file two), filename sealed(two.txt), id (file two), mimeType text/plain, size 3}], content sealed(The plan\nfourth), content_hash (hash 7), created_at (now), deleted 0, from_inbox 0, hash_chain json [(hash 7), (hash 1), (hash 2), (hash 3)], id (plan), locked 0, modified_at (now), needs_sync 0, parent_hash (hash 1), pinned 0, show_preview 0, sync_hash (hash 7), synced_at 2026-05-09T10:00:00.000Z, syntax_language markdown, tags sealed(["Work","home"]), version 1, word_wrap 1
+  notes: archived 0, attachments json [{data (file three), filename sealed(three.txt), id (file three), mimeType text/plain, size 5}], content sealed(# List), content_hash (hash 8), created_at (now), deleted 0, from_inbox 0, hash_chain json [(hash 8), (hash 4)], id (list), locked 0, modified_at (now), needs_sync 0, parent_hash (hash 4), pinned 1, show_preview 0, sync_hash (hash 8), synced_at 2026-05-09T10:00:00.000Z, syntax_language markdown, tags sealed(["work"]), version 1, word_wrap 1
+  notes: archived 0, attachments json [], content sealed(In the bin), content_hash (hash 5), created_at (now), deleted 1, deleted_at (now), from_inbox 0, hash_chain json [(hash 5)], id (binned), local_deleted_at (now), locked 0, modified_at (now), needs_sync 0, pinned 0, show_preview 0, sync_hash (hash 5), synced_at 2026-05-09T10:00:00.000Z, syntax_language markdown, tags sealed([]), version 1, word_wrap 1
+  notes: archived 0, attachments json [], content sealed(Another device's, and mine), content_hash (hash 9), created_at 2026-05-01T10:00:00.000Z, deleted 0, from_inbox 0, hash_chain json [(hash 9), (their hash)], id (theirs), locked 0, modified_at (now), needs_sync 0, parent_hash (their hash), pinned 1, show_preview 0, sync_hash (hash 9), synced_at 2026-05-09T10:00:00.000Z, syntax_language markdown, tags sealed([]), version 1, word_wrap 1
+  saved_searches: created_at (now), deleted 0, display_order 1, id (search), modified_at (now), name sealed(All plans), needs_sync 0, query sealed(#work), synced_at (now), version 2
+  saved_searches: created_at (now), deleted 1, deleted_at (now), display_order 2, id (other search), modified_at (now), name sealed(Others), needs_sync 0, query sealed(-#work), synced_at (now), version 2
+  settings: auto_lock_timeout 15, id 1, language system, sort_order recent, sync_enabled 0, theme auto
+  sync_metadata: auto_sync_interval 5, id 1, last_pull_at (now), last_push_at (now), last_sync_at 2026-05-09T09:58:00.000Z, pull_cursor 2, server_key_opened 1, sync_enabled 0, user_id (id 2)
