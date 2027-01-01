@@ -86,6 +86,7 @@ note:
   deleted_saved_as_new: "Deze notitie is op een ander apparaat verwijderd. Wat u aan het typen was, is daarom als nieuwe notitie opgeslagen."
   closed_saved_as_new: "Deze notitie is elders vergrendeld of gearchiveerd. Wat u aan het typen was, is daarom als nieuwe notitie opgeslagen."
   changed_saved_as_new: "Deze notitie is intussen gewijzigd. Wat u aan het typen was, is daarom als nieuwe notitie opgeslagen."
+  changed_other_in_history: "Deze notitie is intussen gewijzigd. Uw tekst is opgeslagen, en de andere staat in de geschiedenis van de notitie."
   kept_until_unlock: "Wat u aan het typen was, kon niet worden opgeslagen. Het blijft versleuteld bewaard tot u ontgrendelt. Als u nu afsluit, gaat het verloren."
 archive:
   archived: "Gearchiveerd"

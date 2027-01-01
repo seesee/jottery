@@ -86,6 +86,7 @@ note:
   deleted_saved_as_new: "Cette note a été supprimée sur un autre appareil. Ce que vous étiez en train d'écrire a donc été enregistré dans une nouvelle note."
   closed_saved_as_new: "Cette note a été verrouillée ou archivée ailleurs. Ce que vous étiez en train d'écrire a donc été enregistré dans une nouvelle note."
   changed_saved_as_new: "Cette note a été modifiée entre-temps. Ce que vous étiez en train d'écrire a donc été enregistré dans une nouvelle note."
+  changed_other_in_history: "Cette note a été modifiée entre-temps. Votre texte est enregistré, et l'autre se trouve dans l'historique de la note."
   kept_until_unlock: "Ce que vous étiez en train d'écrire n'a pas pu être enregistré. Le texte est conservé, chiffré, jusqu'au déverrouillage. Si vous quittez maintenant, il sera perdu."
 archive:
   archived: "Archivée"

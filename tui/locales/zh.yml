@@ -86,6 +86,7 @@ note:
   deleted_saved_as_new: "此笔记已在另一台设备上删除，因此您正在输入的内容已另存为新笔记。"
   closed_saved_as_new: "此笔记已在其他地方被锁定或归档，因此您正在输入的内容已另存为新笔记。"
   changed_saved_as_new: "此笔记在此期间已被更改，因此您正在输入的内容已另存为新笔记。"
+  changed_other_in_history: "此笔记在此期间已被更改。您输入的内容已保存，另一份文本在笔记的历史记录中。"
   kept_until_unlock: "无法保存您正在输入的内容。在您解锁之前，它会以加密形式保留。如果现在退出，内容将会丢失。"
 archive:
   archived: "已归档"

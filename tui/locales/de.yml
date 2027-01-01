@@ -86,6 +86,7 @@ note:
   deleted_saved_as_new: "Diese Notiz wurde auf einem anderen Gerät gelöscht. Was Sie gerade geschrieben haben, wurde deshalb als neue Notiz gespeichert."
   closed_saved_as_new: "Diese Notiz wurde anderswo gesperrt oder archiviert. Was Sie gerade geschrieben haben, wurde deshalb als neue Notiz gespeichert."
   changed_saved_as_new: "Diese Notiz wurde inzwischen geändert. Was Sie gerade geschrieben haben, wurde deshalb als neue Notiz gespeichert."
+  changed_other_in_history: "Diese Notiz wurde inzwischen geändert. Ihr Text ist gespeichert, und der andere steht im Verlauf der Notiz."
   kept_until_unlock: "Was Sie gerade geschrieben haben, konnte nicht gespeichert werden. Es bleibt verschlüsselt erhalten, bis Sie entsperren. Wenn Sie jetzt beenden, geht es verloren."
 archive:
   archived: "Archiviert"

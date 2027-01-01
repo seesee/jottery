@@ -86,6 +86,7 @@ note:
   deleted_saved_as_new: "Bu not başka bir cihazda silindi, bu yüzden yazmakta olduklarınız yeni bir not olarak kaydedildi."
   closed_saved_as_new: "Bu not başka bir yerde kilitlendi veya arşivlendi, bu yüzden yazmakta olduklarınız yeni bir not olarak kaydedildi."
   changed_saved_as_new: "Bu not bu arada değiştirildi, bu yüzden yazmakta olduklarınız yeni bir not olarak kaydedildi."
+  changed_other_in_history: "Bu not bu arada değiştirildi. Yazdıklarınız kaydedildi, diğer metin notun geçmişinde."
   kept_until_unlock: "Yazmakta olduklarınız kaydedilemedi. Kilidi açana kadar şifreli olarak saklanıyor. Şimdi çıkarsanız kaybolur."
 archive:
   archived: "Arşivlendi"

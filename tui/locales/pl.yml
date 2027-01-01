@@ -86,6 +86,7 @@ note:
   deleted_saved_as_new: "Tę notatkę usunięto na innym urządzeniu, więc to, co wpisywano, zapisano jako nową notatkę."
   closed_saved_as_new: "Tę notatkę zablokowano lub zarchiwizowano gdzie indziej, więc to, co wpisywano, zapisano jako nową notatkę."
   changed_saved_as_new: "Tę notatkę w międzyczasie zmieniono, więc to, co wpisywano, zapisano jako nową notatkę."
+  changed_other_in_history: "Tę notatkę w międzyczasie zmieniono. Wpisany tekst zapisano, a drugi jest w historii notatki."
   kept_until_unlock: "Nie udało się zapisać tego, co wpisywano. Tekst pozostaje zaszyfrowany w pamięci do odblokowania. Jeśli teraz zamkniesz program, przepadnie."
 archive:
   archived: "Zarchiwizowano"

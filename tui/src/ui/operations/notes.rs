@@ -166,7 +166,8 @@ pub fn save_kept_text(app: &mut App) {
 
 /// Where the text of an open note went
 enum Written {
-    There(Box<Note>),
+    /// `replaces_another`: a text that the user hadn't seen, which is in the history now
+    There { note: Box<Note>, replaces_another: bool },
     /// Another device, or another copy of the program, has deleted, locked, archived or changed the
     /// note meanwhile. With what the user is told of it
     InNewNote(String, &'static str),
@@ -220,6 +221,7 @@ fn write_open_note(app: &mut App) -> Result<()> {
                 let Some(told) = told else {
                     // What another copy of the program changed meanwhile stays, or is in the history
                     let shown = stored.as_ref().unwrap_or(&note);
+                    let replaces_another = text.as_ref().is_some_and(|text| shown.content != note.content && shown.content != *text);
                     let tags = tags.map(|tags| if shown.tags == note.tags { tags } else { with_the_same_changes(&shown.tags, &note.tags, &tags) });
                     // The state before it goes into the history, so that it can be got back
                     return repo.change(shown, key, History::KeepAsSynced, |stored| {
@@ -240,7 +242,7 @@ fn write_open_note(app: &mut App) -> Result<()> {
                         }
                         stored.touch();
                         Ok(())
-                    }).map(|stored| Written::There(Box::new(stored)));
+                    }).map(|stored| Written::There { note: Box::new(stored), replaces_another });
                 };
                 if typed.trim().is_empty() {
                     return Ok(Written::Nowhere);
@@ -260,9 +262,14 @@ fn write_open_note(app: &mut App) -> Result<()> {
             })?;
             app.is_kept_text_open = false;
             match written {
-                Written::There(stored) => {
+                Written::There { note: stored, replaces_another } => {
                     if let Some(listed) = app.notes.iter_mut().find(|n| n.id == stored.id) {
                         *listed = *stored;
+                    }
+                    if replaces_another {
+                        note_saved(app);
+                        app.error = Some(t!("note.changed_other_in_history").to_string());
+                        return Ok(());
                     }
                 }
                 Written::InNewNote(id, told) => {
@@ -830,6 +837,29 @@ mod tests {
             assert_eq!(new, [("Written in the editor", false, false)], "{closed}");
             assert_eq!(app.error.as_deref(), Some(t!("note.closed_saved_as_new").as_ref()), "{closed}");
             assert_eq!(app.editing_note_id, None);
+        }
+    }
+
+    #[test]
+    fn a_text_from_the_editor_says_that_another_one_went_into_the_history_meanwhile() {
+        for is_changed in [false, true] {
+            let mut app = unlocked_app();
+            let (id, key) = (app.notes[0].id.clone(), *app.key.as_ref().unwrap());
+            app.current_tags = app.notes[0].tags.clone();
+            if is_changed {
+                let repo = NoteRepository::new(app.db.as_ref().unwrap().connection());
+                repo.change(&app.notes[0], &key, History::KeepAsSynced, |note| {
+                    note.content = "From another copy of the program".to_string();
+                    Ok(())
+                }).unwrap();
+            }
+
+            save_edit(&mut app, "Written in the editor".to_string());
+
+            assert_eq!(stored_note(&app, &id).content, "Written in the editor");
+            let versions = crate::repository::NoteVersionRepository::new(app.db.as_ref().unwrap().connection()).get_versions_for_note(&id, &key).unwrap();
+            assert_eq!(versions.iter().any(|version| version.content == "From another copy of the program"), is_changed);
+            assert_eq!(app.error, is_changed.then(|| t!("note.changed_other_in_history").to_string()));
         }
     }
 

@@ -86,6 +86,7 @@ note:
   deleted_saved_as_new: "Questa nota è stata eliminata su un altro dispositivo, quindi ciò che stavi scrivendo è stato salvato come nuova nota."
   closed_saved_as_new: "Questa nota è stata bloccata o archiviata altrove, quindi ciò che stavi scrivendo è stato salvato come nuova nota."
   changed_saved_as_new: "Nel frattempo questa nota è stata modificata, quindi ciò che stavi scrivendo è stato salvato come nuova nota."
+  changed_other_in_history: "Nel frattempo questa nota è stata modificata. Il tuo testo è stato salvato e l'altro è nella cronologia della nota."
   kept_until_unlock: "Non è stato possibile salvare ciò che stavi scrivendo. Il testo resta conservato, crittografato, fino allo sblocco. Se esci ora, andrà perso."
 archive:
   archived: "Archiviata"
