@@ -181,6 +181,7 @@ class SyncService {
   private maxSseReconnectAttempts = 5;
   private sseReconnectDelay = 1000; // Start with 1 second
   private sseConnecting = false; // Guard against concurrent connection attempts
+  private hasNews = false; // The server told of a change while a sync ran, whose pull may have been over
   private savedAutoSyncInterval?: number; // Saved interval when SSE suspends periodic sync
   private sseFailedOver = false; // True when SSE failed and we're using periodic sync as fallback
   private networkListenersAttached = false;
@@ -371,9 +372,19 @@ class SyncService {
   }
 
   /**
-   * Perform full bidirectional sync
+   * Perform full bidirectional sync, and another one if the server told of a change meanwhile.
+   * It tells only once, and while it can, nothing else syncs by itself
    */
   async syncNow(forceFullSync = false): Promise<{ success: boolean; error?: string }> {
+    let result = await this.syncOnce(forceFullSync);
+    while (this.hasNews && !this.isSyncing) {
+      this.hasNews = false;
+      result = await this.syncOnce(false);
+    }
+    return result;
+  }
+
+  private async syncOnce(forceFullSync: boolean): Promise<{ success: boolean; error?: string }> {
     // Check if sync is enabled in user settings first
     let currentSettings: { syncEnabled?: boolean } | undefined;
     settings.subscribe(s => currentSettings = s)();
@@ -2285,6 +2296,7 @@ class SyncService {
       this.eventSource.addEventListener('sync', () => {
         console.log('[SyncService] Received sync notification from server, triggering sync');
         // Trigger immediate sync to pull changes from other devices
+        if (this.isSyncing) this.hasNews = true;
         this.syncNow();
       });
 
@@ -2345,6 +2357,7 @@ class SyncService {
     }
     // Reset connection state
     this.sseConnecting = false;
+    this.hasNews = false;
     this.sseReconnectAttempts = 0;
     this.sseReconnectDelay = 1000;
   }

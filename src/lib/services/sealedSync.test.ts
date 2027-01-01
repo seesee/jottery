@@ -207,6 +207,49 @@ describe('rounds', () => {
   });
 });
 
+describe('what another device sends while a sync runs', () => {
+  let tell: () => void;
+  const pulls = () => paths().filter(path => path.endsWith('/sync/pull')).length;
+  /** Just after the sync has read what there is. The server tells of it once */
+  const comesAfterThePull = (andThen = () => {}) => {
+    vault.server.after = async ({ path }) => {
+      if (path !== '/api/v2/sync/pull') return undefined;
+      vault.server.after = undefined;
+      vault.server.plant(vault.account, await sealed(vault.keys, noteBody()));
+      tell();
+      andThen();
+      return undefined;
+    };
+  };
+
+  beforeEach(async () => {
+    vi.stubGlobal('EventSource', class {
+      static OPEN = 1;
+      readyState = 1;
+      addEventListener(_name: string, listener: () => void) { tell = listener; }
+      close() {}
+    });
+    vault.server.before = async ({ path }) => path === '/api/v1/sync/events/token' ? json({ token: 'token' }) : undefined;
+    await syncService.connectToSyncEvents();
+  });
+  afterEach(() => syncService.disconnectFromSyncEvents());
+
+  it('is fetched by the same call, and doesn\'t wait for whatever syncs next', async () => {
+    comesAfterThePull();
+    expect(await syncService.syncNow()).toEqual({ success: true });
+    expect(get(notes).map(({ content }) => content)).toEqual(['theirs']);
+    expect(pulls()).toBe(2);
+    await syncService.syncNow();
+    expect(pulls()).toBe(3);
+  });
+
+  it('isn\'t asked for any more by a device that has been locked or disconnected since', async () => {
+    comesAfterThePull(() => syncService.disconnectFromSyncEvents());
+    await syncService.syncNow();
+    expect(pulls()).toBe(1);
+  });
+});
+
 describe('syncNow', () => {
   it.each([false, true])('of a joined device syncs sealed, and nothing else (full: %s)', async full => {
     await noteService.createNote('mine');
