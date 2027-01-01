@@ -7,6 +7,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     db::Database,
+    password_storage::RetrieveResult,
     repository::{NoteRepository, SettingsRepository, sync::SyncRepository},
     vault,
 };
@@ -256,6 +257,28 @@ pub fn unlock(app: &mut App) -> Result<()> {
     app.trigger_sync();
 
     Ok(())
+}
+
+/// Put the password that opens the vault from now on where the last one was stored for
+/// auto-unlock, if it was. One that can't be replaced goes, as it opens nothing any more.
+pub fn renew_stored_password(app: &mut App, password: &str) {
+    let is_stored = match app.password_storage.retrieve() {
+        RetrieveResult::Found(mut stored) => {
+            stored.zeroize();
+            true
+        }
+        _ => false,
+    };
+    if !is_stored && !app.settings.remember_password {
+        return;
+    }
+    if let Err(e) = store_password_for_autounlock(app, password) {
+        app.debug_log(&format!("Could not store the new password: {e}"));
+        if let Err(e) = forget_stored_password(app) {
+            app.debug_log(&format!("Could not forget the old password: {e}"));
+        }
+        app.error = Some(t!("password.remember_disabled").to_string());
+    }
 }
 
 /// Store password for auto-unlock (call after successful unlock when user confirms)

@@ -15,6 +15,7 @@
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 use rust_i18n::t;
+use zeroize::Zeroizing;
 
 use crate::{
     api::{AuthClient, KeyWrite, KeyWriteResult, PutWrappedKeyRequest},
@@ -357,12 +358,14 @@ enum Rewrap {
     Refused(String),
 }
 
-/// Give the server the key wrapped with the new notes password, if that's safe.
+/// Give the server the key wrapped with the new notes password, if that's safe. `before` is
+/// what this device knew of the server's copy before the change marked it as owed.
 fn rewrap_on_server(
     app: &App,
     current_password: &str,
     new_password: &str,
     master_key: &[u8; 32],
+    before: &SyncMetadata,
 ) -> Result<Rewrap> {
     let db = app.db.as_ref().ok_or_else(|| anyhow::anyhow!("Database not unlocked"))?;
     let _lock = beside_others(db.connection()).context("This device is joining an account")?;
@@ -371,8 +374,7 @@ fn rewrap_on_server(
     let Some((endpoint, api_key, user_id)) = connection_details(db.connection(), &app.crypto, master_key)? else {
         return Ok(Rewrap::Done);
     };
-    let metadata = SyncRepository::new(db.connection()).get_metadata()?.unwrap_or_default();
-    let account = AccountConnection::of(&metadata);
+    let account = AccountConnection::of(before);
     let remember = |seen| {
         write_for(db.connection(), &SyncLink::default(), &account, || remember_server_key(db.connection(), seen, false))
     };
@@ -398,7 +400,7 @@ fn rewrap_on_server(
                     remember(with_new.fingerprint)?;
                     return Ok(Rewrap::Done);
                 }
-                if lost_a_race || !may_replace_unreadable(&metadata, found.fingerprint.as_deref()) {
+                if lost_a_race || !may_replace_unreadable(before, found.fingerprint.as_deref()) {
                     return Ok(Rewrap::Refused(t!("envelope.password_changed_elsewhere").to_string()));
                 }
                 KeyWrite::Repair { updated_at: found.updated_at.as_deref() }
@@ -417,12 +419,67 @@ fn rewrap_on_server(
     Ok(Rewrap::Refused(t!("envelope.key_keeps_changing").to_string()))
 }
 
-/// Change password with envelope encryption support.
+/// Note that the server's copy of the key has to be wrapped again, for a device with an
+/// account. This goes in the transaction that changes the password, so that the copy is
+/// still renewed if the program ends before the server has answered. Returns what was known
+/// before, if there's an account.
+fn owe_server_key(conn: &Connection, crypto: &CryptoService, master_key: &[u8; 32]) -> Result<Option<SyncMetadata>> {
+    // One whose details can't be read is an account too
+    if let Ok(None) = connection_details(conn, crypto, master_key) {
+        return Ok(None);
+    }
+    let before = SyncRepository::new(conn).get_metadata()?.unwrap_or_default();
+    remember_server_key(conn, before.server_key_seen.clone(), true)?;
+    Ok(Some(before))
+}
+
+/// Give this device's vault the password `new`, in place of `current`.
 ///
-/// Only the wrapping changes, so no note needs re-encrypting. The local copy has to
-/// succeed. If the server's copy can't be updated, the device remembers that it owes
-/// the server a new wrapping, retries at the next unlock and sync, and says so, because
-/// until then a new device can't join with the new password.
+/// All of it is stored or none. After a failure the app has the vault open as it was, or has no
+/// database any more if it couldn't be opened again. Returns what `owe_server_key` does.
+pub(crate) fn change_local_password(
+    app: &mut App,
+    current: &str,
+    new: &str,
+    master_key: &[u8; 32],
+) -> Result<Option<SyncMetadata>> {
+    let db = app.db.take().ok_or_else(|| anyhow::anyhow!("Database not unlocked"))?;
+    let crypto = &app.crypto;
+    let mut before = None;
+    let (db, changed) = db.change_password(current, new, |conn| {
+        vault::store_local_envelope(conn, crypto, new, master_key)?;
+        before = owe_server_key(conn, crypto, master_key)?;
+        // What is stored for the next start is the old password. The setting comes back with
+        // the new one
+        conn.execute("UPDATE settings SET remember_password = 0", [])?;
+        Ok(())
+    });
+    let changed = match &db {
+        // A commit can report a failure and have been done all the same
+        Some(db) if changed.is_err() && vault::password_matches(db.connection(), crypto, new, master_key)
+            .unwrap_or(false) && current != new => Ok(()),
+        _ => changed,
+    };
+    app.db = db;
+    changed.map(|()| before)
+}
+
+/// Take back what `owe_server_key` noted.
+fn forget_debt(app: &App, before: &SyncMetadata) -> Result<()> {
+    let conn = app.db.as_ref().context("Database not unlocked")?.connection();
+    write_for(conn, &SyncLink::default(), &AccountConnection::of(before), || {
+        remember_server_key(conn, before.server_key_seen.clone(), before.server_key_stale)
+    })
+}
+
+/// Change the notes password.
+///
+/// Only the wrapping changes, so no note needs re-encrypting. First everything on this
+/// device: the vault, all at once, and then the password stored for the next start. The
+/// server comes last, as it can take its time or never answer, and the program can be ended
+/// meanwhile. If its copy can't be updated, the device remembers that it owes the server a
+/// new wrapping, retries at the next unlock and sync, and says so, because until then a new
+/// device can't join with the new password.
 pub fn change_password(
     app: &mut App,
     current_password: &str,
@@ -432,23 +489,28 @@ pub fn change_password(
     // A running sync holds the old password, and it may be about to use it on the server
     super::sync::cancel_background_sync(app);
 
-    {
-        let db = app.db.as_ref().ok_or_else(|| anyhow::anyhow!("Database not unlocked"))?;
-        vault::store_local_envelope(db.connection(), &app.crypto, new_password, master_key)?;
-    }
-    app.debug_log("[ChangePassword] Local envelope updated with new password");
+    let before = change_local_password(app, current_password, new_password, master_key)?;
+    app.debug_log("[ChangePassword] This device's vault has the new password");
+    app.unlock_password = Some(Zeroizing::new(new_password.to_string()));
+    super::auth::renew_stored_password(app, new_password);
 
-    match rewrap_on_server(app, current_password, new_password, master_key) {
+    // Without an account there's nobody to tell
+    let Some(before) = before else {
+        return Ok(());
+    };
+    match rewrap_on_server(app, current_password, new_password, master_key, &before) {
         Ok(Rewrap::Done) => {}
-        Ok(Rewrap::Refused(reason)) => app.error = Some(reason),
+        Ok(Rewrap::Refused(reason)) => {
+            app.error = Some(reason);
+            // Nothing is owed to a copy that has to be left alone
+            if let Err(e) = forget_debt(app, &before) {
+                app.debug_log(&format!("[ChangePassword] Could not take the mark away: {e}"));
+            }
+        }
         // The account that it was for isn't this device's any more
         Err(e) if e.is::<SyncCancelled>() => {}
         Err(e) => {
             app.debug_log(&format!("[ChangePassword] Server wrapped key not updated: {}", e));
-            let db = app.db.as_ref().ok_or_else(|| anyhow::anyhow!("Database not unlocked"))?;
-            let seen = SyncRepository::new(db.connection()).get_metadata()?
-                .and_then(|metadata| metadata.server_key_seen);
-            remember_server_key(db.connection(), seen, true)?;
             app.error = Some(t!("envelope.server_update_pending").to_string());
         }
     }
@@ -793,6 +855,7 @@ mod tests {
 
         change_password(&mut app, &old_password, &new_password, &key).unwrap();
 
+        assert!(!seen_and_stale(&app).1);
         let blob = server.blob().unwrap();
         assert_eq!(unwrap_server_key(&crypto, &new_password, USER_ID, &blob).unwrap(), key);
         let conn = app.db.as_ref().unwrap().connection();
@@ -811,6 +874,7 @@ mod tests {
         change_password(&mut app, &old_password, &new_password, &this_device).unwrap();
 
         assert_eq!(server.put_count(), 0);
+        assert!(!seen_and_stale(&app).1);
     }
 
     fn seen_and_stale(app: &App) -> (Option<String>, bool) {
@@ -927,6 +991,50 @@ mod tests {
 
         assert_eq!(server.put_count(), 0);
         assert_eq!(app.error, Some(t!("envelope.password_changed_elsewhere").to_string()));
+        assert!(!seen_and_stale(&app).1);
+    }
+
+    /// This device knows the blob from having lost a race to it, and never could open it. That
+    /// a new wrapping is owed from now on mustn't count as leave to replace it.
+    #[test]
+    fn a_blob_known_to_be_another_devices_survives_a_password_change() {
+        let crypto = CryptoService::new();
+        let (old_password, new_password) = (random_password(), random_password());
+        let key = crypto.generate_master_key();
+        let elsewhere = blob_for(&crypto, &random_password(), &key);
+        let server = StubServer::start(Some(elsewhere.clone()));
+        let mut app = connected_app(&server.endpoint, key, true);
+        let conn = app.db.as_ref().unwrap().connection();
+        remember_server_key(conn, Some(crypto.hash(&elsewhere)), false).unwrap();
+        vault::store_local_envelope(conn, &crypto, &old_password, &key).unwrap();
+
+        change_password(&mut app, &old_password, &new_password, &key).unwrap();
+
+        assert_eq!(server.put_count(), 0);
+        assert!(!seen_and_stale(&app).1);
+        assert_eq!(app.error, Some(t!("envelope.password_changed_elsewhere").to_string()));
+    }
+
+    /// The program ended once the vault had its new password, and never asked the server.
+    #[test]
+    fn a_change_that_never_reached_the_server_is_made_up_for() {
+        let crypto = CryptoService::new();
+        let (old_password, new_password) = (random_password(), random_password());
+        let key = crypto.generate_master_key();
+        let server = StubServer::start(Some(blob_for(&crypto, &old_password, &key)));
+        let mut app = connected_app(&server.endpoint, key, true);
+        repair_server_key(&mut app, &old_password).unwrap();
+
+        change_local_password(&mut app, &old_password, &new_password, &key).unwrap();
+        assert!(seen_and_stale(&app).1);
+        assert_eq!(server.put_count(), 0);
+
+        repair_server_key(&mut app, &new_password).unwrap();
+
+        assert!(app.error.is_none());
+        assert!(!seen_and_stale(&app).1);
+        let blob = server.blob().unwrap();
+        assert_eq!(unwrap_server_key(&crypto, &new_password, USER_ID, &blob).unwrap(), key);
     }
 
     /// The way out of the warning above: set this device to the password the other

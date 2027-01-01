@@ -286,11 +286,54 @@ impl Database {
         &self.conn
     }
 
-    /// Change the SQLCipher database password
-    pub fn change_password(&self, new_password: &str) -> anyhow::Result<()> {
-        // SQLCipher rekey changes the encryption key for the database
-        let quoted = new_password.replace('\'', "''");
-        self.conn.execute_batch(&format!("PRAGMA rekey = '{}';", quoted))?;
+    /// Change the vault's password: the file's, if this build encrypts it, and in the same
+    /// transaction whatever `write` stores for it.
+    ///
+    /// One commit, so there's no moment at which the program can end with the two apart, and
+    /// the vault open with neither password. `PRAGMA rekey` rewrites every page in the
+    /// transaction that it finds open, and commits it. It doesn't say if that failed, as it
+    /// does while another copy of the program is reading. Then the transaction is still open,
+    /// and the commit after it does say so.
+    ///
+    /// A rekey that failed leaves the connection writing pages with the new key into a file
+    /// that has the old one, so that connection is closed and the file opened again. There is
+    /// no database if that can't be done now, and what to do is the caller's to decide.
+    pub fn change_password(
+        self,
+        current: &str,
+        new: &str,
+        write: impl FnOnce(&Connection) -> Result<()>,
+    ) -> (Option<Self>, Result<()>) {
+        let mut is_rekeying = false;
+        let changed = self.store_password(new, write, &mut is_rekeying);
+        let path = match self.conn.path() {
+            Some(path) if changed.is_err() && is_rekeying && !path.is_empty() => std::path::PathBuf::from(path),
+            _ => return (Some(self), changed),
+        };
+
+        drop(self);
+        let reopened = Self::connect(&path, current).or_else(|_| Self::connect(&path, new));
+        (reopened.ok(), changed)
+    }
+
+    fn store_password(
+        &self,
+        new: &str,
+        write: impl FnOnce(&Connection) -> Result<()>,
+        is_rekeying: &mut bool,
+    ) -> Result<()> {
+        let transaction = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        write(&transaction)?;
+        // What was just written goes to the file now, with the old key. In a vault larger than
+        // the page cache, the rekey could otherwise make room by writing it with the new key,
+        // and then fail to read it with the old one
+        transaction.cache_flush()?;
+
+        // Plain SQLite doesn't know this pragma, and ignores it
+        *is_rekeying = true;
+        transaction.pragma_update(None, "rekey", new)
+            .context("The database file couldn't be given the new password")?;
+        transaction.commit()?;
         Ok(())
     }
 

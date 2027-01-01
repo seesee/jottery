@@ -10,6 +10,8 @@ mod doctor;
 mod export;
 mod http;
 mod models;
+#[cfg(test)]
+mod password_change_tests;
 mod password_storage;
 mod pull_rules;
 mod repository;
