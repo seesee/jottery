@@ -85,7 +85,7 @@ struct AccountScreenTests {
         let unfinished = AccountNeed.unfinished(.upgrade, mayBeDone: false)
         let uncertain = AccountNeed.unfinished(.upgrade, mayBeDone: true)
         return [
-            Shown(step: .running(.init()), says: [.moveUpgradeTitle, .moveStarting, .moveKeepOpen, .movePauses, .moveStopHint],
+            Shown(step: .running(.init()), says: [.moveUpgradeTitle, .moveStarting, .moveKeepOpen, .movePauses, .moveMayLock, .moveStopHint],
                   neverSays: [.moveGoesOn], buttons: [.moveStop, .moveBackground]),
             Shown(step: .running(.init(progress: .init(read: 3, of: 8), waiting: .asking, hasPaused: true)),
                   says: [.moveGoesOn, .moveRetrying], neverSays: [.moveStarting], buttons: [.moveStop, .moveBackground]),
@@ -128,6 +128,15 @@ struct AccountScreenTests {
         for text in shown.says { #expect(screen.says(text), "\(screen.texts)") }
         for text in shown.neverSays { #expect(!screen.texts.contains(L.account(text)), "\(screen.texts)") }
         #expect(screen.buttons.filter { $0 != L.commonShowPassword } == shown.buttons.map { L.account($0) })
+    }
+
+    @Test("A phone that never locks by itself says during a move that it may") func neverLocks() async throws {
+        let app = try await AccountApp(.inside())
+        app.state.keyManager.autoLockTimeout = 0
+        app.account.move = MoveView(kind: .upgrade, step: .running(.init()))
+        let screen = try open(.move, app)
+        defer { screen.close() }
+        #expect(screen.says(.movePauses) && !screen.says(.moveMayLock))
     }
 
     @Test("What can't be converted is listed by what becomes of it, and the button says how much stays behind") func leftBehind() async throws {

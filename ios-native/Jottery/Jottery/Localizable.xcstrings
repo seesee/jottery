@@ -81882,6 +81882,101 @@
         }
       }
     },
+    "accountSync.move.mayLock": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jottery kann sich zwischendurch sperren. Das geht dann weiter, sobald Sie mit Ihrem Notizen-Passwort entsperren."
+          }
+        },
+        "el": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Το Jottery μπορεί στο μεταξύ να κλειδωθεί. Τότε αυτό συνεχίζει μόλις ξεκλειδώσετε με τον κωδικό σημειώσεών σας."
+          }
+        },
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jottery may lock itself meanwhile. This then carries on once you unlock with your notes password."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jottery may lock itself meanwhile. This then carries on once you unlock with your notes password."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jottery puede bloquearse mientras tanto. Esto continúa en cuanto lo desbloquees con tu contraseña de las notas."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jottery peut se verrouiller entre-temps. Ceci reprend alors dès que vous le déverrouillez avec le mot de passe de vos notes."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nel frattempo Jottery può bloccarsi. Questo riprende appena lo sblocchi con la tua password delle note."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "その間にJotteryがロックされることがあります。その場合は、ノートのパスワードでロックを解除すると続行します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "그동안 Jottery가 잠길 수 있습니다. 그러면 노트 비밀번호로 잠금을 해제할 때 계속됩니다."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jottery kan zichzelf intussen vergrendelen. Dit gaat dan verder zodra je met je notitiewachtwoord ontgrendelt."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "W międzyczasie Jottery może się zablokować. Praca ruszy wtedy dalej, gdy odblokujesz je hasłem do notatek."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entretanto, o Jottery pode bloquear-se. Isto continua assim que o desbloquear com a sua palavra-passe das notas."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Тем временем Jottery может заблокироваться. Работа продолжится, как только вы разблокируете его паролем заметок."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jottery bu arada kilitlenebilir. Kilidi not parolanızla açtığınızda bu devam eder."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在此期间 Jottery 可能会自动锁定。您用笔记密码解锁后，这会继续。"
+          }
+        }
+      }
+    },
     "accountSync.move.notGivenUp": {
       "extractionState": "manual",
       "localizations": {

@@ -39,7 +39,7 @@ enum AccountText: String, CaseIterable, Sendable {
         movePasswordTitle = "move.passwordTitle", moveProgress = "move.progress", moveSwitched = "move.switched",
         moveUncertainTitle = "move.uncertainTitle", moveUncertain = "move.uncertain", moveGiveUpTitle = "move.giveUpTitle",
         moveGivingUp = "move.givingUp", moveNotGivenUp = "move.notGivenUp", movePasswordChanged = "move.passwordChanged",
-        movePauses = "move.pauses", moveGoesOn = "move.goesOn"
+        movePauses = "move.pauses", moveGoesOn = "move.goesOn", moveMayLock = "move.mayLock"
     case leftTitle = "left.title", leftIntro = "left.intro", leftGrown = "left.grown", leftNew = "left.new",
         leftHere = "left.here", leftCopy = "left.copy", leftCopyHint = "left.copyHint", leftOldOnly = "left.oldOnly",
         leftOldOnlyHint = "left.oldOnlyHint", leftLost = "left.lost", leftLostHint = "left.lostHint", leftGone = "left.gone",

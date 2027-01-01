@@ -147,7 +147,8 @@ struct SealedMoveView: View {
             AccountProgressSection(label: move.title, progress: running.progress, notes: notes(of: running))
             AccountParagraphs(
                 (running.hasPaused ? [L.account(.moveGoesOn)] : [])
-                    + [L.account(.moveKeepOpen), L.account(.movePauses), L.account(.moveStopHint)]
+                    + [L.account(.moveKeepOpen), L.account(.movePauses)] + (account.locksItself ? [L.account(.moveMayLock)] : [])
+                    + [L.account(.moveStopHint)]
             )
         case .givingUp(let running):
             AccountParagraphs([L.account(.moveGivingUp)] + (running.waiting.map { [$0.words.shown] } ?? []))

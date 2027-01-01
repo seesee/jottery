@@ -294,6 +294,9 @@ extension SyncedAccount {
         }
     }
 
+    /// Whether Jottery locks when nobody touches it, which a move doesn't change.
+    var locksItself: Bool { app.keyManager.autoLockTimeout > 0 }
+
     /// Where the server shows the devices of the account, and lets them be removed.
     var devicesPage: URL? { app.settings.syncEndpoint.flatMap { try? SyncEndpoint.normalise($0) }.flatMap { URL(string: $0 + "/user") } }
 
