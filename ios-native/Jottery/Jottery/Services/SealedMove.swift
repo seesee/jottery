@@ -170,7 +170,8 @@ enum GiveUpResult: Sendable {
 // MARK: - Stopping
 
 /// What ends a move from outside. The person can stop anything but a commit that has been sent, and finding out what
-/// came of it. Once the app locks, everything stops.
+/// came of it: also the sync before the move and the joining after it, which the next call then does. Once the app locks,
+/// everything stops.
 final class MoveStopper: Sendable {
     enum Cause: Sendable { case person, locked }
 
@@ -178,7 +179,8 @@ final class MoveStopper: Sendable {
         var cause: Cause?
         /// Those that the person can stop.
         var clients: [SealedClient]
-        var waiting: Task<Void, Never>?
+        /// What is under way without a client of its own here.
+        var cancel: (@Sendable () -> Void)?
     }
 
     /// For the commit, and what follows.
@@ -197,7 +199,7 @@ final class MoveStopper: Sendable {
         state.withLock { state in
             if state.cause != .locked { state.cause = cause }
             state.clients.forEach { $0.stop() }
-            state.waiting?.cancel()
+            state.cancel?()
         }
         if cause == .locked { steady.stop() }
     }
@@ -210,16 +212,18 @@ final class MoveStopper: Sendable {
         }
     }
 
-    /// Ends at once if it's stopped.
-    func wait(_ wait: @escaping @Sendable () async -> Void) async {
-        let waiting = state.withLock { state -> Task<Void, Never>? in
+    /// Have a stop cancel `work`, which then ends as one whose connection is lost. Nil if it's stopped already. One at a
+    /// time.
+    func running<Value: Sendable>(_ work: @escaping @Sendable () async -> Value) async -> Value? {
+        let running = state.withLock { state -> Task<Value, Never>? in
             guard state.cause == nil else { return nil }
-            let waiting = Task { await wait() }
-            state.waiting = waiting
-            return waiting
+            let running = Task { await work() }
+            state.cancel = { running.cancel() }
+            return running
         }
-        await waiting?.value
-        state.withLock { $0.waiting = nil }
+        let value = await running?.value
+        state.withLock { $0.cancel = nil }
+        return value
     }
 }
 
@@ -358,7 +362,7 @@ actor SealedMove {
             if found.situation != .committed, misfit(of: found) == nil {
                 try await openPresent(found.vault)
                 // So that as little as possible of this device's own is still to go up. It's no reason to stop if that fails
-                await around.sync()
+                _ = await stopper.running(around.sync)
             }
         }
         return try await move()
@@ -443,7 +447,7 @@ actor SealedMove {
                 guard failures < Limit.failures else { throw error }
                 if error == .connectionLost, failures == 1 { seconds = Limit.retryOnce }
                 options.onWaiting(seconds)
-                await stopper.wait { [wait = around.surroundings.wait, seconds] in await wait(seconds) }
+                await stopper.running { [wait = around.surroundings.wait, seconds] in await wait(seconds) }
                 guard !stopper.isStopped else { throw SealedSyncError.cancelled }
                 options.onWaiting(nil)
             }
@@ -1245,7 +1249,7 @@ actor SealedMove {
     }
 
     private func joinMoved(isOwnCommit: Bool) async -> SealedJoinAnswer {
-        let answer = await around.join(.password(options.chosen))
+        let answer = await join(by: .password(options.chosen))
         guard case .wrongPassword(hasOwnKey: true, let isIn) = answer else { return answer }
         // It was this vault's, and has been changed since. What the account has can be under the new one already, and
         // only that says so
@@ -1254,7 +1258,17 @@ actor SealedMove {
         // Typed now, for a commit from before, and it opens neither the account's key nor this vault
         if lock == nil, !isOwnCommit { return answer }
         // Under a password that isn't this vault's. That stays, and this device remembers that they differ
-        return await around.join(.ownKey(password: nil))
+        return await join(by: .ownKey(password: nil))
+    }
+
+    /// Stopped, it says so, and whether this device is in the account by then.
+    private func join(by means: SealedJoiner.Means) async -> SealedJoinAnswer {
+        let answer = await stopper.running { [around] in await around.join(means) }
+        guard let answer else {
+            return .stopped(.sync(stopper.isLocked ? .locked : .cancelled), isIn: (try? read(SyncRepository.isJoined)) == true, sync: nil)
+        }
+        if stopper.isLocked, case .stopped(.sync(.cancelled), let isIn, let sync) = answer { return .stopped(.sync(.locked), isIn: isIn, sync: sync) }
+        return answer
     }
 
     // MARK: - Giving up

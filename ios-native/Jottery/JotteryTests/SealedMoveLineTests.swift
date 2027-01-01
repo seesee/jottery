@@ -431,6 +431,47 @@ struct SealedMoveLineTests {
         try await device.hasMoved(from: old)
     }
 
+    /// Wait in a request for something of the service.
+    private static func waiting(_ work: @escaping @Sendable () async -> Void) {
+        let isDone = DispatchSemaphore(value: 0)
+        Task.detached {
+            await work()
+            isDone.signal()
+        }
+        isDone.wait()
+    }
+
+    enum OtherStep: CaseIterable, Sendable { case syncBefore, joining }
+
+    /// At the first page of each, of which there are more.
+    @Test("A stop is heard in the sync before a move and in the joining after it", arguments: [true, false], OtherStep.allCases)
+    func theStepsAroundItCanBeStopped(isUpgrade: Bool, _ step: OtherStep) async throws {
+        let device = try isUpgrade ? SealedDevice.toUpgrade { old in for n in 1...1000 { try old.plantNote(ID(n)) } } : .toReplace()
+        func runs() async -> String { await (isUpgrade ? device.upgrades() : device.replaces()).said }
+        let (hasCommitted, stoppedAt) = (OSAllocatedUnfairLock(initialState: false), OSAllocatedUnfairLock(initialState: Int?.none))
+        device.server.change {
+            $0.before = { request in
+                guard request.step.hasSuffix("sync/pull"), hasCommitted.withLock({ $0 }) == (step == .joining),
+                      stoppedAt.withLock({ $0 }) == nil else { return nil }
+                stoppedAt.withLock { $0 = device.server.requests.count }
+                Self.waiting { await device.service.stopMove() }
+                return nil
+            }
+            $0.after = { request, reply in
+                if request.isCommit, Fake.isSuccess(reply) { hasCommitted.withLock { $0 = true } }
+                return nil
+            }
+        }
+        let said = await runs()
+        #expect(said == (step == .joining ? "done: cancelled" : "stopped: cancelled"))
+        await device.server.hasAnswered()
+        #expect(device.server.requests.count == stoppedAt.withLock { $0 })
+        device.isHonest()
+        // It's in the account by then, so its next sync does the rest
+        if step == .joining { try await device.synced() } else { #expect(await runs() == "done: joined") }
+        _ = try await device.opened()
+    }
+
     @Test("A stop while the answer to the commit is lost says what came of it, or that it isn't known", arguments: [true, false])
     func aStopDoesNotHideThatItMoved(isOffline: Bool) async throws {
         let device = try SealedDevice.toUpgrade()
@@ -445,10 +486,10 @@ struct SealedMoveLineTests {
             }
         }
         Self.whileWaiting(device) { await device.service.stopMove() }
-        #expect(await device.upgrades().said == (isOffline ? "stopped: cancelled, may be done" : "done: joined"))
+        #expect(await device.upgrades().said == (isOffline ? "stopped: cancelled, may be done" : "done: cancelled"))
         device.isHonest()
         Self.whileWaiting(device) {}
-        if isOffline { #expect(await device.upgrades().said == "done: joined") }
+        #expect(await device.upgrades().said == "done: joined")
     }
 
     enum End: CaseIterable, Sendable { case locked, left }
