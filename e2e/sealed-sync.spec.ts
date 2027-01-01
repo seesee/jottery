@@ -403,9 +403,13 @@ test('a note that was deleted on one device and written on in another can be set
   await page.getByRole('button', { name: /conflict/i }).first().click();
   const window = page.getByRole('dialog');
   const deletion = page.getByTestId('conflict-server-deleted');
+  await page.mouse.move(160, 320);
   for (const part of [window.getByText('Written on the laptop.').last(), deletion, window.getByRole('button', { name: 'Delete it here too' }), window.getByRole('button', { name: 'Keep Mine' })]) {
-    await part.scrollIntoViewIfNeeded();
-    await expect(part).toBeInViewport({ ratio: 0.9 });
+    // With the wheel, as a person does it: a script can also scroll to what is cut off for everybody else
+    await expect(async () => {
+      await page.mouse.wheel(0, 60);
+      await expect(part).toBeInViewport({ ratio: 0.9, timeout: 200 });
+    }).toPass({ timeout: 8000 });
   }
   await deletion.scrollIntoViewIfNeeded();
   await shoot(page, '40-conflict');
