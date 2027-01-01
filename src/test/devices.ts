@@ -511,12 +511,20 @@ export class Household {
       if (isDrawing) editor.held.content = withPageAppended(editor.held.content, 'More', file.id);
       return `adds ${this.name(file)}`;
     }),
-    removeFile: async () => this.editing(async editor => {
-      const [file] = editor.held.attachments;
-      if (!file) return undefined;
-      editor.held = { ...editor.held, attachments: editor.held.attachments.slice(1), content: withPageRemoved(editor.held.content, file.id) };
-      return `removes ${this.name(file)}`;
-    }),
+    removeFile: async () => {
+      const had = (await this.files()).stored;
+      let removed: string | undefined;
+      await this.editing(async editor => {
+        const [file] = editor.held.attachments;
+        if (!file) return undefined;
+        removed = file.data;
+        editor.held = { ...editor.held, attachments: editor.held.attachments.slice(1), content: withPageRemoved(editor.held.content, file.id) };
+        return `removes ${this.name(file)}`;
+      });
+      // The note can have gone up with it, and the file not yet. Then no device has what the others' note names
+      if (!removed || !had.has(removed) || (await this.files()).stored.has(removed)) return;
+      if (!(this.old?.blobs.has(removed) || this.server.vaultOf(this.device.account).blobs.has(removed))) this.leftFiles.add(removed);
+    },
     retag: async () => this.editing(async editor => {
       const tag = this.tag();
       editor.held = { ...editor.held, tags: editor.held.tags.includes(tag) ? editor.held.tags.filter(each => each !== tag) : [...editor.held.tags, tag] };
@@ -557,9 +565,11 @@ export class Household {
       if (!note || versions.length === 0) return;
       await this.leaveEditor();
       this.say(`goes back to a version of ${this.name(note)}`);
+      const isBehind = (await syncRepository.getSealedDevice())?.generation !== this.server.vaultOf(this.device.account).generation;
       await noteService.restoreNoteVersion(note.id, this.pick(versions).versionKey).catch(error => {
-        // The device that has the file may be one that hasn't joined, and in the middle of a sync none is fetched. The app says so, and nothing changes
-        if (!(this.old || this.isSyncing) || !(error instanceof Error) || !error.message.includes('could not be fetched')) throw error;
+        // The device that has the file may be one that hasn't joined, and in the middle of a sync none is fetched, nor
+        // with a key that isn't the account's any more. The app says so, and nothing changes
+        if (!(this.old || this.isSyncing || isBehind) || !(error instanceof Error) || !error.message.includes('could not be fetched')) throw error;
         this.say('can\'t yet, as a file of it is still to come');
         Household.count('went back to a version too early');
       });
