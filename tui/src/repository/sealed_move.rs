@@ -172,7 +172,7 @@ impl SealedSyncRepository<'_> {
             return Ok(None);
         };
         let purpose = KeyPurpose::of(&purpose).filter(|purpose| *purpose != KeyPurpose::First);
-        Ok(purpose.map(|purpose| anyhow::Ok(MoveRecord { purpose, key_id, move_id, generation: generation.try_into()?, cursor })).transpose()?)
+        purpose.map(|purpose| Ok(MoveRecord { purpose, key_id, move_id, generation: generation.try_into()?, cursor })).transpose()
     }
 
     pub fn set_move_cursor(&self, cursor: &str) -> Result<()> {

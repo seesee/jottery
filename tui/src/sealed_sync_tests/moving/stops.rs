@@ -77,7 +77,7 @@ fn a_move_that_ended_at_any_moment_can_be_given_up_or_has_gone_through() {
             assert!(if nth < points { world.killed_at(nth) } else { world.cut_off_at(nth - points) }, "{about}");
             if let Some(move_id) = move_id_of(&world.device) {
                 match give_up(&world.device, &move_id) {
-                    GaveUp::GaveUp => {
+                    GaveUp::Done => {
                         given_up.fetch_add(1, Ordering::SeqCst);
                         assert!(!world.is_moved() && world.server.vault(&world.device.account, |vault| vault.moving.is_none()), "{about}");
                         assert_eq!([world.device.count("pending_key"), world.device.count("move_items")], [0, 0], "{about}");
@@ -110,7 +110,7 @@ fn a_move_that_ended_at_any_moment_can_be_taken_over_by_another_device() {
             let about = format!("{purpose:?}, killed at {nth} of {points}");
             world.start();
             assert!(world.killed_at(nth), "{about}");
-            world.server.store().minutes += 61;
+            world.server.store().minutes += 16;
             let ask = Ask { take_over: true, ..world.ask.clone() };
             match world.run_on(&world.other, &ask).result {
                 MoveResult::Done { join: JoinResult::Joined { .. }, .. } => {

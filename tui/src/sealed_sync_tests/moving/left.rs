@@ -206,7 +206,7 @@ fn a_copy_of_the_same_state_has_the_same_id_each_time() {
     // On another device too, which hears of this one's by no sync
     let other = world.another();
     let record = world.device.sealed().move_record(&world.on_server.user_id).unwrap().unwrap();
-    assert!(matches!(give_up(&world.device, &record.move_id), GaveUp::GaveUp));
+    assert!(matches!(give_up(&world.device, &record.move_id), GaveUp::Done));
     let world = OldWorld { device: other, ..world };
     assert_eq!(copy_of(&world), first);
 }

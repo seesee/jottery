@@ -417,7 +417,10 @@ impl Moving<'_, '_, '_> {
     /// that, so everything is read again.
     fn send_again(&mut self, names: &[ItemRef]) -> Ended<()> {
         let SourceOf::Ready { vault, .. } = &self.source.present else {
-            return Ok(if names.is_empty() { () } else { self.read_from_the_start()? });
+            if !names.is_empty() {
+                self.read_from_the_start()?;
+            }
+            return Ok(());
         };
         let vault = vault.clone();
         for some in names.chunks(ASKED_AT_ONCE) {

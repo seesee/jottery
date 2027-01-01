@@ -240,7 +240,7 @@ pub struct MoveOutcome {
 #[derive(Debug)]
 pub enum GaveUp {
     /// The account is as it was, and nothing of the move is left here
-    GaveUp,
+    Done,
     /// It had gone through, so there is nothing to give up. `run_move` finishes it
     Committed,
     SyncIsRunning,
@@ -870,7 +870,7 @@ pub fn give_up_move(joiner: &Joiner<'_>, move_id: &str, pace: &dyn Pace, on_even
         if let Some(record) = run.record()?.filter(|record| record.move_id == move_id) {
             run.discard(&record)?;
         }
-        Ok(GaveUp::GaveUp)
+        Ok(GaveUp::Done)
     });
     given_up.unwrap_or_else(|end| match end {
         End::Error(error) => {

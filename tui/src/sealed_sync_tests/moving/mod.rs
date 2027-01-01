@@ -4,9 +4,12 @@
 //! that is ended anywhere, and `hostile` about a server that lies.
 
 mod either;
+mod hostile;
 mod left;
 mod meanwhile;
 mod passwords;
+mod record;
+mod refused;
 mod stops;
 mod whole;
 

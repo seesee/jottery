@@ -405,6 +405,11 @@ impl FakeServer {
         *locked(&self.shared.after) = None;
     }
 
+    /// Have a request that was on its way get there after all.
+    pub fn send(&self, late: &Seen) {
+        assert!(answer(&mut self.store(), late).status < 300);
+    }
+
     /// Every request that arrived since this was last asked, in order
     pub fn seen(&self) -> Vec<Seen> {
         std::mem::take(&mut locked(&self.shared.seen))
