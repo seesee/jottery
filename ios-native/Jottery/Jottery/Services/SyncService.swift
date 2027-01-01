@@ -51,6 +51,8 @@ actor SyncService {
     private let absentFiles = AbsentFiles()
     /// The one that is running.
     private var sealedSync: SealedSync?
+    /// Ends the move that is running.
+    private var move: MoveStopper?
     /// What came of the last one.
     private(set) var sealedOutcome: SealedSyncOutcome?
 
@@ -103,11 +105,16 @@ actor SyncService {
         defer { isSyncing = false }
 
         do {
-            return if let changes = try await syncRepo.unlessJoined(syncToday) { changes } else { try await syncSealed() }
+            return try await syncInTurn()
         } catch {
             noteFailure(error)
             throw error
         }
+    }
+
+    /// The caller sees to it that no other sync runs.
+    private func syncInTurn() async throws -> SyncChanges {
+        if let changes = try await syncRepo.unlessJoined(syncToday) { changes } else { try await syncSealed() }
     }
 
     /// Version 1's, for a device that hasn't joined a sealed account.
@@ -211,7 +218,11 @@ actor SyncService {
         isSyncing = true
         lastError = nil
         defer { isSyncing = false }
+        return await joinInTurn(by: means)
+    }
 
+    private func joinInTurn(by means: SealedJoiner.Means) async -> SealedJoinAnswer {
+        let isIn = { [syncRepo] in (try? syncRepo.isJoined()) == true }
         do {
             for tries in 1...Self.joinTries {
                 // A new one each time, as the password and the key that it was made with can be others by now
@@ -261,6 +272,54 @@ actor SyncService {
             return .stopped(stop, isIn: isIn, sync: outcome)
         }
         return .joined(outcome, passwordDiffers: try syncRepo.keyMark() == .changedElsewhere)
+    }
+
+    // MARK: - Moving an account
+
+    /// Move the account that this device is connected to, or go on with that: see `MoveOptions` and `MoveResult`.
+    /// Call it again after whatever it says, with what it asks for. It holds the turn of a sync all the while, so
+    /// if one is running, this does nothing and says so. Cancelling the task that waits for it is `stopMove`.
+    func runMove(_ options: MoveOptions) async -> MoveOutcome {
+        func ends(_ result: MoveResult) -> MoveOutcome { MoveOutcome(result: result, copiedNoteIds: []) }
+        return await inMovesTurn(options, isBusy: ends(.syncIsRunning), stopped: { ends(.stopped($0, mayBeDone: false)) }) { await $0.run() }
+    }
+
+    /// End a move and delete its copy, or what is left of it here. `moveId` is as `SyncRepository.moveRecord` has it. A
+    /// `runMove` that is under way has to be stopped first. This can be stopped too.
+    func giveUpMove(_ moveId: String) async -> GiveUpResult {
+        let none = MoveOptions(purpose: .upgrade, password: "")
+        return await inMovesTurn(none, isBusy: .syncIsRunning, stopped: { .stopped($0) }) { await $0.giveUp(moveId) }
+    }
+
+    /// The person's stop. Nothing is given up. A commit that has been sent is waited for, as what came of it has
+    /// to be known.
+    func stopMove() { move?.stop(.person) }
+
+    private func inMovesTurn<Result: Sendable>(
+        _ options: MoveOptions, isBusy: Result, stopped: (MoveStop) -> Result, _ run: @escaping @Sendable (SealedMove) async -> Result
+    ) async -> Result {
+        guard !isShutDown else { return stopped(.sync(.locked)) }
+        guard !isSyncing else { return isBusy }
+        if let wait = retryNotBefore?.timeIntervalSinceNow, wait > 0 { return stopped(.sync(.busy(retryAfter: wait))) }
+        isSyncing = true
+        lastError = nil
+        defer { isSyncing = false }
+
+        guard let apiKey = await syncClient.apiKey else { return stopped(.sync(.revoked)) }
+        let endpoint = await syncClient.endpoint
+        guard !isShutDown else { return stopped(.sync(.locked)) }
+        let moving = SealedMove(SealedMove.Around(
+            db: syncRepo.db, key: key, endpoint: endpoint, apiKey: apiKey, surroundings: surroundings,
+            finishPasswordChange: { [weak self] in await self?.uploadPendingWrappedKey() },
+            sync: { [weak self] in _ = try? await self?.syncInTurn() },
+            join: { [weak self] in await self?.joinInTurn(by: $0) ?? .stopped(.sync(.locked), isIn: false, sync: nil) },
+            hasCopied: { [weak self] in await self?.handOver(SyncChanges(updatedIds: Set($0)), hasNewConflicts: false) }
+        ), options)
+        move = moving.stopper
+        defer { move = nil }
+        // By itself, as whoever waits for it may go: then it's stopped as it has to be, and not in the middle of a commit
+        let running = Task { await run(moving) }
+        return await withTaskCancellationHandler { await running.value } onCancel: { moving.stopper.stop(.person) }
     }
 
     /// Where this device's account stands, and its key, joined or not. It asks the server nothing by itself.
@@ -2154,6 +2213,7 @@ actor SyncService {
     func stop() async {
         isShutDown = true
         sealedSync?.stop()
+        move?.stop(.locked)
         await sseClient.stop()
     }
 
@@ -2166,6 +2226,7 @@ actor SyncService {
         isShutDown = true
         // It can end anywhere, and one file can take longer than that
         sealedSync?.stop()
+        move?.stop(.locked)
         await sseClient.stop()
         let deadline = ContinuousClock.now + timeout
         while isSyncing {

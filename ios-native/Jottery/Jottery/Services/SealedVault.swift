@@ -147,7 +147,7 @@ struct SealedVaultService: Sendable {
         }
     }
 
-    private static func wrap(_ syncKey: Data, password: String, userId: String, generation: Int) async throws -> String {
+    static func wrap(_ syncKey: Data, password: String, userId: String, generation: Int) async throws -> String {
         try await Task.detached(priority: .userInitiated) {
             try WrappedSyncKey.wrap(syncKey, password: password, userId: userId, generation: generation)
         }.value

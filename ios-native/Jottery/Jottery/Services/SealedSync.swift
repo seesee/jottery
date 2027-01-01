@@ -10,6 +10,8 @@ struct SealedSurroundings: Sendable {
 
     var configuration = SealedClient.defaultConfiguration
     var now: @Sendable () -> Date = { Date() }
+    /// Let some seconds pass, or less if the task is cancelled. Time counts on while the app is suspended.
+    var wait: @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0), clock: .continuous) }
     /// Told of each transaction. If it throws, the sync ends there, as if the app had.
     var passes: @Sendable (Moment) throws -> Void = { _ in }
     /// Save what is typed and not yet saved, so that it counts when the rules decide.

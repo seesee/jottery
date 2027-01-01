@@ -26,6 +26,8 @@ struct SealedDevice: Sendable {
             var passes: @Sendable (SealedSurroundings.Moment) throws -> Void = { _ in }
             var typing: @Sendable () async -> Void = {}
             var told: [SyncChanges] = []
+            /// How long a move has waited, each time. It doesn't take any.
+            var waits: [TimeInterval] = []
         }
         let state = OSAllocatedUnfairLock(initialState: State())
 
@@ -86,6 +88,7 @@ struct SealedDevice: Sendable {
             key: Self.key,
             surroundings: SealedSurroundings(
                 configuration: configuration, now: { clock.now },
+                wait: { seconds in around.state.withLock { $0.waits.append(seconds) } },
                 passes: { moment in try around.state.withLock { $0.passes }(moment) },
                 saveUnsavedText: { await around.state.withLock { $0.typing }() }
             )

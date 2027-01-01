@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Testing
 
 @testable import Jottery
 
@@ -39,6 +40,18 @@ struct OldAccount: Sendable {
         key = PutWrappedKeyRequest(blob: blob, kdfVersion: 1, kdfIterations: iterations)
         keyWrites += 1
     }
+
+    // MARK: - As it has taken them
+
+    mutating func store(_ note: SyncNote) { notes[note.id] = Held(value: note, seq: next()) }
+    mutating func store(_ version: SyncNoteVersion) { versions[version.versionKey] = Held(value: version, seq: next()) }
+    mutating func store(_ search: SyncSavedSearch) { searches[search.id] = Held(value: search, seq: next()) }
+    /// A note goes with its history.
+    mutating func store(_ deletion: SyncDeletion) {
+        lose("note \(deletion.id)")
+        deletions[deletion.id] = Held(value: deletion, seq: next())
+    }
+    mutating func forgetKey() { key = nil }
 
     // MARK: - From older clients
 
@@ -289,10 +302,13 @@ struct OldAccount: Sendable {
     /// All of it as the device that moves the account seals it, by name.
     func bodies(with items: SealedItems) throws -> [String: SealedBody] {
         func open(_ text: String) throws -> String {
-            try CryptoService.decryptText(CryptoService.parseEncryptedJSON(text), key: items.key)
+            try SealedItems.text(text, key: items.key)
         }
         func tags(_ sealed: [String]) throws -> [String] {
-            try sealed.map { try JSONDecoder().decode(String.self, from: Data(open($0).utf8)) }
+            try sealed.flatMap { entry -> [String] in
+                let json = Data(try open(entry).utf8)
+                return try (try? [JSONDecoder().decode(String.self, from: json)]) ?? JSONDecoder().decode([String].self, from: json)
+            }
         }
         func files(_ refs: [AttachmentRef]) throws -> [OpenedAttachment] {
             try refs.map { OpenedAttachment(id: $0.id, filename: try open($0.filename), mimeType: $0.mimeType, size: $0.size) }
@@ -332,13 +348,8 @@ struct OldAccount: Sendable {
     /// Put it into `vault`, whose key opens with `wrappedKey`, in no order that means anything.
     func move(into vault: inout FakeSealedServer.Vault, with items: SealedItems, wrappedKey: String) throws {
         for (name, body) in try bodies(with: items).sorted(by: { $0.key < $1.key }) {
-            let id = String(name.split(separator: " ")[1])
-            switch body {
-            case .note(let note): vault.store(WireItem(try items.outgoing(items.note(from: note, held: nil, at: note.modifiedAt)).item))
-            case .version(let version): vault.store(WireItem(try items.outgoing(items.version(from: version, held: nil)).item))
-            case .search(let search): vault.store(WireItem(try items.outgoing(items.search(from: search, at: search.modifiedAt)).item))
-            case .deletion(let deletion): vault.store(WireItem(try items.outgoing(items.deletion(from: deletion, of: .note, id: id)).item))
-            }
+            let parts = name.split(separator: " ", maxSplits: 1).map(String.init)
+            vault.store(WireItem(try items.seal(body, kind: #require(BodyItem.Kind(rawValue: parts[0])), id: parts[1]).item))
         }
         for (id, blob) in blobs {
             guard let stored = Data(base64Encoded: blob) else { continue }
