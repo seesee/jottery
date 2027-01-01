@@ -380,6 +380,40 @@ describe('upgrading', () => {
   });
 });
 
+it.each<[string, () => void]>([
+  ['what was begun can\'t be read', () => { vi.spyOn(syncRepository, 'getMove').mockRejectedValue(new Error('storage')); }],
+  ['the answer can\'t be stored', () => { vi.spyOn(syncRepository, 'changeAccountNotes').mockRejectedValue(new Error('storage')); }],
+])('giving up comes to an end that is told, though the device\'s storage fails: %s', async (_name, fail) => {
+  const world = await oldWorld();
+  await plantBad(world);
+  await startMove('upgrade', PASSWORD);
+  await until('agree');
+  stopMove();
+  await whenIdle();
+  dismissMove();
+  fail();
+  await giveUp();
+  expect(get(moveView)).toMatchObject({ purpose: 'upgrade', step: 'stopped', reason: 'failed', wasGivingUp: true });
+  expect(get(accountNeed)).toMatchObject({ kind: 'unfinished' }); // so that it can be tried again
+  vi.restoreAllMocks();
+  await giveUp();
+  expect(get(moveView)).toMatchObject({ step: 'gaveUp' });
+});
+
+it('what was given up stays so, though the device can\'t note that it is over', async () => {
+  const world = await oldWorld();
+  await plantBad(world);
+  await startMove('upgrade', PASSWORD);
+  await until('agree');
+  stopMove();
+  await whenIdle();
+  const change = syncRepository.changeAccountNotes.bind(syncRepository);
+  vi.spyOn(syncRepository, 'changeAccountNotes').mockImplementationOnce(change).mockRejectedValueOnce(new Error('storage')).mockImplementation(change);
+  await giveUp();
+  expect(get(moveView)).toMatchObject({ step: 'gaveUp' });
+  expect(await syncRepository.getMove()).toBeUndefined();
+});
+
 describe('another device is at work', () => {
   it.each([['two minutes', 2, false], ['twenty minutes', 20, true]])('and was heard of %s ago', async (_name, minutes, canTakeOver) => {
     const world = await oldWorld();

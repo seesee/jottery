@@ -21,6 +21,7 @@ import { syncRepository } from './syncRepository';
 import { syncService } from './syncService';
 import { shownName, type AnyStop } from './syncTexts';
 import { accountSeen } from './unlockFollowUp';
+import type { MoveRecord } from '../types';
 
 /** `passwordChanged`: on the way to a new key that didn't come, and nobody may go back to the old password in good faith */
 export type MoveView = { purpose: MovePurpose; passwordChanged?: true } & (
@@ -335,14 +336,40 @@ export function giveUp(): Promise<void> {
 }
 
 async function drop(): Promise<void> {
-  const record = await syncRepository.getMove();
-  // Another window was first
-  if (!record || record.purpose === 'firstKey') return void await lookAtAccount();
-  const { purpose, moveId } = record;
-  if (current) forget(current);
+  const need = get(accountNeed);
+  const begun = need.kind === 'unfinished' ? need : undefined;
   const stop = new AbortController();
-  const move: Move = { purpose, password: '', stop, shown: null, agreed: new Map(), leftBehind: 0 };
-  current = move;
+  const move: Move = { purpose: begun?.purpose ?? 'upgrade', password: '', stop, shown: null, agreed: new Map(), leftBehind: 0 };
+  let isTaken = false;
+  const take = () => {
+    if (current) forget(current);
+    current = move;
+    isTaken = true;
+  };
+  try {
+    const record = await syncRepository.getMove();
+    // Another window was first
+    if (!record || record.purpose === 'firstKey') return void await lookAtAccount();
+    move.purpose = record.purpose;
+    take();
+    const view = await dropped(move, record);
+    await showLeft(move);
+    show(move, view);
+  } catch (error) {
+    if (!isTaken && keyManager.isLocked()) return;
+    if (!isTaken) take();
+    const reason = stopFor(error)?.reason ?? 'failed';
+    if (reason === 'failed') console.error('[AccountMove] Could not give up:', error);
+    // What is needed stays as it is: to go on with it, or to give it up
+    show(move, { ...await stoppedView(move, reason, begun?.mayBeDone), wasGivingUp: true });
+  }
+  forget(move);
+  await lookAtAccount();
+}
+
+/** Drop it, and say how that ended */
+async function dropped(move: Move, { moveId, wrappedPendingKey }: MoveRecord): Promise<MoveView> {
+  const { purpose, stop } = move;
   let waiting: { seconds?: number } | undefined;
   const tell = () => show(move, { purpose, step: 'givingUp', ...(waiting && { waiting }), ...(stop.signal.aborted && { isStopping: true }) });
   tell();
@@ -350,21 +377,19 @@ async function drop(): Promise<void> {
   const result = await inTurnSoon(async () => {
     if (moveId) return giveUpMove(moveId, { signal: stop.signal, onWaiting: seconds => { waiting = { seconds }; tell(); } });
     // The server hasn't named it yet, so there is nothing there
-    const isOver = await alone(async () => { await discardMove(record.wrappedPendingKey); });
+    const isOver = await alone(async () => { await discardMove(wrappedPendingKey); });
     return { state: isOver === 'taken' ? 'syncIsRunning' as const : 'gaveUp' as const };
   }, () => stop.signal.aborted || keyManager.isLocked());
-  let view: MoveView;
-  switch (result.state) {
-    case 'gaveUp': view = { purpose, step: 'gaveUp' }; break;
-    case 'committed': view = await stoppedView({ purpose, isDone: true }, 'committed'); break;
-    case 'stopped': view = { ...await stoppedView(move, result.reason, result.mayBeDone), wasGivingUp: true }; break;
-    default: view = { ...await stoppedView(move, 'alreadySyncing'), wasGivingUp: true };
+  if (result.state === 'gaveUp' || result.state === 'committed') {
+    // It is over, whatever becomes of noting that. The next move that begins takes the note back
+    await rememberMoveStopped(false).catch(error => { console.error('[AccountMove] Could not note the end:', error); });
   }
-  if (result.state === 'gaveUp' || result.state === 'committed') await rememberMoveStopped(false);
-  await showLeft(move);
-  show(move, view);
-  forget(move);
-  await lookAtAccount();
+  switch (result.state) {
+    case 'gaveUp': return { purpose, step: 'gaveUp' };
+    case 'committed': return stoppedView({ purpose, isDone: true }, 'committed');
+    case 'stopped': return { ...await stoppedView(move, result.reason, result.mayBeDone), wasGivingUp: true };
+    default: return { ...await stoppedView(move, 'alreadySyncing'), wasGivingUp: true };
+  }
 }
 
 /** The end was seen */
