@@ -17,18 +17,22 @@ export const USER = ID(900);
 
 /** What each password opens, made once as it takes as long as an unlock */
 const envelopes = new Map<string, EncryptionMetadata>();
+export async function envelopeFor(password: string, key: Uint8Array = LOCAL_KEY): Promise<EncryptionMetadata> {
+  const name = `${password} ${key[0]}`;
+  if (!envelopes.has(name)) {
+    const salt = cryptoService.generateSalt();
+    const deviceKey = await cryptoService.deriveKey({ password, salt, iterations: CRYPTO_PBKDF2_ITERATIONS, extractable: false });
+    envelopes.set(name, {
+      createdAt: EARLIER, algorithm: 'AES-256-GCM', envelopeVersion: 1, deviceSalt: arrayBufferToBase64(salt),
+      localWrappedMaster: JSON.stringify(await cryptoService.wrapMasterKey(deviceKey, key)),
+    });
+  }
+  return envelopes.get(name)!;
+}
 
 /** Have a password open the vault, as the first setup or a change of it does */
 export async function setPassword(password: string): Promise<void> {
-  if (!envelopes.has(password)) {
-    const salt = cryptoService.generateSalt();
-    const deviceKey = await cryptoService.deriveKey({ password, salt, iterations: CRYPTO_PBKDF2_ITERATIONS, extractable: false });
-    envelopes.set(password, {
-      createdAt: EARLIER, algorithm: 'AES-256-GCM', envelopeVersion: 1, deviceSalt: arrayBufferToBase64(salt),
-      localWrappedMaster: JSON.stringify(await cryptoService.wrapMasterKey(deviceKey, LOCAL_KEY)),
-    });
-  }
-  await encryptionRepository.setMetadata(envelopes.get(password)!);
+  await encryptionRepository.setMetadata(await envelopeFor(password));
 }
 
 /** An account's key as its server has it. Made once too */

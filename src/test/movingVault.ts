@@ -18,8 +18,8 @@ import { EARLIER, encrypt, ID, joinAccount, NOW, noteBody, searchBody, sealed, s
 import { LOCAL_KEY, PASSWORD } from './secrets';
 
 /** Derive keys from passwords as quickly as from anything else. They still tell one password, salt and count from another */
+const derive = crypto.subtle.deriveKey.bind(crypto.subtle);
 export function quickPasswords(): void {
-  const derive = crypto.subtle.deriveKey.bind(crypto.subtle);
   vi.spyOn(crypto.subtle, 'deriveKey').mockImplementation(((algorithm: { name: string; iterations?: number }, ...rest: unknown[]) =>
     (derive as (...args: unknown[]) => Promise<CryptoKey>)(algorithm.name === 'PBKDF2' ? { ...algorithm, iterations: 1 + algorithm.iterations! % 97 } : algorithm, ...rest)) as never);
 }

@@ -45,8 +45,8 @@ function fromBefore(body: Body): Partial<Body> {
   return body.type === 'search' ? { createdAt: same(body.createdAt), modifiedAt: same(body.modifiedAt) } : {};
 }
 
-async function run(seed: number, isOld = false): Promise<void> {
-  home = new Household(seed, { isOld });
+async function run(seed: number, isOld: boolean, isMoving: boolean): Promise<void> {
+  home = new Household(seed, { isOld, isMoving });
   guard.minimum = seed % 4 ? 10 : 1;
   await home.open(seed % 2 ? 2 : 3);
   await home.liveOn(20 + seed % 20);
@@ -119,15 +119,18 @@ afterAll(() => {
 
 const firsts = Array.from({ length: Math.ceil(SEEDS / AT_ONCE) }, (_, n) => FROM + n * AT_ONCE);
 it.each([
-  ...firsts.map(first => ['every device ends with the same, and no text is lost', first, false] as const),
+  ...firsts.map(first => ['every device ends with the same, and no text is lost', first, false, false] as const),
   // Each joins when it next syncs, whatever it holds by then, and is stopped as in any other sync
-  ...firsts.map(first => ['the same of devices that had synced with version 1, and join', first, true] as const),
-])('%s (from seed %i)', async (_, first, isOld) => {
+  ...firsts.map(first => ['the same of devices that had synced with version 1, and join', first, true, false] as const),
+  // One of them moves the account, in pieces, and gives it another key once or twice
+  ...firsts.map(first => ['the same if one of them moves the account', first, true, true] as const),
+  ...firsts.map(first => ['the same if the account is given another key', first, false, true] as const),
+])('%s (from seed %i)', async (_, first, isOld, isMoving) => {
   for (const level of ['log', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation(() => {});
   const failed: string[] = [];
   for (let seed = first; seed < Math.min(first + AT_ONCE, FROM + SEEDS); seed++) {
     try {
-      await run(seed, isOld);
+      await run(seed, isOld, isMoving);
     } catch (error) {
       const { message, actual } = error as Error & { actual?: unknown };
       const found = Array.isArray(actual) ? `\n${actual.join('\n')}` : '';

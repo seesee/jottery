@@ -30,7 +30,7 @@ import { deriveSyncKeys, generateSyncKey, wrapSyncKey, type SyncKeys } from './s
 import { bodyOfNote, bodyOfSearch, bodyOfVersion, noteFrom, sealBody, sealFile, versionFrom } from './sealedItems';
 import { inThisTurn, join, joinWith, joinWithOwnKey, type JoinResult, type JoinStop } from './sealedJoin';
 import {
-  legacySource, opensAnything, readySource, UnknownKind, UnmovableFile,
+  leadingOn, legacySource, opensAnything, readySource, UnknownKind, UnmovableFile,
   type ItemCopy, type MoveSource, type Patiently, type SourceItem, type Trouble,
 } from './sealedMoveSource';
 import {
@@ -585,9 +585,10 @@ async function textFor(run: Moving): Promise<CommitText> {
 
 async function readOn(run: Moving): Promise<void> {
   if (run.cursor === '') Object.assign(run.progress, { read: 0, of: undefined });
+  const on = leadingOn();
   for (let hasMore = true; hasMore;) {
     await keepAlive(run);
-    const page = await run.source.page(run.cursor);
+    const page = await run.source.page(on(run.cursor));
     run.progress.read += page.counted;
     if (page.remaining !== undefined) run.progress.of = run.progress.read + page.remaining;
     if (page.items.length > 0 || page.nextCursor !== run.cursor) await takePage(run, page.items, page.nextCursor);
@@ -740,13 +741,14 @@ interface Copy {
 async function compareCopy(run: Moving): Promise<Copy | undefined> {
   const { moveId } = run.pending;
   const listed = new Map<RowName, string | undefined>();
+  const on = leadingOn();
   let after: string | undefined;
   do {
     const page = await patiently(run, () => listMove(run.server, after));
     if (page?.moveId !== moveId) throw new SealedSyncError('move_lost');
     for (const { kind, id, rev } of page.items) listed.set(rowName(kind, id), rev);
     for (const id of page.blobs) listed.set(rowName('file', id), undefined);
-    after = page.after ?? undefined;
+    after = page.after === null ? undefined : on(page.after);
   } while (after !== undefined);
 
   const rows = await readAllRows();
@@ -875,9 +877,10 @@ async function makeCopies(run: Moving, rows: ReadonlyMap<RowName, MoveItem>): Pr
   if (wanted.size === 0) return;
   const notes = new Map<string, SourceItem>();
   const versions = new Map<string, SourceItem[]>();
+  const on = leadingOn();
   for (let cursor = '', hasMore = true; hasMore;) {
     await keepAlive(run);
-    const page = await run.source.page(cursor);
+    const page = await run.source.page(on(cursor));
     for (const item of page.items) {
       if (item.kind === 'note' && !item.isGone && wanted.has(item.id)) notes.set(item.id, item);
       if (item.kind === 'version' && wanted.has(item.noteId!)) versions.set(item.noteId!, [...versions.get(item.noteId!) ?? [], item]);

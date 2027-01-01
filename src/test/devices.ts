@@ -19,9 +19,10 @@ import { keyManager, requireMasterKey } from '../lib/services/keyManager';
 import { noteService } from '../lib/services/noteService';
 import * as savedSearches from '../lib/services/savedSearchRepository';
 import { asRead, type Body } from '../lib/services/sealedBody';
-import { deriveSyncKeys, type SyncKeys } from '../lib/services/sealedFormat';
+import { deriveSyncKeys, openBlob, unwrapSyncKey, type SyncKeys } from '../lib/services/sealedFormat';
 import { bodyOfNote, bodyOfSearch, bodyOfVersion, openSealed } from '../lib/services/sealedItems';
-import { joinWith } from '../lib/services/sealedJoin';
+import { join, joinWith } from '../lib/services/sealedJoin';
+import { giveUpMove, runMove, type MoveOutcome } from '../lib/services/sealedMove';
 import { emptyOutcome, type SealedOutcome } from '../lib/services/sealedRun';
 import { syncSealed } from '../lib/services/sealedSync';
 import { isInConflict, isUnsent, sentKey, syncRepository } from '../lib/services/syncRepository';
@@ -34,7 +35,10 @@ import { createSaveQueue, EditorSession, stateOf, type EditorState, type SaveQue
 import { registerPendingSave } from '../lib/utils/pendingSave';
 import { FakeOldServer } from './fakeOldServer';
 import { FakeSealedServer } from './fakeSealedServer';
+import { quickPasswords, wrappedOld } from './movingVault';
+import { envelopeFor, wrappedFor } from './oldVault';
 import { closeAt, points, reset } from './points';
+import { PASSWORD } from './secrets';
 import type { TestAccount } from './sealedAcceptance';
 import { DAY, ID, NOW, SYNC_KEY } from './sealedVault';
 import { joinAtOnce } from './joinAtOnce';
@@ -169,8 +173,12 @@ export class Household {
     Household.done.set(what, (Household.done.get(what) ?? 0) + more);
   }
 
+  /** The devices move the account themselves, to a new key too. Otherwise it is moved all at once, or not at all */
+  private readonly isMoving: boolean;
+
   /** @param isOld - All have synced with version 1 until now, and join as the account has been moved */
-  constructor(seed: number, { isOld = false } = {}) {
+  constructor(seed: number, { isOld = false, isMoving = false } = {}) {
+    this.isMoving = isMoving;
     if (isOld) this.server.old = this.old = new FakeOldServer();
     this.roll = random(seed);
     this.rollKey = random(~seed);
@@ -201,12 +209,18 @@ export class Household {
     isLocked.set(false);
     settings.update(all => ({ ...all, syncEnabled: true }));
     this.keys = await deriveSyncKeys(SYNC_KEY);
+    if (this.isMoving) quickPasswords();
     for (let n = 0; n < count; n++) {
       const account = this.server.account(this.devices[0]?.account);
       this.devices.push({ name: 'ABC'[n], factory: new IDBFactory(), keyBytes: new Uint8Array(32).fill(this.old ? 1 : n + 1), account, strays: new Set(), texts: new Map(), deleted: new Set(), edited: new Set(), known: new Map(), chains: new Map() });
       await this.use(this.devices[n]);
       await this.setUp();
     }
+    if (!this.isMoving) return;
+    this.old?.putKey(await wrappedOld(PASSWORD, this.devices[0].keyBytes));
+    const vault = this.server.vaultOf(this.devices[0].account);
+    vault.wrappedKey = await wrappedFor(PASSWORD);
+    if (this.old) Object.assign(vault, { state: 'legacy', generation: 0, highest: 0 });
   }
 
   close(): void {
@@ -239,7 +253,7 @@ export class Household {
   private async setUp(): Promise<void> {
     const { account, keyBytes } = this.device;
     if (!await encryptionRepository.getMetadata()) {
-      await encryptionRepository.setMetadata({ createdAt: NOW, algorithm: 'AES-256-GCM', envelopeVersion: 1, deviceSalt: btoa('salt'), localWrappedMaster: btoa(String(keyBytes[0])) });
+      await encryptionRepository.setMetadata(this.isMoving ? await envelopeFor(PASSWORD, keyBytes) : { createdAt: NOW, algorithm: 'AES-256-GCM', envelopeVersion: 1, deviceSalt: btoa('salt'), localWrappedMaster: btoa(String(keyBytes[0])) });
     }
     const apiKey = JSON.stringify(await cryptoService.encryptText(account.apiKey, requireMasterKey()));
     await syncRepository.updateMetadata({ syncEnabled: true, syncEndpoint: account.endpoint, userId: ID(900), clientId: ID(901), apiKey });
@@ -256,6 +270,108 @@ export class Household {
     await this.syncInPeace();
   }
 
+  /**
+   * Somebody moves the account, or gives it another key, and it isn't done at once: the connection
+   * is lost, the app is closed, somebody works on meanwhile, gives it up or goes on at another
+   * device. In between all go about their day.
+   */
+  private async moveThemselves(): Promise<void> {
+    const purpose = this.old && !this.old.isSealed ? 'upgrade' : 'replaceKey';
+    const { generation } = this.server.vaultOf(this.device.account);
+    const isMoved = () => this.server.vaultOf(this.devices[0].account).generation > generation;
+    Household.count(`a move: ${purpose}`);
+    let mover = this.device;
+    for (let tries = 1; !isMoved(); tries++) {
+      if (tries > 30) throw new Error('the account can\'t be moved');
+      await this.use(mover);
+      await this.leaveEditor();
+      await this.syncInPeace();
+      if (this.old && !this.old.isSealed) await this.excuseTexts();
+      const how = tries > 5 ? 'well' : this.pick(['well', 'well', 'closed', 'closed', 'closed', 'offline', 'meanwhile', 'meanwhile', 'given up', 'stopped']);
+      await this.moveOnce(purpose, how);
+      if (isMoved()) break;
+      if (this.chance(0.25)) {
+        mover = this.pick(this.devices);
+        Household.count('a move from another device');
+      }
+      for (let acts = this.below(4); acts > 0; acts--) {
+        await this.use(this.pick(this.devices));
+        if (this.chance(0.5)) await this.syncSomehow();
+        else await this.act();
+      }
+    }
+    await this.use(this.pick(this.devices));
+  }
+
+  private async moveOnce(purpose: 'upgrade' | 'replaceKey', how: string): Promise<void> {
+    const { account } = this.device;
+    const at = 1 + this.below(70);
+    const person = new AbortController();
+    this.pass(1000);
+    let isLost = false;
+    if (how === 'closed' || how === 'given up') {
+      this.server.after = async () => { await points.pass?.('request'); return undefined; };
+      closeAt(at);
+    } else if (how === 'offline') {
+      const lost = () => { if (isLost || (isLost = this.chance(0.04))) throw new TypeError('lost'); return Promise.resolve(undefined); };
+      this.server.before = lost;
+      this.server.after = lost;
+    } else if (how === 'meanwhile' || how === 'stopped') {
+      this.server.after = async () => { await points.pass?.('request'); return undefined; };
+      let left = at;
+      points.pass = async () => {
+        if (--left > 0 || this.device.editor?.isSaving) return;
+        points.pass = undefined;
+        if (how === 'stopped') return person.abort();
+        this.say('(meanwhile)');
+        this.isSyncing = true;
+        await this.act();
+        this.isSyncing = false;
+      };
+    }
+    this.say(`moves the account: ${purpose}, ${how} at ${at}`);
+    this.server.forgetActivity(account);
+    const before = this.server.vaultOf(account).keyId;
+    const outcome = await runMove({
+      purpose, password: PASSWORD, takeOver: true, signal: person.signal, sync: async () => {}, pace: { now: () => this.clock, wait: async () => {} },
+    });
+    this.server.before = this.server.after = undefined;
+    const isClosed = points.isClosed;
+    reset();
+    await this.readKey(before);
+    const end = outcome.state === 'stopped' ? outcome.reason : outcome.state;
+    Household.count(`move ${how}: ${isClosed ? 'closed' : end}`);
+    this.say(`  ${isClosed ? 'closed' : end}`);
+    if (isClosed) await this.startAgain();
+    else this.judgeMove(outcome, how);
+    await this.excuseStrays();
+    await this.lookAtTexts();
+    if (!isClosed) await this.follow();
+    if (how !== 'given up') return;
+    const record = await syncRepository.getMove();
+    const ended = record?.moveId ? await giveUpMove(record.moveId) : undefined;
+    if (ended && !['gaveUp', 'committed'].includes(ended.state)) throw new Error(`it can't be given up: ${ended.state}`);
+    if (ended) Household.count(`given up: ${ended.state}`);
+  }
+
+  /** An honest server and one key for all leave nothing behind, and nothing that has no name */
+  private judgeMove(outcome: MoveOutcome, how: string): void {
+    if (outcome.state === 'stopped' && outcome.error) throw outcome.error;
+    const isFine = outcome.state === 'done' ? outcome.join.state === 'joined' || (outcome.join.state === 'stopped' && how !== 'well')
+      : outcome.state === 'stopped' && (how === 'offline' ? outcome.reason === 'offline' : how === 'stopped' && outcome.reason === 'cancelled');
+    if (!isFine) throw new Error(`the move ends in ${JSON.stringify(outcome)}`);
+  }
+
+  /** The key that the account has now, as everybody gets it who knows the password */
+  private async readKey(before: string): Promise<void> {
+    const { keyId, wrappedKey, generation, blobs } = this.server.vaultOf(this.devices[0].account);
+    if (keyId === before) return;
+    const old = this.keys;
+    this.keys = await deriveSyncKeys(await unwrapSyncKey(wrappedKey, PASSWORD, ID(900), generation));
+    if (this.keys.keyId !== keyId || old.keyId === keyId) throw new Error('the account has another key than it says');
+    for (const [id, bytes] of blobs) await openBlob(this.keys, id, bytes);
+  }
+
   /** Another device, which hasn't joined yet, deletes a note for good. Often somebody goes on writing in it at this one, before that or after */
   private async deleteWithoutSyncing(): Promise<void> {
     const { device } = this;
@@ -264,6 +380,7 @@ export class Household {
     const write = async (id: string) => {
       await this.use(device);
       this.pass(1000 + this.below(100_000));
+      await this.leaveEditor(); // one can have been opened while the account was moved
       await this.openEditor(here.find(note => note.id === id));
       await this.type(device.editor!, 1);
       await this.leaveEditor();
@@ -304,7 +421,7 @@ export class Household {
       if (!success) this.say(`can't sync: ${error}`);
       // Nothing of version 2, neither asked for nor stored
       const asked = this.server.requests.slice(length).filter(({ path }) => !path.startsWith('/api/v1/'));
-      const stored = points.isClosed ? [] : [...await getDB().getAllKeys(STORES.SEALED_SYNC), ...await getDB().getAllKeys(STORES.SEALED_MOVE)];
+      const stored = points.isClosed || this.isMoving ? [] : [...await getDB().getAllKeys(STORES.SEALED_SYNC), ...await getDB().getAllKeys(STORES.SEALED_MOVE)];
       if (asked.length + stored.length > 0) throw new Error(`it hasn't joined, and yet: ${JSON.stringify([asked, stored])}`);
       await this.excuseStrays();
       return { ...nothing, ...(!success && { stopped: 'offline' }) };
@@ -317,7 +434,7 @@ export class Household {
     };
     for (const [what, isHeld] of Object.entries(holds)) if (isHeld) Household.count(`joining with ${what}`);
     this.say('joins');
-    const result = await joinWith({ syncKey: SYNC_KEY, generation, keyId });
+    const result = this.isMoving ? await join(PASSWORD) : await joinWith({ syncKey: SYNC_KEY, generation, keyId });
     await this.excuseFilesFromBefore();
     if (result.state === 'joined') return result.sync;
     if (result.state !== 'stopped') throw new Error(`it can't join: ${result.state}`);
@@ -828,7 +945,16 @@ export class Household {
   async sync(): Promise<SealedOutcome> {
     const isIn = !this.old || await syncRepository.isJoined();
     const isJoining = isIn && (await syncRepository.getSealedDevice())?.joinStage !== undefined;
-    const outcome = isIn ? await syncSealed(this.device.account) : await this.syncToday();
+    let outcome = isIn ? await syncSealed(this.device.account) : await this.syncToday();
+    if (this.isMoving && (outcome.stopped === 'needsKey' || outcome.stopped === 'committed')) {
+      // The account has been given another key. This device may have made it, and been closed before it was in
+      Household.count('joining with another key');
+      const result = await join(PASSWORD);
+      await this.excuseFilesFromBefore();
+      if (result.state === 'joined') outcome = result.sync;
+      else if (result.state !== 'stopped') throw new Error(`it can't join again: ${result.state}`);
+      else outcome = result.sync ?? { ...emptyOutcome(), stopped: result.reason as SealedOutcome['stopped'], error: result.error };
+    }
     if (isJoining) await this.excuseFilesFromBefore();
     await this.forgetTaken();
     if (!points.isClosed && !outcome.stopped) await this.lookForLeaks();
@@ -914,7 +1040,11 @@ export class Household {
       await this.follow();
       return;
     }
-    // The app starts again. What was typed had been saved, or it is lost with the page
+    await this.startAgain();
+  }
+
+  /** The app was closed. What was typed had been saved, or it is lost with the page */
+  private async startAgain(): Promise<void> {
     await this.excuseStrays();
     const { editor } = this.device;
     if (!editor) return;
@@ -990,15 +1120,17 @@ export class Household {
     }
     let device = this.devices[0];
     const isMoved = this.old ? this.below(steps) : -1;
+    const isReplaced = this.isMoving ? [this.below(steps), this.below(2 * steps)] : [];
     for (let step = 0; step < steps; step++) {
       // People stay at a device for a while
       if (step === 0 || this.chance(0.35)) device = this.pick(this.devices);
       if (device === away && step > 2 && step < isBack) device = this.devices.find(each => each !== away)!;
       await this.use(device);
       if (step === isMoved) {
-        await this.move();
+        await (this.isMoving ? this.moveThemselves() : this.move());
         if (this.chance(0.4)) await this.deleteWithoutSyncing();
       }
+      if (isReplaced.includes(step) && !(this.old && !this.old.isSealed)) await this.moveThemselves();
       if (this.chance(0.35)) await this.syncSomehow();
       else if (this.chance(0.03)) await this.restoreBackup();
       else if (this.chance(0.04)) await this.closeWhileTyping(this.devices.filter(each => each !== device && each !== away));

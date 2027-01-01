@@ -480,14 +480,25 @@ export function legacySource(server: SealedServer, { oldKeys, knownFiles }: OldA
   };
 }
 
+/** Each page has to lead on: a server could have a move go round for ever */
+export function leadingOn(): (cursor: string) => string {
+  const followed = new Set<string>();
+  return cursor => {
+    if (followed.has(cursor)) throw new SealedSyncError('unreadable_reply');
+    followed.add(cursor);
+    return cursor;
+  };
+}
+
 /**
  * Whether a key opens anything that the server holds, or there is nothing to open. If not, it is
  * another account's, and a move would leave everything behind.
  */
 export async function opensAnything(source: MoveSource): Promise<boolean> {
+  const on = leadingOn();
   let hasAny = false;
   for (let cursor = '', hasMore = true; hasMore;) {
-    const page = await source.page(cursor);
+    const page = await source.page(on(cursor));
     for (const item of page.items) {
       if (item.isGone) continue;
       hasAny = true;
