@@ -154,6 +154,30 @@ extension SealedDevice {
 
     // MARK: - An account that was left
 
+    /// Web drops a hash that isn't standard base64, in the released client too, and then can only go by the dates. About half
+    /// of the tokens in the other alphabet have a `-` or a `_`.
+    @Test("Notes from a sealed account lose their hashes for other clients, once this device syncs with an account of version 1")
+    func whatASealedAccountLeaves() async throws {
+        var device = try SealedDevice()
+        for number in 1...20 {
+            let id = try device.note("first \(number)")
+            try device.edit(id, "second")
+        }
+        try device.sync.clearAccount()
+        try device.sync.beginAccount(userId: MadeUp.otherUserId)
+        device = device.reopened()
+        let sent = OSAllocatedUnfairLock(initialState: [String]())
+        device.answersToday(push: { request in
+            sent.withLock { $0 += request.notes.flatMap { [$0.contentHash ?? "none"] + ($0.hashChain ?? []) } }
+            return SealedDevice.accepting(request)
+        })
+        try await device.service.sync()
+        let hashes = sent.withLock { $0 }
+        #expect(Set(hashes).count == 40)
+        let dropped = try hashes.filter { try /[A-Za-z0-9+\/]{16,128}={0,2}/.wholeMatch(in: $0) == nil }
+        #expect(dropped.isEmpty)
+    }
+
     enum Answer: CaseIterable { case accepted, rejected, deleted, search, pulled }
 
     /// The app lets go of a sync that still waits for its answer. That is about notes of an account
