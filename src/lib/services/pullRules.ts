@@ -6,6 +6,8 @@
  * A chain lists revisions newest first and starts with the item's own token.
  */
 
+import type { NoteBody } from './sealedBody';
+
 export type LocalItem =
   | { state: 'none' }
   | {
@@ -34,7 +36,8 @@ export type PullAction =
   | 'resendDeletion';
 
 // No switch here has a default, so a new state fails to type-check until it has a row
-export function decidePull(local: LocalItem, remote: RemoteItem): PullAction {
+/** @param isJoining - The device's first pull of a sealed account. Only row 15 then differs */
+export function decidePull(local: LocalItem, remote: RemoteItem, { isJoining = false } = {}): PullAction {
   if (remote.state === 'unverified') return 'report'; // 1
 
   switch (local.state) {
@@ -83,6 +86,9 @@ export function decidePull(local: LocalItem, remote: RemoteItem): PullAction {
       switch (remote.state) {
         case 'live':
           if (newer) return 'take'; // 12
+          // Version 1 settled that deletion long ago, so nobody sends it again, and this device's
+          // bin would later delete the account's note. Not if the person put it there themselves
+          if (older && isJoining && local.deletedElsewhere && !local.unsent) return 'take'; // 15
           if (older) return whenBehind; // 15, 16
           return local.unsent ? 'conflict' : 'take'; // 19, 20
         case 'gone':
@@ -92,6 +98,22 @@ export function decidePull(local: LocalItem, remote: RemoteItem): PullAction {
       }
     }
   }
+}
+
+/**
+ * Whether two notes differ in nothing but their dates and chains, for the one exception to row 19:
+ * there is nothing to choose between then, so the server's is taken and nobody is asked. What this
+ * client doesn't know in them counts too.
+ */
+export const isSameNote = (own: NoteBody, theirs: NoteBody): boolean => saidBy(own) === saidBy(theirs);
+
+/** Both come from the same reading, so their fields are in one order */
+function saidBy(body: NoteBody): string {
+  const {
+    createdAt: _created, modifiedAt: _modified, archivedAt: _archived, lockedAt: _locked, deletedAt: _deleted,
+    version: _version, contentHash: _token, parentHash: _parent, hashChain: _chain, ...said
+  } = body;
+  return JSON.stringify(said);
 }
 
 /** A missing token is never in a chain */

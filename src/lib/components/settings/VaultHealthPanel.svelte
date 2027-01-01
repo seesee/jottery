@@ -1,17 +1,20 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { _ } from 'svelte-i18n';
   import {
     undecryptableNotes,
     serverMissingAttachments,
     rejectedRemoteRecords,
-    unverifiedRecords,
     loadSealedProblems,
     scanMissingAttachments,
     repairAttachment,
     deleteUndecryptableNote,
     type MissingAttachment,
   } from '../../services/vaultHealthService';
+  import { isHealthAskedFor } from '../../services/accountScreens';
+  import { sealedHealth } from '../../services/sealedHealth';
   import ConfirmModal from '../ConfirmModal.svelte';
+  import SealedHealthSections from './SealedHealthSections.svelte';
   import { toast } from '../../utils/toast.svelte';
   import type { RepairResult } from '../../services/vaultHealthService';
 
@@ -79,15 +82,28 @@
     return `${bytes} B`;
   }
 
-  $: rejected = [...$rejectedRemoteRecords, ...$unverifiedRecords];
-  $: healthy = scanned && !scanning && $undecryptableNotes.length === 0 && missing.length === 0 && $serverMissingAttachments.length === 0 && rejected.length === 0;
+  $: rejected = $rejectedRemoteRecords;
+  $: isInStep = $sealedHealth.unverified.length + $sealedHealth.held.length + $sealedHealth.lost.length + $sealedHealth.more === 0;
+  $: healthy = scanned && !scanning && $undecryptableNotes.length === 0 && missing.length === 0 && $serverMissingAttachments.length === 0 && rejected.length === 0 && isInStep;
+
+  let heading: HTMLElement;
+  $: if ($isHealthAskedFor && heading) comeIntoView();
+  async function comeIntoView() {
+    isHealthAskedFor.set(false);
+    await tick();
+    // After the settings have given the focus to their first button
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      heading?.scrollIntoView();
+      heading?.focus({ preventScroll: true });
+    }));
+  }
 
   rescan();
 </script>
 
 <div class="bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-4">
   <div class="flex items-center justify-between mb-2">
-    <h4 class="text-sm font-medium text-gray-700 dark:text-gray-300">
+    <h4 bind:this={heading} tabindex="-1" class="text-sm font-medium text-gray-700 dark:text-gray-300 focus:outline-none scroll-mt-6">
       🩺 {$_('vaultHealth.title')}
     </h4>
     <button
@@ -176,6 +192,8 @@
       </ul>
     </div>
   {/if}
+
+  <SealedHealthSections {onOpenNote} />
 
   {#if rejected.length > 0}
     <div class="mb-4" data-testid="vault-health-rejected">

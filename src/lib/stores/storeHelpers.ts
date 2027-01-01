@@ -4,8 +4,8 @@
  */
 
 import type { DecryptedNote, SortOrder } from '../types';
-import { get } from 'svelte/store';
-import { filteredNotes, inboxItems, notes, remoteNoteUpdate } from './appStore';
+import { get, writable } from 'svelte/store';
+import { filteredNotes, inboxItems, notes, remoteNoteUpdate, settings } from './appStore';
 import { searchService } from '../services/searchService';
 import { isApplicationLockedError } from '../errors';
 import { noteService } from '../services/noteService';
@@ -55,6 +55,21 @@ export async function reloadNotes(sortOrder: SortOrder): Promise<boolean> {
     if (isApplicationLockedError(error)) return false;
     throw error;
   }
+}
+
+/** Goes up whenever everything was read again. For what keeps a list of its own, like the saved searches */
+export const vaultReloads = writable(0);
+
+/**
+ * Read everything again that the app holds of the vault: after this device has joined an account,
+ * or tried to, as what came before it stopped is stored. The open editor follows as after a pull,
+ * so what was typed there stays.
+ */
+export async function reloadVault(): Promise<void> {
+  const before = get(notes).map(({ id }) => id);
+  if (!await reloadNotes(get(settings).sortOrder)) return;
+  remoteNoteUpdate.set({ ids: [...new Set([...before, ...get(notes).map(({ id }) => id)])] });
+  vaultReloads.update(times => times + 1);
 }
 
 /**

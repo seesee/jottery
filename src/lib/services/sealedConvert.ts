@@ -6,8 +6,7 @@
  * What version 1 let through is put right here, and only here. Then the item is stored as any other,
  * in memory, and sealedItems.ts makes its body, so that there is one way of making them.
  *
- * Nothing calls this until sealed sync is switched on
- * (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
+ * Only for accounts on a server that is run with `SEALED_SYNC`.
  */
 
 import type { Attachment, NoteVersion } from '../types';

@@ -156,7 +156,7 @@ vault with another key encrypts it again, as it does the content. Released clien
 
 Optional: `archivedAt`, `lockedAt`, `deletedAt`, `syncedAt`, `wordWrap`, `syntaxLanguage`,
 `showPreview`, `color`, `needsSync`, `extra`, and these, which a reader can ignore. All
-three clients write the first three, and only web writes `binnedAt`:
+three clients write the first three, and only web writes the others:
 
 | Field | Meaning |
 |---|---|

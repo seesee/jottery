@@ -22,6 +22,8 @@ export interface SyncMetadata {
   serverKeyVerified?: boolean;
   /** A password change here hasn't reached the server yet. Retried at unlock. */
   serverKeyStale?: boolean;
+  /** A hash of the account's wrapped key as this device last opened or uploaded it. Absent for one that did so before this was noted */
+  serverKeySeen?: string;
   /** Opaque position in the server's change sequence. Sent back, never interpreted. */
   pullCursor?: string;
   /** The one full pull on moving to the cursor has been done (see docs/sync-protocol.md) */
@@ -29,7 +31,24 @@ export interface SyncMetadata {
   /** Inbox items accepted here that the server hasn't confirmed deleting yet */
   acceptedInboxIds?: string[];
   pendingDeviceName?: string;     // Device name for pending clone-device call (during import)
+  /** Of the account's own state, what was seen and answered here. Absent until there is something (services/syncAccount.ts) */
+  account?: AccountNotes;
 }
+
+/** Nothing of this decides what is sent: it is for what the person is shown, and not asked again */
+export interface AccountNotes {
+  /** The upgrade was offered once, so from now on it is in the settings */
+  isOffered?: true;
+  /** The server's notes were deleted. Nothing syncs until the person has them uploaded. `paused`: they chose not to yet */
+  emptied?: 'asked' | 'paused';
+  /** The person stopped this device's move, so it isn't to go on by itself */
+  isMoveStopped?: true;
+  /** Why this vault's password isn't the account's, while it is marked so. Without one, no more is known */
+  passwordCase?: PasswordCase;
+}
+
+/** `cannotOpen` says less: nobody knows why. `damaged`: no password would open it */
+export type PasswordCase = 'changedElsewhere' | 'cannotOpen' | 'damaged';
 
 // Per-note sync tracking
 export interface NoteSyncMetadata {
@@ -80,7 +99,108 @@ export interface SealedDevice {
   lastFullPull?: string;
   /** A later one has begun, and the cursor is its own */
   isPullingAll?: true;
+  /** Items that couldn't be verified since such a pull last began, beyond those that are recorded. One pulled twice counts twice */
+  unverifiedMore?: number;
+  /** The step of joining that comes next (sealedJoinRules.ts). Without one, that is done */
+  joinStage?: 'prepare' | 'pull' | 'compare';
+  /** The server's time of the wrapped key when it was last read or written. Opaque: compared, and sent back */
+  keyUpdatedAt?: string;
+  /** What the server is to be sent first of all, once it can be */
+  owedKey?: OwedKey;
+  /**
+   * Hashes of the last wrapped keys that this device made for the server since it joined, the
+   * newest last. A key there with one of them is this device's own, whatever became of the reply.
+   */
+  ownKeys?: string[];
+  /** The server's key doesn't open with this vault's password, as far as is known: what was owed was dropped, or couldn't be made */
+  passwordChangedElsewhere?: true;
 }
+
+/**
+ * This very key, wrapped with a password that the server doesn't know of yet. It is stored in
+ * place of the password, which is kept nowhere.
+ */
+export interface OwedKey {
+  wrappedKey: string;
+  /** The server's time of the key that it is to replace, and of no later one. Unknown, it replaces any */
+  keyUpdatedAt?: string;
+}
+
+/** What is remembered of an account by its user id, for as long as the vault exists: joining, leaving or changing it takes nothing away */
+export interface SeenAccount {
+  /** The highest that this device has joined, or written itself. What a server merely says counts as 1 at most (see `readSituation`) */
+  generation: number;
+  /** This device has joined it once */
+  hasJoined?: true;
+}
+
+/**
+ * A key that this device made for the account, from before it is sent until this device has
+ * joined with it: the first one, or that of a copy which a move prepares. If the vault names it,
+ * it was stored, whatever became of the reply.
+ */
+export interface MoveRecord {
+  /** Under this vault's master key, as JSON, like `wrappedSyncKey` */
+  wrappedPendingKey: string;
+  generation: number;
+  keyId: string;
+  purpose: 'firstKey' | 'upgrade' | 'replaceKey';
+  /** Hashes of this key as it was wrapped for the server, like a joined device's. Each is stored before that is sent */
+  ownKeys?: string[];
+  /**
+   * This very key under the vault's password of now, if that was changed since it was made.
+   * Whatever gives the server the key gives it this
+   */
+  owedWrappedKey?: string;
+  /** The server's name for the move. A first key needs none */
+  moveId?: string;
+  /** Opaque position in the copy that is moved */
+  cursor?: string;
+  /** The time of the wrapped key from before the move, which its commit is to replace */
+  keyUpdatedAt?: string;
+  /** Stored before a commit is sent, and taken away once the server has said that it wasn't made, or if it never went. Until then nobody is to be told that nothing came of it */
+  isCommitSent?: true;
+}
+
+/**
+ * What became of an item or a file in a move. Its place is `moveItemKey`, and it says nothing of
+ * what is in it, but encrypted
+ */
+export interface MoveItem {
+  /** `named`: read, and nothing more is known. `absent`: the server has no such file, or no such item any more */
+  state: 'named' | 'taken' | 'absent' | 'cannotConvert';
+  /** For `cannotConvert` */
+  reason?: MoveTrouble;
+  /** Which part of it is to blame */
+  field?: string;
+  /** The note that a version or a file belongs to. Several can name a file, and this is the first that did */
+  noteId?: string;
+  /** What the new copy has, if it took it */
+  rev?: string;
+  /** As the server counts it, or as it would have */
+  size?: number;
+  /** A deletion */
+  gone?: true;
+  /** It can't be converted as it is now, but the new copy has an earlier state of it, or an earlier content */
+  hasEarlier?: true;
+  /** For `cannotConvert`: a hash of it as the server sent it. The person agrees to leave that behind, and not whatever takes its place */
+  entry?: string;
+  /** A note that could be kept under other ids, its own or its files' */
+  canCopy?: true;
+  /** The note that this device has made of it, or of the note that a version belongs to */
+  copiedTo?: string;
+  /** For a note: the `entry` that the copy has */
+  copiedFrom?: string;
+  /** What the copy was stored as (`markOf` in sealedMove.ts), which it no longer is once somebody has touched it */
+  copiedAs?: string;
+  /** Files that copies of this note name and that the server didn't have: under which id it has them, and which note is to get them as what */
+  copyLacks?: { from: string; to: string; noteId: string }[];
+  /** Its title and date under this vault's key, for what can't be converted. Of a file, its name */
+  about?: string;
+}
+
+/** `badId`: one that isn't allowed in a sealed account. `refused`: the server doesn't take it, and doesn't say why */
+export type MoveTrouble = 'unreadable' | 'badId' | 'badDate' | 'tooLarge' | 'refused';
 
 export type SealedKind = 'note' | 'version' | 'search';
 
@@ -129,7 +249,13 @@ export interface LostUploads {
   lost: number;
 }
 
-export type SealedSyncRecord = SealedDevice | UnverifiedItem | HeldBackItem | LostUploads | { sent: true };
+/** The state of a note that the server had taken, and has lost since. It goes up again, and counts as unchanged meanwhile */
+export interface LostState {
+  token: string;
+}
+
+/** `brought`: the pull of this joining had something under that name, so it isn't to be sent for being missing there */
+export type SealedSyncRecord = SealedDevice | UnverifiedItem | HeldBackItem | LostUploads | LostState | { sent: true } | { brought: true };
 
 // Current sync status for UI display
 export interface SyncStatus {

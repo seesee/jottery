@@ -10,6 +10,7 @@
 import { AppError } from '../errors';
 import type { Attachment, DeletionRecord, Note, NoteVersion, SavedSearch, SealedItem, SealedKind } from '../types';
 import { asTimestampString, toIsoTimestamp } from '../utils/timestamps';
+import { filesIn } from '../utils/storedAttachments';
 import { repairChain } from './chain';
 import { cryptoService, decryptExtra, decryptJSON, encryptExtra, encryptStringArray } from './crypto';
 import { requireMasterKey } from './keyManager';
@@ -144,16 +145,21 @@ async function tokenOf(
   return contentHash || reading(item, dateField, () => legacyToken(keys, item.kind, item.id, legacyDate(asTimestampString(date))));
 }
 
+const attachmentBodyOf = async ({ id, filename, mimeType, size, extra }: Attachment, key: CryptoKey): Promise<AttachmentBody> => ({
+  id, filename: await decrypt(filename, key), mimeType, size: writtenCount(size, Number.MAX_SAFE_INTEGER), extra: await decryptExtra(extra, key),
+});
+
+/** Whether all that is known of a file can be read, without which no note that names it can be sealed */
+export async function isReadableAttachment(attachment: Attachment, key: CryptoKey): Promise<boolean> {
+  return attachmentBodyOf(attachment, key).then(() => true, () => false);
+}
+
 /** What a note and a version both have */
 async function contentsOf(item: Named, stored: Note | NoteVersion, key: CryptoKey) {
   return {
     content: await reading(item, 'content', () => decrypt(stored.content, key)),
     tags: await reading(item, 'tags', () => decryptTags(stored.tags, key)),
-    attachments: await reading(item, 'attachments', () => Promise.all((stored.attachments ?? []).map(
-      async ({ id, filename, mimeType, size, extra }): Promise<AttachmentBody> => ({
-        id, filename: await decrypt(filename, key), mimeType, size: writtenCount(size, Number.MAX_SAFE_INTEGER), extra: await decryptExtra(extra, key),
-      })
-    ))),
+    attachments: await reading(item, 'attachments', () => Promise.all((stored.attachments ?? []).map(attachment => attachmentBodyOf(attachment, key)))),
     wordWrap: stored.wordWrap,
     // An empty name is none
     syntaxLanguage: stored.syntaxLanguage || undefined,
@@ -253,7 +259,8 @@ export async function bodyOfDeletion(deletion: DeletionRecord, keys: SyncKeys): 
 // ---------------------------------------------------------------- From a body to what is stored
 
 /** What a note and a version both have, encrypted. A file and its thumbnail stay where this device keeps them */
-async function storedContents(body: NoteBody | VersionBody, key: CryptoKey, held: Attachment[] = []) {
+async function storedContents(body: NoteBody | VersionBody, key: CryptoKey, heldAttachments?: Attachment[]) {
+  const held = filesIn(heldAttachments);
   return {
     content: await encrypt(body.content, key),
     tags: await encryptTags(body.tags, key),
@@ -396,6 +403,11 @@ export function sealBody(body: NoteBody | VersionBody | SearchBody, keys: SyncKe
 
 export async function sealDeletion(deletion: DeletionRecord, keys: SyncKeys, nonce?: Uint8Array): Promise<SealedItem> {
   return seal({ kind: deletion.kind ?? 'note', id: deletion.id }, await bodyOfDeletion(deletion, keys), keys, nonce);
+}
+
+/** The same of a deletion whose body is at hand, as a move has it */
+export function sealDeletionBody(name: { kind: RevisionKind; id: string }, body: DeletionBody, keys: SyncKeys): Promise<SealedItem> {
+  return seal(name, body, keys);
 }
 
 /** Whether this client knows what an item is. A pull passes over the rest */

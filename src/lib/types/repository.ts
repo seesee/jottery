@@ -48,7 +48,8 @@ export interface NoteRepository extends Repository<Note> {
   /**
    * Permanently delete a note
    */
-  permanentDelete(id: string): Promise<void>;
+  /** False if it wasn't done: a purge waits for the end of a joining */
+  permanentDelete(id: string, options?: { isPurge?: boolean }): Promise<boolean>;
 
   /**
    * Search notes by IDs

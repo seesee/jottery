@@ -34,15 +34,16 @@ import { keyManager } from './keyManager';
 import { getDB, STORES } from './db';
 import { cryptoService } from './crypto';
 import { decryptTags } from './tagConversionService';
+import { outOfStep, rejectedRemoteRecords, resetVaultHealth } from './vaultHealthService';
 import { openInTab } from '../../test/editorTab';
 import { initTestDB, cleanupTestDB, createTestNote } from '../../test/db-utils';
+import { OTHER_SERVER, SERVER as ENDPOINT } from '../../test/secrets';
 import { inboxItems, isLocked, isLocking, notes as appNotes, settings } from '../stores/appStore';
 import { registerPendingSave } from '../utils/pendingSave';
 import { toast } from '../utils/toast.svelte';
 import { DEFAULT_SETTINGS } from '../types';
 import type { Note, NoteVersion, SyncNote, SyncPullRequest, SyncPullResponse, SyncPushRequest, SyncPushResponse } from '../types';
 
-const ENDPOINT = 'https://sync.example.com';
 const ID = (n: number) => `a0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const NOW = '2026-11-05T01:02:03.000Z';
 const LATER = '2026-11-05T02:00:00.000Z';
@@ -623,7 +624,7 @@ describe('sync protocol', () => {
 
     it('stays in its conflict when the device moves to another server', async () => {
       const id = await noteInConflict();
-      await syncRepository.updateMetadata({ syncEndpoint: 'https://other.example.com' });
+      await syncRepository.updateMetadata({ syncEndpoint: OTHER_SERVER });
       await expectStillInConflict(id);
     });
 
@@ -907,7 +908,7 @@ describe('sync protocol', () => {
 
     it('is forgotten when the server changes', async () => {
       await onCursor('c9');
-      await syncRepository.updateMetadata({ syncEndpoint: 'https://other.example.com' });
+      await syncRepository.updateMetadata({ syncEndpoint: OTHER_SERVER });
 
       expect((await metadata())?.pullCursor).toBeUndefined();
     });
@@ -1146,6 +1147,85 @@ describe('sync protocol', () => {
 
       const { getDB, STORES } = await import('./db');
       expect((await getDB().getAll(STORES.DELETIONS)).map(row => row.id)).toEqual([ID(1)]);
+    });
+  });
+
+  describe('a copy of a note that this device can\'t read', () => {
+    const UNREADABLE = '{"ciphertext":"AAAA","iv":"AAAAAAAAAAAAAAAA"}';
+    const textOf = async (id: string) => (await noteService.getNote(id))?.content;
+    const refused = () => get(rejectedRemoteRecords).map(({ kind, id, reason }) => [kind, id, reason]);
+    beforeEach(resetVaultHealth);
+    afterEach(resetVaultHealth);
+
+    /** A note with a tag, as both have it */
+    async function inStep(): Promise<string> {
+      serve(() => ({ notes: [], nextCursor: 'c0' }), request => ({ accepted: request.notes.map(({ id }) => ({ id, syncedAt: NOW })) }) as PushResponse);
+      const { id } = await noteService.createNote('the good text', ['tag']);
+      await syncService.syncNow();
+      expect((await noteRepository.getById(id))!.needsSync).toBe(false);
+      return id;
+    }
+    const copyOf = (id: string, over: Record<string, unknown>) => remoteNote(1, { id, ...over });
+
+    it.each([
+      ['text', { content: UNREADABLE }],
+      ['text, and in the bin', { content: UNREADABLE, deleted: true, deletedAt: LATER }],
+      ['tags', { tags: [UNREADABLE] }],
+    ])('doesn\'t replace the good one, and is told of: its %s', async (_what, over) => {
+      const id = await inStep();
+      const bad = await copyOf(id, over);
+      serve(() => ({ notes: [bad], nextCursor: 'c1' }));
+      for (const isFull of [false, true]) {
+        expect(await syncService.syncNow(isFull)).toMatchObject({ success: true });
+        expect(await noteService.getNote(id)).toMatchObject({ content: 'the good text', tags: ['tag'], deleted: false });
+        expect(refused()).toEqual([['note', id, 'unreadable']]);
+        expect(get(outOfStep)).toBe(1);
+      }
+
+      // One that can be read again is taken, and there is nothing to tell any more
+      const good = await copyOf(id, { content: await encrypted('a later text'), tags: [await encrypted('"new"')], contentHash: HASH('d'), hashChain: [HASH('d'), HASH('b')], parentHash: HASH('b') });
+      serve(() => ({ notes: [good], nextCursor: 'c2' }));
+      await syncService.syncNow();
+      expect(await noteService.getNote(id)).toMatchObject({ content: 'a later text', tags: ['new'] });
+      expect(refused()).toEqual([]);
+      expect(get(outOfStep)).toBe(0);
+    });
+
+    it('is no longer told of once the server has the one that this device kept', async () => {
+      const id = await inStep();
+      const { contentHash, hashChain, parentHash } = (await noteRepository.getById(id))!;
+      const copies = [await copyOf(id, { content: UNREADABLE }), await copyOf(id, { content: await encrypted('the good text'), tags: [await encrypted('"tag"')], contentHash, hashChain, parentHash })];
+      for (const [index, copy] of copies.entries()) {
+        serve(() => ({ notes: [copy], nextCursor: `c${index + 1}` }));
+        await syncService.syncNow();
+        expect(refused()).toHaveLength(1 - index);
+      }
+      expect(await textOf(id)).toBe('the good text');
+    });
+
+    it('is no longer told of once the server has this device\'s, or the note is gone', async () => {
+      const ids = [await inStep(), await inStep(), await inStep()];
+      const bad = await Promise.all(ids.map(id => copyOf(id, { content: UNREADABLE })));
+      serve(() => ({ notes: bad, nextCursor: 'c1' }));
+      await syncService.syncNow();
+      expect(refused()).toHaveLength(3);
+
+      await noteService.updateNote(ids[0], { content: 'written since' });
+      await noteService.permanentlyDeleteNote(ids[1]);
+      serve(() => ({ nextCursor: 'c2', deletions: [{ id: ids[2], deletedAt: LATER }] }), request => ({ accepted: request.notes.map(({ id }) => ({ id, syncedAt: NOW })) }) as PushResponse);
+      await syncService.syncNow();
+      expect(await textOf(ids[0])).toBe('written since');
+      expect(refused()).toEqual([]);
+    });
+
+    it('is taken if the one here can\'t be read either', async () => {
+      const id = await inStep();
+      await noteRepository.amend(id, note => { note.content = UNREADABLE; });
+      const bad = await copyOf(id, { content: '{"ciphertext":"BBBB","iv":"AAAAAAAAAAAAAAAA"}' });
+      serve(() => ({ notes: [bad], nextCursor: 'c1' }));
+      await syncService.syncNow();
+      expect((await noteRepository.getById(id))!.content).toBe(bad.content);
+      expect(refused()).toEqual([]);
     });
   });
 
@@ -3410,7 +3490,6 @@ describe('sync protocol', () => {
       expect(deletion.ran()).toBe(true);
       expect(pushes[0].notes.map(n => n.id)).toEqual([id]);
       expect(await noteRepository.getById(id)).toBeNull();
-      expect(await versionRepository.getVersionsForNote(id)).toEqual([]);
       expect((await noteRepository.getPendingDeletions()).map(d => d.id)).toEqual([id]);
 
       pushes = [];
@@ -3419,6 +3498,36 @@ describe('sync protocol', () => {
       expect(pushes.flatMap(push => push.deletions ?? []).map(d => d.id)).toEqual([id]);
       expect(await noteRepository.getPendingDeletions()).toEqual([]);
       expect(await noteRepository.getById(id)).toBeNull();
+      // What came of its history before the server knew went with it
+      expect(await versionRepository.getVersionsForNote(id)).toEqual([]);
+    });
+
+    /** Deleted here for good, and a version of another device's comes before the server has heard of that */
+    async function deletedBeforeAVersionCame(): Promise<Note> {
+      const { id } = await noteShowingAttachment({ needsSync: false, syncedAt: NOW });
+      const note = await stored(id);
+      beforeTheSyncWrites(() => noteService.permanentlyDeleteNote(id));
+      const pulled = await remoteNote(1, { id });
+      const version = { noteId: id, version: 7, content: await encrypted('from elsewhere'), tags: [], createdAt: NOW, syncedAt: NOW, reason: 'manual-sync', attachments: [] };
+      serve(() => ({ notes: [pulled], versions: [version] as never }), accept);
+      await syncService.syncNow();
+      expect(await noteRepository.getById(id)).toBeNull();
+      return note;
+    }
+
+    it('a note that is made again before its deletion went has the versions that came meanwhile', async () => {
+      const note = await deletedBeforeAVersionCame();
+      await noteRepository.create({ ...note, needsSync: true });
+      serve(() => ({}), accept);
+      await syncService.syncNow();
+      expect((await versionRepository.getVersionsForNote(note.id)).map(({ version }) => version)).toContain(7);
+    });
+
+    it('so has one whose deletion the server refuses, as it was changed elsewhere', async () => {
+      const { id } = await deletedBeforeAVersionCame();
+      serve(() => ({}), body => ({ ...accept(body), rejectedDeletions: body.deletions?.map(deletion => deletion.id) }));
+      await syncService.syncNow();
+      expect((await versionRepository.getVersionsForNote(id)).map(({ version }) => version)).toEqual([7]);
     });
 
     it('a note permanently deleted during a pull does not come back', async () => {

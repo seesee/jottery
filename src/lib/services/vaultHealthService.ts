@@ -3,7 +3,7 @@
  * referenced by notes but missing from local storage. Only plaintext metadata
  * is ever stored here — never note content.
  */
-import { derived, writable } from 'svelte/store';
+import { derived, get, writable } from 'svelte/store';
 import type { HeldBackItem, Note, UnverifiedItem } from '../types';
 import { noteRepository } from './noteRepository';
 import { attachmentRepository } from './attachmentRepository';
@@ -69,22 +69,25 @@ export interface SealedProblems {
   unverified: UnverifiedItem[];
   /** Items and files of this device that the server doesn't take */
   heldBack: HeldBackItem[];
+  /** How many more there are that can't be listed. 0 until a sync has said so */
+  more?: number;
 }
 
 export const sealedProblems = writable<SealedProblems>({ unverified: [], heldBack: [] });
 
-/** Nothing for a device that hasn't joined, as it has no such records */
-export async function loadSealedProblems(): Promise<void> {
-  sealedProblems.set({ unverified: await syncRepository.getUnverified(), heldBack: await syncRepository.getHeldBack() });
+/** Notes that the server had and then lost, as far as a sync has found since the vault was unlocked. A sync tells each once */
+export const lostNotes = writable<string[]>([]);
+
+export function reportLostNotes(noteIds: string[]): void {
+  if (noteIds.length > 0) lostNotes.update(known => [...new Set([...known, ...noteIds])]);
 }
 
-const REJECTED_KINDS: Record<UnverifiedItem['kind'], RejectedRecordKind> = {
-  note: 'note', version: 'version', search: 'savedSearch', file: 'attachment',
-};
-
-/** Unverified items as the interface has words for: those that the server sent and that weren't saved */
-export const unverifiedRecords = derived(sealedProblems, ({ unverified }): RejectedRemoteRecord[] =>
-  unverified.map(({ kind, id, reason }) => ({ kind: REJECTED_KINDS[kind], id: isUuid(id) ? id : null, reason })));
+/** Nothing for a device that hasn't joined, as it has no such records */
+export async function loadSealedProblems(): Promise<void> {
+  const unverified = await syncRepository.getUnverified();
+  const heldBack = await syncRepository.getHeldBack();
+  sealedProblems.update(({ more }) => ({ unverified, heldBack, ...(more !== undefined && { more }) }));
+}
 
 /**
  * Records the sync server sent that failed validation and were dropped. The id
@@ -114,6 +117,23 @@ export function recordRejectedRemoteRecord(kind: RejectedRecordKind, id: unknown
   });
 }
 
+/** The server has a good one again, or this device's, or the record is gone */
+export function forgetRejectedRemoteRecord(kind: RejectedRecordKind, id: string): void {
+  if (isRejectedRemoteRecord(kind, id)) rejectedRemoteRecords.update(entries => entries.filter(e => e.kind !== kind || e.id !== id));
+}
+
+export const isRejectedRemoteRecord = (kind: RejectedRecordKind, id: string): boolean =>
+  get(rejectedRemoteRecords).some(e => e.kind === kind && e.id === id);
+
+/** How many things aren't in step, each once however many lists it is in */
+export const outOfStep = derived([sealedProblems, serverMissingAttachments, lostNotes, rejectedRemoteRecords], ([{ unverified, heldBack, more = 0 }, missing, lost, rejected]) => {
+  const names = new Set([...unverified, ...heldBack].map(({ kind, id }) => `${kind} ${id}`));
+  for (const { attachmentIds } of missing) for (const id of attachmentIds) names.add(`file ${id}`);
+  for (const id of lost) names.add(`note ${id}`);
+  rejected.forEach(({ kind, id }, index) => names.add(`${kind === 'attachment' ? 'file' : kind} ${id ?? index}`));
+  return names.size + more;
+});
+
 export function recordDecryptFailure(note: Note, error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
   undecryptableNotes.update(entries => {
@@ -133,6 +153,7 @@ export function resetVaultHealth(): void {
   serverMissingAttachments.set([]);
   rejectedRemoteRecords.set([]);
   sealedProblems.set({ unverified: [], heldBack: [] });
+  lostNotes.set([]);
 }
 
 /**

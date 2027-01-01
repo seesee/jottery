@@ -1,0 +1,62 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`a device that hasn't joined asks what it always has, from connecting to leaving 1`] = `
+[
+  [
+    "connect",
+    [
+      "POST /api/v1/auth/register-device (no key) {"email":"person@example.org","password":"the password of the account","deviceName":"device","deviceType":"web"}",
+      "GET /api/v1/auth/wrapped-key",
+      "PUT /api/v1/auth/wrapped-key {"blob":"(encrypted)","kdfVersion":1,"kdfIterations":1000000,"replace":false}",
+    ],
+  ],
+  [
+    "sync",
+    [
+      "GET /api/v1/sync/status",
+      "POST /api/v1/sync/push {"notes":[{"id":"gone","createdAt":"(time)","modifiedAt":"(time)","content":"(encrypted)","tags":[],"attachments":[],"pinned":false,"archived":false,"locked":false,"deleted":false,"version":0,"wordWrap":true,"syntaxLanguage":"markdown","showPreview":false,"contentHash":"(hash)","parentHash":null,"hashChain":["(hash)"]},{"id":"note","createdAt":"(time)","modifiedAt":"(time)","content":"(encrypted)","tags":["(encrypted)"],"attachments":[{"id":"(id)","filename":"(encrypted)","mimeType":"text/plain","size":6,"data":"(id)"}],"pinned":false,"archived":false,"locked":false,"deleted":false,"version":1,"wordWrap":true,"syntaxLanguage":"markdown","showPreview":false,"contentHash":"(hash)","parentHash":"(hash)","hashChain":["(hash)","(hash)"]}],"attachments":[{"id":"(id)","data":"(encrypted, in base64)"}],"versions":[{"versionKey":"note:0","noteId":"note","version":0,"createdAt":"(time)","syncedAt":"(time)","content":"(encrypted)","tags":["(encrypted)"],"attachments":[],"syntaxLanguage":"markdown","wordWrap":true,"showPreview":false,"reason":"manual-sync","contentHash":"(hash)","parentHash":null}],"attachmentsAuthoritative":true}",
+      "POST /api/v1/sync/pull {"cursor":"","knownNoteIds":[],"knownAttachmentIds":["(id)"],"limit":100,"offset":0}",
+    ],
+  ],
+  [
+    "sync again",
+    [
+      "GET /api/v1/sync/status",
+      "POST /api/v1/sync/push {"notes":[],"attachments":[],"versions":[],"deletions":[{"id":"gone","deletedAt":"(time)"}]}",
+      "POST /api/v1/sync/push {"notes":[],"attachments":[],"versions":[],"savedSearches":[{"id":"(id)","name":"(encrypted)","query":"(encrypted)","order":1,"createdAt":"(time)","modifiedAt":"(time)","deleted":false,"version":1}]}",
+      "POST /api/v1/sync/push {"notes":[{"id":"note","createdAt":"(time)","modifiedAt":"(time)","content":"(encrypted)","tags":["(encrypted)"],"attachments":[{"id":"(id)","filename":"(encrypted)","mimeType":"text/plain","size":6,"data":"(id)"}],"pinned":false,"archived":false,"locked":false,"deleted":false,"version":1,"wordWrap":true,"syntaxLanguage":"markdown","showPreview":false,"contentHash":"(hash)","parentHash":"(hash)","hashChain":["(hash)","(hash)","(hash)"]}],"attachments":[],"versions":[{"versionKey":"note:0","noteId":"note","version":0,"createdAt":"(time)","syncedAt":"(time)","content":"(encrypted)","tags":["(encrypted)"],"attachments":[],"syntaxLanguage":"markdown","wordWrap":true,"showPreview":false,"reason":"manual-sync","contentHash":"(hash)","parentHash":null}],"attachmentsAuthoritative":true}",
+      "POST /api/v1/sync/pull {"cursor":"c1","lastSyncAt":"(time)","knownNoteIds":[],"knownAttachmentIds":["(id)"],"limit":100,"offset":0}",
+    ],
+  ],
+  [
+    "sync without changes",
+    [
+      "GET /api/v1/sync/status",
+      "POST /api/v1/sync/pull {"cursor":"c1","lastSyncAt":"(time)","knownNoteIds":[],"knownAttachmentIds":["(id)"],"limit":100,"offset":0}",
+    ],
+  ],
+  [
+    "change the password",
+    [
+      "PUT /api/v1/auth/wrapped-key {"blob":"(encrypted)","kdfVersion":1,"kdfIterations":1000000,"replace":true}",
+    ],
+  ],
+  [
+    "change it back, offline",
+    [
+      "PUT /api/v1/auth/wrapped-key {"blob":"(encrypted)","kdfVersion":1,"kdfIterations":1000000,"replace":true}",
+    ],
+  ],
+  [
+    "lock and unlock",
+    [
+      "GET /api/v1/auth/wrapped-key",
+      "PUT /api/v1/auth/wrapped-key {"blob":"(encrypted)","kdfVersion":1,"kdfIterations":1000000}",
+    ],
+  ],
+  [
+    "leave",
+    [],
+  ],
+]
+`;

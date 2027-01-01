@@ -30,6 +30,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: server
+          shared-key: server-debug  # test.yml builds the server from it too
           save-if: ${{ github.ref == 'refs/heads/main' }}  # See rust-caches.yml
 
       # --no-fail-fast so one failing target doesn't hide the others

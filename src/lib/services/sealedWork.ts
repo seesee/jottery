@@ -5,6 +5,7 @@
  */
 
 import type { Attachment, DeletionRecord, Note, NoteSyncMetadata, NoteVersion } from '../types';
+import { filesIn } from '../utils/storedAttachments';
 import { STORES } from './db';
 import { readIn, type ReadTransaction, type SealedRun } from './sealedRun';
 import { isOnlyHere } from './sealedVersions';
@@ -47,7 +48,7 @@ const versionsInParts = (run: SealedRun) => inParts<NoteVersion>(run, PART, ({ v
 const deletionsInParts = (run: SealedRun) => inParts<DeletionRecord>(run, KEYS_PART, ({ id }) => id, (tx, range, count) =>
   tx.objectStore(STORES.DELETIONS).getAll(range, count));
 
-async function keysOf(run: SealedRun, store: 'attachments' | 'notes' | 'note_versions' | 'sealed_sync', prefix = ''): Promise<string[]> {
+async function keysOf(run: SealedRun, store: 'attachments' | 'notes' | 'note_versions' | 'saved_searches' | 'sealed_sync', prefix = ''): Promise<string[]> {
   const keys: string[] = [];
   const parts = inParts<string>(run, KEYS_PART, key => key, async (tx, range, count) =>
     (await tx.objectStore(store).getAllKeys(range, count)).map(String), prefix ? keysUnder(prefix) : undefined);
@@ -56,6 +57,9 @@ async function keysOf(run: SealedRun, store: 'attachments' | 'notes' | 'note_ver
 }
 
 export const noteIdsOf = (run: SealedRun): Promise<string[]> => keysOf(run, STORES.NOTES);
+export const searchIdsOf = (run: SealedRun): Promise<string[]> => keysOf(run, STORES.SAVED_SEARCHES);
+/** What the sync has recorded under a prefix, without that */
+export const namesUnder = (run: SealedRun, prefix: string): Promise<string[]> => keysOf(run, STORES.SEALED_SYNC, prefix);
 
 /** How many notes aren't in the bin. Counted in parts, it is as good as exact: only a guard asks */
 export async function countLive(run: SealedRun): Promise<number> {
@@ -70,7 +74,7 @@ export async function countLive(run: SealedRun): Promise<number> {
 export type Files = Map<string, string>;
 
 const addTo = (files: Files, attachments: Attachment[] | undefined) => {
-  for (const { id, data } of attachments ?? []) files.set(id, data ?? id);
+  for (const { id, data } of filesIn(attachments)) files.set(id, data ?? id);
 };
 
 /** The files of notes that the server has or is to have, and all the notes whose versions go up */
@@ -104,6 +108,12 @@ export interface Work {
   named: Named;
 }
 
+export async function waitingDeletionsOf(run: SealedRun): Promise<DeletionRecord[]> {
+  const waiting: DeletionRecord[] = [];
+  for await (const part of deletionsInParts(run)) waiting.push(...part.filter(({ synced }) => !synced));
+  return waiting;
+}
+
 /** What there is to send, by id only: each item is read again when its turn comes */
 export async function readWork(run: SealedRun): Promise<Work> {
   const sent = new Set(await keysOf(run, STORES.SEALED_SYNC, sentKey('version', '')));
@@ -123,8 +133,7 @@ export async function readWork(run: SealedRun): Promise<Work> {
     }
   }
 
-  const deletions: DeletionRecord[] = [];
-  for await (const part of deletionsInParts(run)) deletions.push(...part.filter(({ synced }) => !synced));
+  const deletions = await waitingDeletionsOf(run);
   const searches = await readIn(run, tx => tx.objectStore(STORES.SAVED_SEARCHES).getAll());
   return { deletions, noteIds, searchIds: searches.filter(needsPush).map(({ id }) => id), named };
 }
@@ -154,7 +163,7 @@ export async function filesToSend(run: SealedRun, named?: Named): Promise<Files>
 
 /** The files that a note names, or the other side of the conflict that it waits in, which the person may keep */
 export const filesOf = ({ note, state }: Partial<NoteWithState>): Attachment[] =>
-  note ? [...note.attachments ?? [], ...(isInConflict(state) && state?.conflictData?.serverAttachments as Attachment[] | undefined) || []] : [];
+  note ? [...filesIn(note.attachments), ...filesIn(isInConflict(state) && state?.conflictData?.serverAttachments)] : [];
 
 export interface LackingFile {
   id: string;
@@ -183,7 +192,7 @@ export async function lackingFiles(run: SealedRun): Promise<LackingFile[]> {
 export async function namedAmong(run: SealedRun, ids: string[]): Promise<Set<string>> {
   const wanted = new Set(ids);
   const found = new Set<string>();
-  const look = (attachments: Attachment[] | undefined) => attachments?.forEach(({ id }) => { if (wanted.has(id)) found.add(id); });
+  const look = (attachments: Attachment[] | undefined) => filesIn(attachments).forEach(({ id }) => { if (wanted.has(id)) found.add(id); });
   if (wanted.size === 0) return found;
   for await (const part of notesInParts(run)) part.forEach(held => look(filesOf(held)));
   if (found.size === wanted.size) return found;

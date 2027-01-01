@@ -5,28 +5,29 @@
  */
 
 import { MASS_DELETION_MINIMUM, MASS_DELETION_SHARE } from '../constants';
-import type { ConflictData, Note, NoteSyncMetadata, NoteVersion } from '../types';
+import type { ConflictData, LostState, Note, NoteSyncMetadata, NoteVersion } from '../types';
+import { filesIn } from '../utils/storedAttachments';
 import { asServerSide, conflictState, serverCopyForHistory } from './conflictService';
 import { STORES, getDB } from './db';
 import { MAX_HASH_CHAIN_LENGTH } from './crypto';
 import { requireMasterKey } from './keyManager';
-import { decidePull } from './pullRules';
+import { decidePull, isSameNote } from './pullRules';
 import { changeAnyway, revise } from './recordChange';
 import { asRead, RefusedBody, type DeletionBody, type NoteBody, type VersionBody } from './sealedBody';
 import { newToken } from './sealedFormat';
 import { bodyOfNote, bodyOfVersion, deletionFrom, noteFrom, UnwritableItem, versionFrom } from './sealedItems';
-import { readIn, type SealedRun } from './sealedRun';
+import { putRecords, readIn, type SealedRun } from './sealedRun';
 import {
-  asRemote, change, markVersionsUnsent, noteAsLocal, noteAsServers, noteIn, putNote, removeNote, SETTLED,
+  asRemote, change, hasChainOf, lackedByServer, markVersionsUnsent, noteAsLocal, noteAsServers, noteIn, putNote, removeNote, SETTLED,
   type Change, type HeldNote,
 } from './sealedState';
 import { countLive, filesOf } from './sealedWork';
-import { acceptedTokenOf, isInConflict, updateNoteStateIn } from './syncRepository';
+import { acceptedTokenOf, isInConflict, lostStateKey, needsPush, sentKey, updateNoteStateIn } from './syncRepository';
 import { storageToSync } from './tagConversionService';
 import { deleteVersionsIn, keepReplacedIn } from './versionRepository';
 
 export interface NoteArrival {
-  /** A deletion puts the note in the bin instead: too many go at once */
+  /** A deletion puts the note in the bin instead, as too many go at once */
   isHeld?: boolean;
   /** The version that both sides were built on, as the server has it */
   ancestor?: VersionBody;
@@ -44,10 +45,11 @@ const conflictOf = ({ state }: HeldNote): ConflictData | undefined => isInConfli
  * asked, for the note's history. Nothing if the server's copy was built on it: another device
  * then knew it.
  */
-async function lostSide({ note, state }: HeldNote, remoteChain: string[]): Promise<Note[]> {
+export async function lostSide({ note, state }: HeldNote, remoteChain: string[]): Promise<Note[]> {
   const conflict = conflictOf({ state });
   if (!note || !conflict || (conflict.serverContentHash && remoteChain.includes(conflict.serverContentHash))) return [];
-  return serverCopyForHistory(note, conflict, requireMasterKey(), true);
+  // One from before this device joined has a text whatever became of the note
+  return serverCopyForHistory(note, conflict, requireMasterKey(), conflict.serverCreatedAt !== undefined);
 }
 
 /** What a note's history keeps of a state, and so what would be lost with it */
@@ -55,6 +57,7 @@ const contentsOf = ({ content, tags, attachments, wordWrap, syntaxLanguage, colo
   JSON.stringify([content, tags, attachments.map(({ id }) => id), wordWrap, syntaxLanguage, color, extra]);
 
 const flagsOf = ({ pinned, archived, locked, deleted }: NoteBody) => JSON.stringify([pinned, archived, locked, deleted]);
+const datesOf = ({ createdAt, modifiedAt, archivedAt, lockedAt, deletedAt }: NoteBody) => JSON.stringify([createdAt, modifiedAt, archivedAt, lockedAt, deletedAt]);
 
 /**
  * A note as it would come back from a server, without what every client drops in reading.
@@ -96,6 +99,9 @@ const isSameSide = (conflict: ConflictData | undefined, { state, token }: { stat
   conflict?.serverContentHash === token && conflict.serverCreatedAt !== undefined && conflict.serverAcceptedHash === undefined
   && (conflict.serverDeletedAt !== undefined) === (state === 'gone');
 
+/** What the server had taken of a note and lost since, if it did */
+const lostStateOf = async (id: string) => (await getDB().get(STORES.SEALED_SYNC, lostStateKey(id)) as LostState | undefined)?.token;
+
 export async function applyNote(run: SealedRun, id: string, body: NoteBody | DeletionBody, arrival: NoteArrival = {}): Promise<void> {
   const remote = asRemote(body);
   const { changedNoteIds, conflictNoteIds, lostByServer } = run.outcome;
@@ -104,7 +110,11 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
   await change(run, noteIn(id), async (held): Promise<Change | undefined> => {
     const local = await noteAsLocal(run.keys, held);
     const { note, state, deletion } = held;
-    const action = decidePull(local, remote);
+    const decided = decidePull(local, remote, run);
+    // Two devices can have made the same of a note, as with the copies of a move. There is nothing to choose between then
+    const mine = decided === 'conflict' && note && body.type === 'note' ? await ownBody(run, note) : undefined;
+    const isSettled = !!mine && body.type === 'note' && isSameNote(mine, body);
+    const action = isSettled ? 'take' : decided;
     const conflict = conflictOf(held);
     const isWaiting = isInConflict(state);
     const shown = () => { changedNoteIds.push(id); };
@@ -117,6 +127,7 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
       await keepReplacedIn(tx, stored, onlyHere, { ...metadata, isOnlyHere: true });
       await putNote(tx, stored);
       await updateNoteStateIn(tx, id, syncState);
+      await putRecords(tx, { [lostStateKey(id)]: undefined });
       const kept = new Set(filesOf(await noteIn(id)(tx)).map(file => file.id));
       dropped = filesOf(held).map(file => file.id).filter(file => !kept.has(file));
     };
@@ -131,21 +142,33 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
           ? await serverCopyForHistory(note, conflict, requireMasterKey(), true)
           : await lostSide(held, remote.chain);
         return {
-          write: tx => store({ ...note, ...noteAsServers(remote.token, local.chain) }, replaced, synced(), tx),
+          write: tx => store({ ...note, ...noteAsServers(remote.token, remote.chain) }, replaced, synced(), tx),
           after: () => { keeps(replaced); shown(); },
         };
       }
-      // A flag from before there were tokens can differ under the same one
+      // A flag from before there were tokens can differ under the same one, and so can its chain.
+      // And one that was lacked there has arrived since, with the answer lost
       const own = action === 'take' ? await ownBody(run, note) : undefined;
-      if (action !== 'take' || body.type !== 'note' || (own && contentsOf(own) === contentsOf(body) && flagsOf(own) === flagsOf(body))) return undefined;
+      const isSame = own && !note.lackedToken && hasChainOf(note, local, remote) && body.type === 'note' && contentsOf(own) === contentsOf(body) && flagsOf(own) === flagsOf(body)
+        && !(run.isJoining && datesOf(own) !== datesOf(body)); // Nor did it move with every date
+      if (action !== 'take' || body.type !== 'note' || isSame) {
+        // Restored from a backup, it has no sync state. From here on the server is known to have had it
+        return state || local.unsent ? undefined : { write: tx => updateNoteStateIn(tx, id, synced()) };
+      }
     }
 
     // What the server had taken last. If the other side doesn't know it though it should, the server lost it since: it lied, or was put back to a backup.
     // One that knows this very state is built on it. The server took that then, and its answer was lost
     const accepted = note && local.state === 'live' ? acceptedTokenOf({ ...note, contentHash: local.token ?? undefined }, state) : null;
+    // The state that nobody here has changed but by putting it in the bin. The server may lack that, and have an older one
+    const unchanged = local.state === 'live' && local.unsent ? note?.lackedToken ?? accepted : null;
     const isUnknown = local.state === 'live' && (!local.unsent || local.onlyBinned)
-      && ![accepted, local.token].some(token => token && remote.chain.includes(token));
+      && ![unchanged, local.token].some(token => token && remote.chain.includes(token));
     const isLost = isUnknown && !isCut(remote.chain, local.chain);
+    // A note from a backup counts as clean, but comes without a sync state: this account may never have had it.
+    // Nor need it have had what another server took, before this device joined
+    // One that the server lacks is only its loss if it was known to have it
+    const isToTell = isLost && !!state && !run.isJoining && (!note?.lackedToken || note.lackedToken === await lostStateOf(id));
 
     switch (action) {
       case 'report':
@@ -184,18 +207,23 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
             (isUnknown && !isLost ? onlyHere : replaced).push(kept);
           }
         }
+        // Whoever pushes a note is told which of its files the server lacks, and this one isn't pushed.
+        // It can have removed one that this device sent, if nothing there named it while the note waited
+        const files = isSettled ? filesIn(note?.attachments).map(({ id: file }) => file).filter(file => !run.sentFiles.has(file)) : [];
         return {
           write: async tx => {
             await store(taken, replaced, synced(), tx, onlyHere);
+            await putRecords(tx, Object.fromEntries(files.map(file => [sentKey('file', file), undefined])));
             // It may have lost those too
             if (isLost) await markVersionsUnsent(tx, id);
             if (deletion) await tx.objectStore(STORES.DELETIONS).delete(id);
           },
           after: () => {
             keeps(replaced);
+            run.hasMoreToPush ||= files.length > 0;
             shown();
             run.outcome.pulled++;
-            if (isLost && isKept) lostByServer.push(id);
+            if (isToTell && isKept) lostByServer.push(id);
           },
         };
       }
@@ -203,15 +231,17 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
       case 'push': {
         // What is chosen in a conflict goes up on top of the side it was with
         if (!note || local.state !== 'live' || isWaiting) return undefined;
-        const isKnown = accepted === remote.token;
-        if (isKnown && local.unsent) {
+        if (needsPush(note) && accepted === remote.token) {
           if (arrival.isAnswer) run.hasMoreToPush = true;
           return undefined;
         }
-        const updated: Note = { ...note, contentHash: local.token ?? undefined, needsSync: true, serverHash: remote.token, onlyBinned: false };
+        const updated: Note = { ...note, ...(local.token && lackedByServer(note, local.token, accepted, local)), serverHash: remote.token };
+        // It had taken this, if the note was in step with it
+        const lost = !note.lackedToken && !run.isJoining && state ? updated.lackedToken : undefined;
         return {
           write: async tx => {
             await putNote(tx, updated);
+            if (lost) await putRecords(tx, { [lostStateKey(id)]: { token: lost } });
             await markVersionsUnsent(tx, id);
           },
           after: () => { run.hasMoreToPush = true; },
@@ -266,7 +296,8 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
       case 'delete': {
         if (!note || body.type !== 'deletion') return undefined;
         const wasHeld = !!note.deletionHeld && note.deleted;
-        if (arrival.isHeld || wasHeld || isLost) {
+        // One that knows no state of the note's is from before 50 changes, or an old one that is sent again
+        if (arrival.isHeld || wasHeld || isUnknown) {
           // The person decides, for 30 days from when it came into the bin
           const now = new Date().toISOString();
           const since = wasHeld ? { deletedAt: note.deletedAt } : { deletedAt: now, binnedAt: undefined };
@@ -277,13 +308,14 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
             write: async tx => {
               await putNote(tx, kept);
               await updateNoteStateIn(tx, id, synced());
+              await putRecords(tx, { [lostStateKey(id)]: undefined });
               await markVersionsUnsent(tx, id);
             },
             after: () => {
               shown();
               if (wasHeld) return;
-              if (isLost) lostByServer.push(id);
-              else run.outcome.heldDeletions++;
+              if (isToTell) lostByServer.push(id);
+              else if (arrival.isHeld) run.outcome.heldDeletions++;
             },
           };
         }
@@ -291,7 +323,7 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
         return {
           write: async tx => {
             const versions = await tx.objectStore(STORES.NOTE_VERSIONS).index('noteId').getAll(id);
-            files = [note, ...versions].flatMap(({ attachments }) => (attachments ?? []).map(({ id: fileId }: { id: string }) => fileId));
+            files = [note, ...versions].flatMap(({ attachments }) => filesIn(attachments).map(({ id: fileId }) => fileId));
             await deleteVersionsIn(tx, id);
             await removeNote(tx, id);
             await tx.objectStore(STORES.DELETIONS).put(deletionFrom({ kind: 'note', id }, body));

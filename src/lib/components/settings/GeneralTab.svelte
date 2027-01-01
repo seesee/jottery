@@ -3,6 +3,7 @@
   import type { Theme } from '../../types';
   import { AVAILABLE_LOCALES, sessionStorageService } from '../../services';
   import ChangePasswordPanel from './ChangePasswordPanel.svelte';
+  import ReplaceKeyPanel from './ReplaceKeyPanel.svelte';
 
   export let theme: Theme;
   export let layoutMode: 'auto' | 'mobile' | 'desktop';
@@ -169,6 +170,7 @@
 </div>
 
 <ChangePasswordPanel />
+<ReplaceKeyPanel />
 
 <!-- Sort order -->
 <div>
