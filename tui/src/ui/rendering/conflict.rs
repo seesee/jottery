@@ -301,7 +301,7 @@ fn render_conflict_footer(frame: &mut Frame, area: Rect, choices: &[(char, Strin
 
     let help = Paragraph::new(Line::from(help_spans))
         .alignment(Alignment::Center)
-        .style(Style::default().fg(color_scheme.muted));
+        .style(Style::default().fg(color_scheme.foreground));
 
     frame.render_widget(help, area);
 }

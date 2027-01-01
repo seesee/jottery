@@ -137,7 +137,7 @@ pub fn render_dialog(app: &App, frame: &mut Frame) {
         .style(Style::default().bg(scheme.background).fg(scheme.foreground));
     if furthest > 0 {
         let more = format!(" {}–{}/{} ↑↓ ", from + 1, (from + shown).min(text.len()), text.len());
-        block = block.title_bottom(Line::styled(more, Style::default().fg(scheme.muted)).right_aligned());
+        block = block.title_bottom(Line::styled(more, Style::default().fg(scheme.foreground)).right_aligned());
     }
     let inner = block.inner(place);
     frame.render_widget(block, place);
@@ -210,7 +210,7 @@ fn bottom(view: &View, dialog: &Dialog, width: usize, scheme: &ColorScheme) -> (
         if view.escape.is_some() {
             hints.push(format!("Esc: {}", t!("status_bar.close")));
         }
-        lines.push(Line::styled(truncate_to_width(&hints.join(" | "), width), Style::default().fg(scheme.muted)));
+        lines.push(Line::styled(truncate_to_width(&hints.join(" | "), width), Style::default().fg(scheme.foreground)));
     }
     (lines, cursor)
 }
