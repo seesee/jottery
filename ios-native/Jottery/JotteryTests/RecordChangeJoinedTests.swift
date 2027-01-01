@@ -1077,7 +1077,10 @@ struct ChangeSitesTests {
         "SyncRepository+Sealed.swift": [
             "UPDATE notes", "UPDATE notes", "UPDATE saved_searches", "heldAt).save(db", "noteId).save(db", "own.update(db", "replaced.save(db",
         ],
+        // Moving: a copy of a note under a new id, with its versions. Later states of it are changes like any others
+        "SealedMove+Copies.swift": ["made.insert(db", "version.insert(db", "version.insert(db"],
         // Other tables
+        "SyncRepository+Move.swift": ["item.insert(db"],
         "EncryptionRepository.swift": ["metadata.save(db"],
         "SettingsRepository.swift": ["settings.save(db"],
         "SyncRepository.swift": ["record.save(db"],
