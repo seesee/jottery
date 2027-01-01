@@ -394,7 +394,14 @@ impl<'a> AccountVault<'a> {
         let sync_key = open_wrapped(&key.wrapped_key, password, &user_id, &named)?;
         self.store(|| self.see_generation(vault.generation))?;
         self.forget_owed_if_settled(&named, &key.wrapped_key, password, &user_id)?;
-        Ok(AccountKey::of(sync_key, vault.generation, Some(key.updated_at.clone()), self.opened_with(password)?))
+        let opened = self.opened_with(password)?;
+        if let OpenedWith::Own(envelope) = &opened {
+            self.store(|| match Envelope::now(self.conn)? == *envelope {
+                true => self.sealed().see_same_password(&named),
+                false => Ok(()),
+            })?;
+        }
+        Ok(AccountKey::of(sync_key, vault.generation, Some(key.updated_at.clone()), opened))
     }
 
     fn opened_with(&self, password: &str) -> Result<OpenedWith> {
@@ -417,7 +424,7 @@ impl<'a> AccountVault<'a> {
         if is_own && open_wrapped(&owed.wrapped_key, password, user_id, vault).is_err() {
             return Ok(());
         }
-        self.store(|| sealed.drop_owed_key(&owed, false))
+        self.store(|| sealed.drop_owed_key(&owed, None))
     }
 
     // ------------------------------------------------------------ The first key
@@ -577,21 +584,25 @@ impl<'a> AccountVault<'a> {
     }
 
     /// The account's key without a password, if this device made it. The password that the server's
-    /// wrapped key opens with is then taken for one that nobody here knows. If another device wrapped
-    /// that, a change of password that is owed here isn't to go over it. None if the key isn't this
-    /// device's, or can't be read any more.
+    /// wrapped key opens with is then taken for one that nobody here knows, unless that is the last
+    /// one that this device wrapped: every change of password wraps it anew. If another device wrapped
+    /// it, a change that is owed here isn't to go over it. None if the key isn't this device's, or
+    /// can't be read any more.
     pub fn own_key(&self, reading: &Reading) -> Result<Option<AccountKey>> {
         let (Some(pending), Some(Vault { state: VaultState::Ready(key), generation, .. })) = (self.own_pending(reading)?, &reading.vault) else {
             return Ok(None);
         };
         let sealed = self.sealed();
-        self.store(|| {
+        let opened = self.store(|| {
+            let vault = VaultRef { generation: *generation, key_id: key.key_id.clone() };
             if !sealed.is_own_wrapping(&key.wrapped_key)? {
-                sealed.drop_owed_to(&VaultRef { generation: *generation, key_id: key.key_id.clone() })?;
+                sealed.drop_owed_to(&vault)?;
+                return Ok(OpenedWith::Another);
             }
-            Ok(())
+            let is_of_now = sealed.is_last_wrapping(&key.wrapped_key)? && sealed.owed_key(&vault)?.is_none();
+            Ok(if is_of_now { OpenedWith::Own(Envelope::now(self.conn)?) } else { OpenedWith::Another })
         })?;
-        Ok(Some(AccountKey::of(pending.sync_key, *generation, Some(key.updated_at.clone()), OpenedWith::Another)))
+        Ok(Some(AccountKey::of(pending.sync_key, *generation, Some(key.updated_at.clone()), opened)))
     }
 
     /// Whether `own_key` would find one
@@ -679,7 +690,7 @@ impl<'a> AccountVault<'a> {
             // The server may yet come back to what it was
             (situation @ (Situation::LowerGeneration | Situation::OldServer), _) => return Ok(KeySent::VaultChanged(situation)),
             (situation, _) => {
-                self.store(|| sealed.drop_owed_key(owed, false))?;
+                self.store(|| sealed.drop_owed_key(owed, None))?;
                 return Ok(KeySent::VaultChanged(situation));
             }
         };
@@ -703,7 +714,7 @@ impl<'a> AccountVault<'a> {
         let is_same = password.is_some_and(|password| {
             [&key.wrapped_key, &owed.wrapped_key].iter().all(|wrapped| open_wrapped(wrapped, password, &user_id, &owed.vault).is_ok())
         });
-        self.store(|| sealed.drop_owed_key(owed, !is_same))?;
+        self.store(|| sealed.drop_owed_key(owed, Some(!is_same)))?;
         Ok(if is_same { KeySent::Stored } else { KeySent::PasswordElsewhere })
     }
 }

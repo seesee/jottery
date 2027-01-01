@@ -167,6 +167,14 @@ impl SealedSyncRepository<'_> {
         )?)
     }
 
+    /// Whether it's the very last one that this device made
+    pub fn is_last_wrapping(&self, wrapped_key: &str) -> Result<bool> {
+        let last: Option<String> = self.conn
+            .query_row("SELECT hash FROM own_wrappings ORDER BY number DESC LIMIT 1", [], |row| row.get(0))
+            .optional()?;
+        Ok(last.is_some_and(|last| last == hash_of(wrapped_key)))
+    }
+
     /// Store what the server is to hold from now on for a vault, in place of what it was owed before.
     pub fn owe_key(&self, vault: &VaultRef, wrapped_key: &str, key_updated_at: Option<&str>) -> Result<()> {
         self.remember_wrapping(wrapped_key)?;
@@ -203,7 +211,7 @@ impl SealedSyncRepository<'_> {
     /// answer came first, no older one is put back.
     pub fn settle_owed_key(&self, taken: &OwedKey, before: Option<&str>, at: &str) -> Result<()> {
         self.conn.execute(
-            "UPDATE sealed_sync SET key_updated_at = ?1, password_elsewhere = 0, key_damaged = 0
+            "UPDATE sealed_sync SET key_updated_at = ?1, password_elsewhere = 0, password_told = 0, key_damaged = 0
              WHERE generation = ?2 AND key_id = ?3 AND (key_updated_at IS ?4 OR key_updated_at = ?1)",
             params![at, i64::try_from(taken.vault.generation)?, taken.vault.key_id, before],
         )?;
@@ -222,12 +230,30 @@ impl SealedSyncRepository<'_> {
     }
 
     /// Nothing is to be sent any more. If that is because another device changed the password,
-    /// the user is still to hear of it.
-    pub fn drop_owed_key(&self, owed: &OwedKey, is_password_elsewhere: bool) -> Result<()> {
+    /// `is_password_elsewhere` says whether to another one, of which the user is still to hear.
+    pub fn drop_owed_key(&self, owed: &OwedKey, is_password_elsewhere: Option<bool>) -> Result<()> {
         let dropped = self.conn.execute("DELETE FROM owed_keys WHERE wrapped_key = ?1", params![owed.wrapped_key])?;
-        if dropped > 0 && is_password_elsewhere {
-            self.conn.execute("UPDATE sealed_sync SET password_elsewhere = 1", [])?;
+        match is_password_elsewhere {
+            Some(is_elsewhere) if dropped > 0 => self.set_password_elsewhere(is_elsewhere),
+            _ => Ok(()),
         }
+    }
+
+    /// Whether the account has another password than this vault. If so, that is news.
+    fn set_password_elsewhere(&self, is_elsewhere: bool) -> Result<()> {
+        self.conn.execute("UPDATE sealed_sync SET password_elsewhere = ?1, password_told = 0", params![is_elsewhere])?;
+        Ok(())
+    }
+
+    /// The server's wrapped key of a vault has opened with this vault's password, so they're the same.
+    /// What is owed would change that again, and says so itself once it's sent.
+    pub fn see_same_password(&self, vault: &VaultRef) -> Result<()> {
+        self.conn.execute(
+            "UPDATE sealed_sync SET password_elsewhere = 0, password_told = 0
+             WHERE generation = ?1 AND key_id = ?2
+                AND NOT EXISTS (SELECT 1 FROM owed_keys WHERE generation = ?1 AND key_id = ?2)",
+            params![i64::try_from(vault.generation)?, vault.key_id],
+        )?;
         Ok(())
     }
 
@@ -246,12 +272,13 @@ impl SealedSyncRepository<'_> {
             return self.drop_owed_to(vault);
         }
         if self.owed_key(vault)?.is_none() {
-            self.conn.execute("UPDATE sealed_sync SET password_elsewhere = 1", [])?;
+            self.set_password_elsewhere(true)?;
         }
         Ok(())
     }
 
-    /// Whether the account has another password than this vault, as far as is known
+    /// Whether the account has another password than this vault, as far as is known. It stays so once
+    /// the user has been told.
     pub fn has_other_password(&self) -> Result<bool> {
         Ok(self.conn.query_row("SELECT EXISTS (SELECT 1 FROM sealed_sync WHERE password_elsewhere = 1)", [], |row| row.get(0))?)
     }
@@ -259,7 +286,7 @@ impl SealedSyncRepository<'_> {
     /// Whether the user is still to be told that another device has changed the password. This is
     /// for telling them: it's said once.
     pub fn take_password_elsewhere(&self) -> Result<bool> {
-        Ok(self.conn.execute("UPDATE sealed_sync SET password_elsewhere = 0 WHERE password_elsewhere = 1", [])? > 0)
+        Ok(self.conn.execute("UPDATE sealed_sync SET password_told = 1 WHERE password_elsewhere = 1 AND password_told = 0", [])? > 0)
     }
 
     /// The password has been changed, and the sync key couldn't be wrapped with it. One wrapped with

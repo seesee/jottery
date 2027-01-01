@@ -551,7 +551,7 @@ impl Household {
         let key = key_of(&self.account, &home.device);
         match joiner(&home.device, |joiner| join_with(joiner, &key, &mut |_, _| {})) {
             JoinResult::Joined { sync, .. } => *sync,
-            JoinResult::Stopped { stop, error, sync, is_in } => {
+            JoinResult::Stopped { stop, error, sync, is_in, .. } => {
                 assert_eq!(is_in, home.has_joined());
                 self.count(if sync.is_some() { "joining stopped in the account" } else { "joining stopped before it" });
                 sync.map_or_else(|| SealedOutcome { stopped: Some(stop), error, ..Default::default() }, |sync| *sync)

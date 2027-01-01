@@ -43,7 +43,9 @@ pub struct Joiner<'a> {
 }
 
 /// What came of joining. `has_own_key`: this device made the account's key itself, and can join with
-/// it without a password (`join_with_own_key`).
+/// it without a password (`join_with_own_key`), also if what the server has of it can't be read. `is_in`:
+/// this device is in the account all the same, maybe by a key that it has had since, and the next sync goes
+/// on with what is left. Else nothing has changed.
 #[derive(Debug)]
 #[allow(dead_code)] // Until the interface joins
 pub enum JoinResult {
@@ -51,17 +53,20 @@ pub enum JoinResult {
     /// it. `has_other_password`: the account has another password than this vault, which keeps its own
     Joined { sync: Box<SealedOutcome>, has_other_password: bool },
     /// The account's. It can have been given another key while this device joined
-    NeedsPassword { has_own_key: bool },
-    WrongPassword { has_own_key: bool },
+    NeedsPassword { has_own_key: bool, is_in: bool },
+    WrongPassword { has_own_key: bool, is_in: bool },
     SyncIsRunning,
-    /// `is_in`: this device is in the account all the same, maybe by a key that it has had since, and the
-    /// next sync goes on with what is left. Else nothing has changed. `sync` is the last that ran.
-    Stopped { stop: SyncStopped, error: Option<anyhow::Error>, sync: Option<Box<SealedOutcome>>, is_in: bool },
+    /// `sync` is the last that ran
+    Stopped { stop: SyncStopped, error: Option<anyhow::Error>, sync: Option<Box<SealedOutcome>>, has_own_key: bool, is_in: bool },
 }
 
 impl JoinResult {
     fn stopped(reason: StopReason) -> Self {
-        Self::Stopped { stop: reason.into(), error: None, sync: None, is_in: false }
+        Self::stopped_beside(reason, false)
+    }
+
+    fn stopped_beside(reason: StopReason, has_own_key: bool) -> Self {
+        Self::Stopped { stop: reason.into(), error: None, sync: None, has_own_key, is_in: false }
     }
 }
 
@@ -84,7 +89,7 @@ pub fn join_with(joiner: &Joiner<'_>, key: &AccountKey, on_page: OnPage<'_>) -> 
             return Ok(ControlFlow::Break(stopped_by(reading.situation)));
         };
         if vault != (key.generation, key.key_id.as_str()) {
-            return Ok(ControlFlow::Break(JoinResult::stopped(StopReason::Moving)));
+            return Ok(ControlFlow::Break(JoinResult::stopped_beside(StopReason::Moving, account.has_own_key(reading)?)));
         }
         begin(account, key)
     })
@@ -96,7 +101,7 @@ pub fn join_with(joiner: &Joiner<'_>, key: &AccountKey, on_page: OnPage<'_>) -> 
 pub fn join_with_own_key(joiner: &Joiner<'_>, on_page: OnPage<'_>) -> JoinResult {
     until_joined(joiner, on_page, |account, reading| match account.own_key(reading)? {
         Some(key) => begin(account, &key),
-        None if reading.situation == Situation::Committed => Ok(ControlFlow::Break(JoinResult::NeedsPassword { has_own_key: false })),
+        None if reading.situation == Situation::Committed => Ok(ControlFlow::Break(JoinResult::NeedsPassword { has_own_key: false, is_in: false })),
         None => Ok(ControlFlow::Break(stopped_by(reading.situation))),
     })
 }
@@ -113,15 +118,15 @@ fn until_joined(joiner: &Joiner<'_>, on_page: OnPage<'_>, enter_it: impl FnMut(&
     let mut last = None;
     let result = try_joining(joiner, on_page, enter_it, &mut last).unwrap_or_else(|error| {
         let stop = stop_for(&error);
-        JoinResult::Stopped { stop, error: Some(error), sync: None, is_in: false }
+        JoinResult::Stopped { stop, error: Some(error), sync: None, has_own_key: false, is_in: false }
     });
+    // It may be in by a key that the account had until just now, or before this was called
+    let is_in = SealedSyncRepository::new(joiner.conn).is_joined().unwrap_or(last.is_some());
     match result {
-        // It may be in by a key that the account had until just now
-        JoinResult::Stopped { stop, error, sync, .. } => {
-            let is_in = SealedSyncRepository::new(joiner.conn).is_joined().unwrap_or(last.is_some());
-            JoinResult::Stopped { stop, error, sync: sync.or(last), is_in }
-        }
-        result => result,
+        JoinResult::NeedsPassword { has_own_key, .. } => JoinResult::NeedsPassword { has_own_key, is_in },
+        JoinResult::WrongPassword { has_own_key, .. } => JoinResult::WrongPassword { has_own_key, is_in },
+        JoinResult::Stopped { stop, error, sync, has_own_key, .. } => JoinResult::Stopped { stop, error, sync: sync.or(last), has_own_key, is_in },
+        result @ (JoinResult::Joined { .. } | JoinResult::SyncIsRunning) => result,
     }
 }
 
@@ -140,11 +145,14 @@ fn try_joining(
             return Ok(JoinResult::stopped(StopReason::UnknownUser));
         }
         let reading = account.read_situation()?;
+        if tries > MAX_TRIES {
+            return Ok(JoinResult::NeedsPassword { has_own_key: account.has_own_key(&reading)?, is_in: true });
+        }
         if reading.situation != Situation::Current {
             if let ControlFlow::Break(refusal) = enter_it(&account, &reading)? {
                 return Ok(match refusal {
                     // For the key before this one it was right
-                    JoinResult::WrongPassword { has_own_key } if tries > 1 => JoinResult::NeedsPassword { has_own_key },
+                    JoinResult::WrongPassword { has_own_key, is_in } if tries > 1 => JoinResult::NeedsPassword { has_own_key, is_in },
                     refusal => refusal,
                 });
             }
@@ -158,9 +166,6 @@ fn try_joining(
             return result_of(&sealed, sync);
         }
         *last = Some(Box::new(sync));
-        if tries == MAX_TRIES {
-            return Ok(JoinResult::NeedsPassword { has_own_key: false });
-        }
         tries += 1;
     }
 }
@@ -170,7 +175,7 @@ fn result_of(sealed: &SealedSyncRepository<'_>, sync: SealedOutcome) -> Result<J
         return Ok(JoinResult::Joined { has_other_password: sealed.has_other_password()?, sync: Box::new(sync) });
     }
     let stop = sync.stopped.unwrap_or(StopReason::Left.into());
-    Ok(JoinResult::Stopped { stop, error: None, sync: Some(Box::new(sync)), is_in: false })
+    Ok(JoinResult::Stopped { stop, error: None, sync: Some(Box::new(sync)), has_own_key: false, is_in: false })
 }
 
 fn stopped_by(situation: Situation) -> JoinResult {
@@ -201,9 +206,9 @@ fn enter_with_password(account: &AccountVault<'_>, reading: &Reading, password: 
     };
     let has_own_key = account.has_own_key(reading)?;
     let Some(password) = password else {
-        return Ok(ControlFlow::Break(JoinResult::NeedsPassword { has_own_key }));
+        return Ok(ControlFlow::Break(JoinResult::NeedsPassword { has_own_key, is_in: false }));
     };
-    let wrong = || Ok(ControlFlow::Break(JoinResult::WrongPassword { has_own_key }));
+    let wrong = || Ok(ControlFlow::Break(JoinResult::WrongPassword { has_own_key, is_in: false }));
     let error = match account.open_account_key(vault, password) {
         Ok(key) => return begin(account, &key),
         Err(error) => error,
@@ -212,7 +217,7 @@ fn enter_with_password(account: &AccountVault<'_>, reading: &Reading, password: 
         None => return Err(error),
         Some(SealedDataError::WrongPassword) if has_own_key => {}
         Some(SealedDataError::WrongPassword) => return wrong(),
-        Some(_) => return Ok(ControlFlow::Break(JoinResult::stopped(StopReason::UnreadableKey))),
+        Some(_) => return Ok(ControlFlow::Break(JoinResult::stopped_beside(StopReason::UnreadableKey, has_own_key))),
     }
     // This vault's password, changed since this device gave the account its key. It is given that
     // again under this one

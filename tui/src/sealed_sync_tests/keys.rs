@@ -18,7 +18,7 @@ use crate::sealed_join_rules::Situation;
 use crate::sealed_sync::run::{stop_for, Point, StopReason};
 use crate::sealed_vault::{owe_key, AccountKey, AccountVault, FirstKey, KeyOwed, KeySent, OpenedWith, Over, PasswordChanged, Reading};
 use crate::test_support::made_up;
-use crate::ui::operations::{envelope, sync};
+use crate::ui::operations::{envelope, sealed, sync};
 
 // ---------------------------------------------------------------- Helpers
 
@@ -112,7 +112,7 @@ pub fn is_owed(device: &Device) -> bool {
 
 /// Whether the user is still to hear that another device has changed the password
 pub fn is_untold(device: &Device) -> bool {
-    device.conn().query_row("SELECT password_elsewhere FROM sealed_sync", [], |row| row.get(0)).unwrap()
+    device.conn().query_row("SELECT password_elsewhere = 1 AND password_told = 0 FROM sealed_sync", [], |row| row.get(0)).unwrap()
 }
 
 fn key_writes(account: &Account) -> Vec<Seen> {
@@ -1365,6 +1365,61 @@ fn an_earlier_change_is_not_owed_any_more_once_the_key_is_damaged() {
     join(&device, &open(&device, &first).unwrap());
     device.sync();
     assert!(opens(&account, &first) && is_untold(&device));
+}
+
+/// It's told once, and stays so until the two are the same again. Whoever asks later still gets to know.
+#[test]
+fn that_the_account_has_another_password_outlives_the_telling() {
+    let (ours, theirs, now) = (made_up(), made_up(), made_up());
+    let account = Account::new();
+    wrap_for(&account, &theirs, 1);
+    let device = apart(account.server.another(&account.on_server));
+    set_local_password(&device, &ours);
+    join(&device, &open(&device, &theirs).unwrap());
+    let told = || device.act(|vault| sealed::take_password_notice(&vault.app).is_some());
+    let is_so = || device.sealed().has_other_password().unwrap();
+    assert!(is_untold(&device) && told());
+    assert!(!is_untold(&device) && !told() && is_so());
+    device.sync();
+    assert!(is_so());
+
+    // A password that isn't this vault's says nothing new, also if it opens the account's key
+    open(&device, &theirs).unwrap();
+    assert!(open(&device, &ours).is_err() && is_so());
+
+    // Another device changes it too, just before this one. That is news again
+    let changed_there = |password: &str| {
+        let wrapped = wrap_sync_key(&account.sync_key(), password, &account.on_server.user_id, 1).unwrap();
+        let (server, on_server) = (account.server.clone(), account.on_server.clone());
+        let mut is_done = false;
+        account.server.before(move |seen| {
+            if seen.is("PUT vault/key") && !std::mem::replace(&mut is_done, true) {
+                server.vault(&on_server, |vault| vault.wrap(&wrapped));
+            }
+            None
+        });
+    };
+    changed_there(&made_up());
+    assert!(change_password(&device, &now).is_some());
+    assert!(is_so() && !told(), "it was told as the password was changed");
+
+    // To the same one, so they are the same
+    let same = made_up();
+    changed_there(&same);
+    assert_eq!(change_password(&device, &same), None);
+    account.server.behave();
+    assert!(opens(&account, &same) && !is_owed(&device));
+    assert!(!is_so() && !told());
+
+    // And once the server has this one's
+    device.conn().execute("UPDATE sealed_sync SET password_elsewhere = 1, password_told = 1", []).unwrap();
+    assert_eq!(change_password(&device, &now), None);
+    assert!(opens(&account, &now) && !is_so());
+
+    // Or it turns out that it opens the account's key already
+    device.conn().execute("UPDATE sealed_sync SET password_elsewhere = 1, password_told = 1", []).unwrap();
+    open(&device, &now).unwrap();
+    assert!(!is_so() && !told());
 }
 
 // ---------------------------------------------------------------- What isn't to be told or asked

@@ -76,9 +76,9 @@ fn a_device_joins_with_the_account_s_password() {
 fn without_a_password_or_with_a_wrong_one_nothing_changes() {
     let old = one_of_each();
     wrap_for(&old.account, &made_up(), 1);
-    assert!(matches!(changes_nothing(&old, |device| join_by(device, None)), JoinResult::NeedsPassword { has_own_key: false }));
+    assert!(matches!(changes_nothing(&old, |device| join_by(device, None)), JoinResult::NeedsPassword { has_own_key: false, is_in: false }));
     let wrong = made_up();
-    assert!(matches!(changes_nothing(&old, |device| join_by(device, Some(&wrong))), JoinResult::WrongPassword { has_own_key: false }));
+    assert!(matches!(changes_nothing(&old, |device| join_by(device, Some(&wrong))), JoinResult::WrongPassword { has_own_key: false, is_in: false }));
 }
 
 #[test]
@@ -283,8 +283,8 @@ fn a_password_changed_before_it_joins_with_its_own_key_is_the_account_s() {
         |device, _, _| join_unasked(device),
         // Another password than the two would change nothing, and the next try is right
         |device, _, now| {
-            assert!(matches!(join_by(device, Some(&made_up())), JoinResult::WrongPassword { has_own_key: true }));
-            assert!(matches!(join_by(device, None), JoinResult::NeedsPassword { has_own_key: true }));
+            assert!(matches!(join_by(device, Some(&made_up())), JoinResult::WrongPassword { has_own_key: true, is_in: false }));
+            assert!(matches!(join_by(device, None), JoinResult::NeedsPassword { has_own_key: true, is_in: false }));
             join_by(device, Some(now))
         },
     ];
@@ -302,6 +302,27 @@ fn a_password_changed_before_it_joins_with_its_own_key_is_the_account_s() {
     }
 }
 
+/// The server has the text that this device made with the password of now, and nobody else's.
+#[test]
+fn an_own_key_under_this_vault_s_password_is_said_to_be_that() {
+    let (password, older) = (made_up(), made_up());
+    for is_older in [false, true] {
+        let (server, device, _) = with_own_key(&password);
+        if is_older {
+            // A server that was put back to one from before, which this device made too
+            let key = device.sealed().pending_key(&device.account.user_id, &device.key).unwrap().unwrap().sync_key;
+            let wrapped = wrap_sync_key(&key, &older, &device.account.user_id, 1).unwrap();
+            let now = server.vault(&device.account, |vault| std::mem::replace(&mut vault.wrapped_key, wrapped.clone()));
+            device.sealed().remember_wrapping(&wrapped).unwrap();
+            device.sealed().remember_wrapping(&now).unwrap();
+        }
+        server.seen();
+        let result = join_unasked(&device);
+        assert_eq!((has_other_password(&result), is_untold(&device)), (is_older, is_older), "older: {is_older}");
+        assert_eq!(key_writes(&server), 0);
+    }
+}
+
 /// Another device joined with that key and has changed the password since.
 #[test]
 fn an_own_key_under_a_password_that_nobody_here_knows_is_joined_with_all_the_same() {
@@ -312,7 +333,7 @@ fn an_own_key_under_a_password_that_nobody_here_knows_is_joined_with_all_the_sam
     assert!(matches!(join_by(&other, Some(&first)), JoinResult::Joined { .. }));
     assert_eq!(change_password(&other, &theirs), None);
 
-    assert!(matches!(join_by(&device, Some(&first)), JoinResult::WrongPassword { has_own_key: true }));
+    assert!(matches!(join_by(&device, Some(&first)), JoinResult::WrongPassword { has_own_key: true, is_in: false }));
     assert!(!device.sealed().is_joined().unwrap());
     let before = device.keep();
     for by_itself in [true, false] {
@@ -337,12 +358,23 @@ fn a_key_that_is_not_the_account_s_any_more_joins_nothing() {
     assert!(!device.sealed().is_joined().unwrap());
 }
 
+/// The server's text is broken, and this device's own key would do all the same. Whoever joins is told.
+#[test]
+fn a_key_that_no_password_opens_may_be_this_device_s_own() {
+    let password = made_up();
+    let (server, device, _) = with_own_key(&password);
+    server.vault(&device.account, |vault| vault.wrap("no key"));
+    let result = join_by(&device, Some(&password));
+    assert!(matches!(&result, JoinResult::Stopped { stop, has_own_key: true, is_in: false, .. } if stop.reason == StopReason::UnreadableKey), "{result:?}");
+    assert!(has_other_password(&join_unasked(&device)), "nobody knows what opens it");
+}
+
 #[test]
 fn an_own_key_that_can_not_be_read_any_more_needs_the_password() {
     let password = made_up();
     let (_, device, _) = with_own_key(&password);
     device.conn().execute("UPDATE pending_key SET sync_key = 'damaged'", []).unwrap();
-    assert!(matches!(join_unasked(&device), JoinResult::NeedsPassword { has_own_key: false }));
+    assert!(matches!(join_unasked(&device), JoinResult::NeedsPassword { has_own_key: false, is_in: false }));
     assert!(matches!(join_by(&device, Some(&password)), JoinResult::Joined { .. }));
 }
 
@@ -386,7 +418,9 @@ fn a_second_key_under_another_password_needs_that_before_anything_goes_up() {
     let moved = is_moved_as_it_pulls(&old, &second);
     let result = join_by(&old.device, Some(&first));
     Device::at_no_points();
-    assert!(matches!(result, JoinResult::NeedsPassword { has_own_key: false }), "the first was right, and it isn't said to be wrong");
+    assert!(matches!(result, JoinResult::NeedsPassword { has_own_key: false, is_in: true }), "the first was right, and it isn't said to be wrong");
+    assert!(matches!(join_by(&old.device, Some(&made_up())), JoinResult::WrongPassword { has_own_key: false, is_in: true }));
+    assert!(matches!(join_by(&old.device, None), JoinResult::NeedsPassword { has_own_key: false, is_in: true }));
     assert!(old.account.pushes().is_empty());
     assert_eq!(old.device.stops_for(), Some(StopReason::NeedsKey));
     assert!(matches!(join_by(&old.device, Some(&second)), JoinResult::Joined { .. }));
@@ -447,7 +481,7 @@ fn an_account_whose_key_keeps_changing_is_not_tried_for_ever() {
     });
     let result = join_by(&old.device, Some(&password));
     Device::at_no_points();
-    assert!(matches!(result, JoinResult::NeedsPassword { .. }));
+    assert!(matches!(result, JoinResult::NeedsPassword { is_in: true, .. }), "{result:?}");
     assert!(*asked.lock().unwrap() <= 6);
     assert!(old.account.pushes().is_empty());
 }

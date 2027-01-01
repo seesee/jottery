@@ -15,12 +15,14 @@ ALTER TABLE saved_searches ADD COLUMN sent_date TEXT;
 -- joining: 'pull' while a device that had notes from before is still to compare them with the
 -- account, and none once that is done.
 --
--- password_elsewhere: another device changed the password that the wrapped key opens with, so
--- this one's change wasn't sent. It's there until the user has been told.
+-- password_elsewhere: the wrapped key opens with another password than this vault, as far as this
+-- device knows: it joined with that, or another device changed it before this one's change was sent.
+-- It's there until the two are the same. password_told: the user has been told of it.
 ALTER TABLE sealed_sync ADD COLUMN key_updated_at TEXT;
 ALTER TABLE sealed_sync ADD COLUMN key_damaged INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sealed_sync ADD COLUMN joining TEXT;
 ALTER TABLE sealed_sync ADD COLUMN password_elsewhere INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sealed_sync ADD COLUMN password_told INTEGER NOT NULL DEFAULT 0;
 
 -- brought: the pull of a device that joins had something under this id, so it's no item that the
 -- server lacks
