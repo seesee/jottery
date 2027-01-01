@@ -15,6 +15,7 @@ import {
 } from './accountMove';
 import { changePassword, verifyUnlockPassword } from './initService';
 import { accountNeed, forgetAccount, lookAtAccount, passwordCase, setWait } from './syncAccount';
+import * as syncAccount from './syncAccount';
 import { alone } from './syncLock';
 import { syncRepository } from './syncRepository';
 import { syncService } from './syncService';
@@ -77,6 +78,19 @@ function hold({ server }: Pick<JoinedVault, 'server'>, is: (request: FakeRequest
   });
   return { isHeld, go: () => go() };
 }
+
+it('a stop at a question is heard of if the account can\'t be looked at then, and ends nothing else', async () => {
+  const world = await oldWorld();
+  world.old.putKey(await wrappedOld(OTHER_PASSWORD));
+  await startMove('upgrade', PASSWORD);
+  await until('password');
+  await whenIdle();
+  vi.spyOn(syncAccount, 'lookAtAccount').mockRejectedValue(new Error('the storage is gone'));
+  stopMove();
+  await expect(whenIdle()).resolves.toBeUndefined();
+  expect(console.error).toHaveBeenCalledWith(expect.stringContaining('[AccountMove]'), expect.objectContaining({ message: 'the storage is gone' }));
+  expect(get(moveView)).toMatchObject({ step: 'stopped', reason: 'cancelled' });
+});
 
 describe('upgrading', () => {
   it('goes from the password to the end, and shows everything anew', async () => {

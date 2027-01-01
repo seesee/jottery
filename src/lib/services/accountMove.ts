@@ -128,11 +128,13 @@ function begin(purpose: MovePurpose, password: string, { takeOver, hasNewPasswor
 }
 
 let running: Promise<void> = Promise.resolve();
+/** Nobody waits for what runs, so what fails once it has ended is only noted */
+const unheard = (error: unknown): void => { console.error('[AccountMove] Could not say how it ended:', error); };
 /** Once nothing of a move runs any more, what follows its end included */
 export const whenIdle = (): Promise<void> => running;
 
 function go(move: Move, step?: Step): void {
-  running = run(move, step).catch(error => { console.error('[AccountMove] Could not say how it ended:', error); });
+  running = run(move, step).catch(unheard);
 }
 
 /** What a person has to answer first. Version 1's upkeep of the account's key would only be in the way */
@@ -340,7 +342,7 @@ export function stopMove(): void {
     moveView.set({ ...view, isStopping: true });
   } else {
     // It waits for an answer, so there is nothing to stop but that
-    running = settle(current, { state: 'stopped', reason: 'cancelled' });
+    running = settle(current, { state: 'stopped', reason: 'cancelled' }).catch(unheard);
   }
 }
 
