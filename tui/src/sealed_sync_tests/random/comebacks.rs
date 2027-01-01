@@ -140,12 +140,14 @@ impl Household {
     /// only because the server lacks it is no change, and gives way to a deletion.
     /// Nor does a device that is still to join hold what version 1's server has, if another put an older state in
     /// the bin there. What it sends as it joins is later than that one, and than the deletion of it.
+    /// A note that is in a conflict as its device joins counts as unsent, whatever its marks say: ruling 88.
     fn has_unheard(&self, home: &Home, note: &str) -> bool {
         let deleted = home.device.sealed().deletion(ItemKind::Note, note).unwrap().and_then(|deletion| deletion.hash_chain).unwrap_or_default();
         self.homes().iter().filter(|other| other.name != home.name).any(|other| {
             let Some(held) = other.device.find(note) else { return false };
             let is_later = || held.hash_chain.iter().flatten().any(|token| deleted.contains(token)) && !held.content_hash.iter().any(|token| deleted.contains(token));
-            held.needs_sync && !other.device.sealed().lacked_tokens(ItemKind::Note).unwrap().contains_key(note) || !other.has_joined() && is_later()
+            let counts_as_unsent = !other.has_joined() && other.device.conflict(note).is_some();
+            counts_as_unsent || held.needs_sync && !other.device.sealed().lacked_tokens(ItemKind::Note).unwrap().contains_key(note) || !other.has_joined() && is_later()
         })
     }
 
