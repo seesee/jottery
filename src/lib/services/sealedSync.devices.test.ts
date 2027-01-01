@@ -20,7 +20,7 @@ vi.mock('../constants', async importOriginal => ({
   get MASS_DELETION_MINIMUM() { return guard.minimum; },
 }));
 
-/** Of each kind, so that all four take less than five seconds. Run some hundreds after a change to the sync, which is what finds the rare ones */
+/** Of each kind, so that all four take less than five seconds. CI runs 200. Run some hundreds of others after a change to the sync, which is what finds the rare ones */
 const SEEDS = Number(process.env.SEEDS ?? 5);
 const FROM = Number(process.env.FROM ?? 201);
 /** Each is a test of its own, so that no one of them takes long */

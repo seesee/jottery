@@ -38,6 +38,31 @@ jobs:
         # With coverage, so the thresholds in vitest.config.ts are enforced.
         run: npm run test:coverage
 
+  # Of each kind 200 instead of the suite's 5. The faults that it is for show in a few of them
+  random-devices:
+    name: Random Devices
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Run 200 random lives of each kind
+        run: npx vitest run sealedSync.devices
+        env:
+          SEEDS: 200
+
   e2e-tests:
     name: E2E Tests (Chromium, ${{ matrix.shard }} of 6)
     runs-on: ubuntu-latest

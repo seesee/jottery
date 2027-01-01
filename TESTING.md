@@ -102,7 +102,7 @@ The Markdown preview, calc and outliner pages that iOS and Android show in web v
 
 | | Hostile server | Random devices |
 |---|---|---|
-| Web | `src/lib/services/sealedSync.hostile.test.ts`, 138 tests | `src/lib/services/sealedSync.devices.test.ts`, seeds 201 to 205 of each of its four kinds. The rare faults need some hundreds: run them after a change to sync |
+| Web | `src/lib/services/sealedSync.hostile.test.ts`, 138 tests | `src/lib/services/sealedSync.devices.test.ts`, seeds 201 to 205 of each of its four kinds, and in CI 201 to 400 in a job of its own. Run some hundreds of others after a change to sync |
 | iOS | `JotteryTests/SealedSyncHostileTests.swift`, 18 tests, most with a table of cases | `JotteryTests/SealedSyncDevicesTests.swift`, seeds 1 to 200 |
 | TUI | `tui/src/sealed_sync_tests/hostile/`, 15 tests, most with a table of cases | `tui/src/sealed_sync_tests/random/`, seeds 0 to 199 |
 
@@ -147,7 +147,7 @@ All workflows are in `.github/workflows/` and can be started by hand.
 
 | Workflow | Runs on pull requests to `main` | What it runs |
 |---|---|---|
-| `test.yml` | every one | web unit tests; end-to-end tests (Chromium, in three jobs); a production build, checked and smoke-tested; type check |
+| `test.yml` | every one | web unit tests; 200 random lives of each kind ([sealed sync](#sealed-sync)); end-to-end tests (Chromium, in six jobs); a production build, checked and smoke-tested; type check |
 | `repo-checks.yml` | every one | no tracked databases, secrets or large files; settings documentation matches the code; one Rust compiler and one Node version across the tests and the image; the image's entrypoint script |
 | `codeql.yml` | every one, plus pushes to `main`, `v*` tags and weekly | CodeQL |
 | `admin-tests.yml` | `admin/**`, `server/src/**`, `.nvmrc` | dashboard tests, type check, production build |
