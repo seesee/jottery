@@ -185,8 +185,8 @@ describe('what is sent', () => {
 
   it.each(['.', '..', '', 'a\nb', 'a\ud83d', 'x'.repeat(201)])('asks for nothing by an id that no address can hold: %j', async id => {
     script();
-    for (const call of [getItem(SERVER, VAULT, 'note', id), getBlob(SERVER, VAULT, id), putBlob(SERVER, VAULT, id, DATA)]) {
-      expect((await failure(call)).reason).toBe('cannot_ask');
+    for (const call of [() => getItem(SERVER, VAULT, 'note', id), () => getBlob(SERVER, VAULT, id), () => putBlob(SERVER, VAULT, id, DATA)]) {
+      expect((await failure(call())).reason).toBe('cannot_ask');
     }
     expect(received).toEqual([]);
   });
@@ -424,8 +424,8 @@ describe('a fault on this device', () => {
     expect(error).toMatchObject({ reason: 'cannot_ask', status: undefined });
     expect(seen).toEqual([]);
     expect(received).toEqual([]);
-    for (const call of [getVault(server), pullItems(server, VAULT, ''), getItem(server, VAULT, 'Note', ID(1)), getItem(SERVER, VAULT, 'Note', ID(1))]) {
-      expect((await failure(call)).reason).toBe('cannot_ask');
+    for (const call of [() => getVault(server), () => pullItems(server, VAULT, ''), () => getItem(server, VAULT, 'Note', ID(1)), () => getItem(SERVER, VAULT, 'Note', ID(1))]) {
+      expect((await failure(call())).reason).toBe('cannot_ask');
     }
   });
 

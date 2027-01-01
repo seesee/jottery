@@ -494,8 +494,8 @@ describe('a deletion', () => {
     for (const token of [TOKEN, undefined]) {
       for (const kind of ['note', 'search'] as const) {
         const wrong = { ...record, kind, id, token };
-        for (const attempt of [sealDeletion(wrong, keys), bodyOfDeletion(wrong, keys)]) {
-          const error = await failure(attempt);
+        for (const attempt of [() => sealDeletion(wrong, keys), () => bodyOfDeletion(wrong, keys)]) {
+          const error = await failure(attempt());
           expect(error).toBeInstanceOf(UnwritableItem);
           expect(error).toMatchObject({ kind, id, field: 'id' });
         }
@@ -664,8 +664,9 @@ describe('a file', () => {
 
   it('of another id doesn\'t open, and nor does one that was altered', async () => {
     const sent = await sealFile(FILE_ID, await store(new Uint8Array([1, 2, 3])), keys);
-    for (const wrong of [fileFrom(NOTE_ID, sent, keys), fileFrom(FILE_ID, sent.map((byte, index) => index === 14 ? byte ^ 1 : byte), keys)]) {
-      expect(await failure(wrong)).toBeInstanceOf(SealedDataError);
+    // Each is asked only as it is expected: one that fails before anybody listens ends the whole run
+    for (const open of [() => fileFrom(NOTE_ID, sent, keys), () => fileFrom(FILE_ID, sent.map((byte, index) => index === 14 ? byte ^ 1 : byte), keys)]) {
+      expect(await failure(open())).toBeInstanceOf(SealedDataError);
     }
   });
 
