@@ -486,6 +486,26 @@ describe('replacing the key', () => {
     expect(await verifyUnlockPassword(PASSWORD)).toBe(false);
   });
 
+  it.each<[string, () => void]>([
+    ['changing it', () => { vi.spyOn(syncRepository, 'isJoined').mockRejectedValueOnce(new Error('storage')); }],
+    ['showing whose password it is', () => { vi.spyOn(syncRepository, 'getSealedDevice').mockRejectedValue(new Error('storage')); }],
+  ])('with a new one, and the device fails right after the change, at %s: that it has changed is said all the same', async (_where, fail) => {
+    await sealedWorld();
+    fail();
+    vi.spyOn(syncRepository, 'changeAccountNotes').mockRejectedValue(new Error('storage'));
+    await replaceKeyWithNewPassword(PASSWORD, OTHER_PASSWORD);
+    expect(await until('stopped')).toMatchObject({ purpose: 'replaceKey', reason: 'failed', passwordChanged: true });
+    await whenIdle();
+    vi.mocked(syncRepository.changeAccountNotes).mockRestore();
+    expect(await verifyUnlockPassword(OTHER_PASSWORD)).toBe(true);
+  });
+
+  it('with a new one that is refused, which changes nothing and is the dialogue\'s to say', async () => {
+    await sealedWorld();
+    await expect(replaceKeyWithNewPassword(THIRD_PASSWORD, OTHER_PASSWORD)).rejects.toThrow('Incorrect password');
+    expect(get(moveView)).toBeNull();
+  });
+
   it('with a new one that is then stopped at a question, too', async () => {
     const world = await sealedWorld();
     world.server.beginMove(world.server.account(world.account));

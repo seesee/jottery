@@ -95,11 +95,18 @@ export async function startMove(purpose: MovePurpose, password: string, { takeOv
  * Replace the key, and change the password of this vault and of the account with it. That first,
  * as today's change of the password: closed at any moment after it, the app goes on with the
  * password that is then typed to unlock.
- * @throws As `changePassword`
+ * @throws As `changePassword`, if the password hasn't changed
  */
 export async function replaceKeyWithNewPassword(password: string, newPassword: string): Promise<void> {
-  await changePassword(password, newPassword);
-  await showPassword();
+  let isChanged = false;
+  try {
+    await changePassword(password, newPassword, () => { isChanged = true; });
+    await showPassword();
+  } catch (error) {
+    if (!isChanged) throw error;
+    // The dialogue would say that it failed, and not that the old password is gone. The move says both, if it fails too
+    console.error('[AccountMove] The password has changed, but not all that follows from it:', error);
+  }
   begin('replaceKey', newPassword, { hasNewPassword: true });
 }
 

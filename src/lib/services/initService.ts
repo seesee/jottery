@@ -409,10 +409,12 @@ export async function applyConnectionPolicy(): Promise<void> {
  * couldn't be updated, in which case the upload is retried at the next unlock, or for a sealed
  * account with the next sync. `passwordChangedElsewhere` says that this won't happen, as
  * another device has given the server's copy another password meanwhile.
+ * @param onChanged - Called as soon as the new password unlocks the vault. What fails after that doesn't take it back
  */
 export async function changePassword(
   currentPassword: string,
-  newPassword: string
+  newPassword: string,
+  onChanged?: () => void
 ): Promise<{ serverKeyUpdated: boolean; passwordChangedElsewhere?: true }> {
   if (!isNotesPasswordLongEnough(newPassword)) {
     throw new ValidationError(`Password must be at least ${MIN_NOTES_PASSWORD_LENGTH} characters`, 'newPassword');
@@ -472,6 +474,8 @@ export async function changePassword(
       return true;
     });
   }
+
+  onChanged?.();
 
   // Re-wrap master key for server (if sync configured)
   let serverKeyUpdated = true;
