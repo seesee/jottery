@@ -67,7 +67,7 @@
   }
 </script>
 
-<AccountDialog title={$_('accountSync.replace.title')} onClose={() => accountDialog.set(null)}>
+<AccountDialog title={$_('accountSync.replace.title')} onClose={() => accountDialog.set(null)} step={isChecked}>
   {#if !isChecked}
     <p>{$_('accountSync.replace.what')}</p>
     <p>{$_('accountSync.replace.limits')}</p>

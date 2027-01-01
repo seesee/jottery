@@ -33,7 +33,7 @@
   }
 </script>
 
-<AccountDialog title={$_('accountSync.upgrade.title')} onClose={later}>
+<AccountDialog title={$_('accountSync.upgrade.title')} onClose={later} step={isWarned}>
   {#if isWarned}
     <p role="alert">{$_('accountSync.upgrade.neverSynced')}</p>
   {:else}

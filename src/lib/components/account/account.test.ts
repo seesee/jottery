@@ -115,6 +115,8 @@ describe('the upgrade', () => {
     await shows('These notes haven\'t been upgraded yet. If another of your devices has already upgraded them, stop: something is wrong with this server.');
     expect(named(dialog(), 'Don\'t upgrade')?.className).toContain('bg-blue-600');
     expect(dialog()!.querySelector('input')).toBeNull();
+    // Enter presses nothing, least of all the risky one
+    await vi.waitFor(() => expect(document.activeElement).toBe(dialog()!.querySelector('h2')));
     press('Go ahead');
     type(PASSWORD);
     press('Upgrade');
@@ -131,6 +133,8 @@ describe('the upgrade', () => {
     press('Upgrade');
     await shows('Some things can\'t be converted');
     expect(textOf(dialog())).toContain('Kept');
+    // The list is read from its beginning
+    await vi.waitFor(() => expect(document.activeElement).toBe(dialog()!.querySelector('h2')));
     const view = get(moveView) as Extract<MoveView, { step: 'agree' }>;
     expect(dialog()!.querySelectorAll('li')).toHaveLength(view.items.length);
     press('Keep the copies');

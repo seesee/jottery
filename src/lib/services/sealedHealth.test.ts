@@ -17,7 +17,7 @@ beforeEach(async () => {
   quickPasswords();
   isLocked.set(false);
   for (const level of ['log', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation(() => {});
-  pushed = vi.spyOn(syncService, 'triggerBackgroundSync').mockImplementation(() => {});
+  pushed = vi.spyOn(syncService, 'triggerBackgroundSync').mockImplementation(async () => {});
   vault = await sealedWorld();
   await synced(vault);
   notes.set(await noteService.getAllNotes());

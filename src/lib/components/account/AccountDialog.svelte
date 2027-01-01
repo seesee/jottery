@@ -7,16 +7,22 @@
   /** What closing it means, by Escape, the backdrop or a button. Nothing is ever lost by it */
   export let onClose: () => void;
 
+  /** Changes with what is asked, if the title doesn't */
+  export let step: unknown = undefined;
+
   const id = `account-dialog-${crypto.randomUUID()}`;
   let heading: HTMLElement;
   let frame: HTMLElement;
 
   // A step that replaces another takes the focused button with it, and its title is read out
-  async function keepFocus(_title: string) {
+  async function keepFocus(..._step: unknown[]) {
     await tick();
     if (frame && !frame.contains(document.activeElement)) heading?.focus();
   }
-  $: if (frame) keepFocus(title);
+  $: if (frame) keepFocus(title, step);
+
+  /** It starts at the top, and not on a button that Enter would press. A password field takes the focus by itself */
+  const initialFocus = () => heading;
 
   $: backdropHandler = createBackdropHandler(onClose);
 </script>
@@ -29,7 +35,7 @@
   aria-modal="true"
   aria-labelledby={id}
   tabindex="-1"
-  use:modal={{ onEscape: onClose }}
+  use:modal={{ onEscape: onClose, initialFocus }}
 >
   <!-- All of it scrolls: with large text, a title and buttons that stay would leave no room between them -->
   <div bind:this={frame} class="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-lg w-full max-h-full overflow-y-auto" data-testid="account-dialog">

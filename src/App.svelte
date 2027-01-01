@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, tick } from 'svelte';
   import { isLocked, isLocking, coveredBy, notes, settings, searchQuery, filteredNotes, selectNote, isContentOnlyUpdate, archiveMode, toggleArchiveMode, isSyncing } from './lib/stores/appStore';
   import { addNoteToStoreAndSearch, clearDecryptedState } from './lib/stores/storeHelpers';
   import { pendingSyncSetup } from './lib/services/cspService';
@@ -9,7 +9,7 @@
   import { keyManager } from './lib/services/keyManager';
   import { loadSealedProblems, resetVaultHealth, undecryptableNotes } from './lib/services/vaultHealthService';
   import { followUp, forgetMove, seeToAccount } from './lib/services/accountMove';
-  import { followSync, forgetScreens, openElsewhere } from './lib/services/accountScreens';
+  import { followSync, forgetScreens, isHealthAskedFor, openElsewhere } from './lib/services/accountScreens';
   import { forgetAccount } from './lib/services/syncAccount';
   import { forgetUnlock, onUnlocked } from './lib/services/unlockFollowUp';
   import { toast } from './lib/utils/toast.svelte';
@@ -161,7 +161,15 @@
   }
 
   function handleOpenVaultHealth() {
-    settingsInitialTab = 'advanced';
+    isHealthAskedFor.set(true);
+    openSettingsAt('advanced');
+  }
+
+  /** Also if they are open at another tab, which was opened by hand */
+  async function openSettingsAt(tab: NonNullable<typeof settingsInitialTab>) {
+    settingsInitialTab = null;
+    await tick();
+    settingsInitialTab = tab;
     showSettings = true;
   }
 
@@ -170,8 +178,7 @@
     if ($openElsewhere === 'health') {
       handleOpenVaultHealth();
     } else {
-      settingsInitialTab = 'sync';
-      showSettings = true;
+      openSettingsAt('sync');
     }
     openElsewhere.set(null);
   }

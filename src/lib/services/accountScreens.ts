@@ -24,11 +24,14 @@ export const accountDialog = writable<AccountDialog | null>(null);
 
 /** What only the app can open */
 export const openElsewhere = writable<'settings' | 'health' | null>(null);
+/** Vault Health is far down its tab, and comes into view if somebody was sent there */
+export const isHealthAskedFor = writable(false);
 
 /** For when the app locks */
 export function forgetScreens(): void {
   accountDialog.set(null);
   openElsewhere.set(null);
+  isHealthAskedFor.set(false);
   dismissedStop.set(null);
 }
 

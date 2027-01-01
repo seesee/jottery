@@ -428,7 +428,7 @@
       <span class="sr-only" role="status" aria-live="polite">{wordmarkSyncing ? $_('sync.syncing') : ''}</span>
       {#if showWordmarkTooltip}
         <div
-          class="absolute left-0 top-full mt-1 z-50 whitespace-nowrap rounded-md border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700 px-3 py-2 text-xs text-gray-700 dark:text-gray-200 shadow-lg"
+          class="absolute left-0 top-full mt-1 z-50 w-max max-w-[min(20rem,calc(100vw-2rem))] rounded-md border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700 px-3 py-2 text-xs text-gray-700 dark:text-gray-200 shadow-lg"
           data-testid="wordmark-tooltip"
           role="tooltip"
         >

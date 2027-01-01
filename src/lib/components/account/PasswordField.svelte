@@ -13,8 +13,8 @@
 
   const id = `password-${crypto.randomUUID()}`;
   let input: PasswordInput;
-  // After the dialogue has given the focus to its first button
-  onMount(() => { if (takesFocus) requestAnimationFrame(() => requestAnimationFrame(() => input?.focus())); });
+  // After the dialogue has given the focus to its title, and without scrolling past what it says
+  onMount(() => { if (takesFocus) requestAnimationFrame(() => requestAnimationFrame(() => input?.focus({ preventScroll: true }))); });
 </script>
 
 <div>

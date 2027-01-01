@@ -2,7 +2,7 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { oldWorld, quickPasswords } from '../../test/movingVault';
-import { oldVault, USER, wrappedFor } from '../../test/oldVault';
+import { oldVault, USER } from '../../test/oldVault';
 import { OTHER_PASSWORD, PASSWORD } from '../../test/secrets';
 import { closeVault, joinAccount } from '../../test/sealedVault';
 import { AccountKeyUnreadableError } from '../errors';
