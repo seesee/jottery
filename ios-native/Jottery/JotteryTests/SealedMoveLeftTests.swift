@@ -206,6 +206,44 @@ struct SealedMoveLeftTests {
         #expect(account.items["version \(kept):1"] != nil && account.items["version f94e0937-fb70-4441-ac12-8bc9693cf0f6"] != nil)
     }
 
+    /// The first one gives its move up, and the second one's goes through. `hasHash`: the note is from before they were kept.
+    @Test("Nobody is asked about a note that two devices copied", arguments: [true, false], [true, false])
+    func twoDevicesMakeOneCopy(hasHash: Bool, isSynced: Bool) async throws {
+        let first = try SealedDevice.toUpgrade { old in
+            try old.plantNote("my-note", "# Kept") { if !hasHash { ($0.contentHash, $0.hashChain) = (nil, nil) } }
+            try old.plantVersion(of: "my-note", 1, hasHash: hasHash)
+        }
+        let second = try SealedDevice(on: first.server, as: first.server.account(like: first.account), joined: false)
+        try second.isLocked(with: Quick.password)
+        func goesOn(_ device: SealedDevice) async -> (said: String, copied: Set<String>) {
+            let (outcome, _, copied) = await Self.goesOn(device, [])
+            return (outcome.said, copied)
+        }
+        let isOver = OSAllocatedUnfairLock(initialState: false)
+        first.server.change { $0.before = { request in
+            request.isCommit && !isOver.withLock { let was = $0; $0 = true; return was } ? FakeSealedServer.refuse(403) : nil
+        } }
+        let made = await goesOn(first)
+        #expect(made.said == "stopped: disabled" && made.copied.count == 1)
+        #expect(await first.service.giveUpMove(try #require(try first.moveRecord).moveId).said == "gaveUp")
+        if isSynced { _ = try await first.service.sync() }
+        let moved = await goesOn(second)
+        #expect(moved.said.hasPrefix("done: joined") && moved.copied == made.copied)
+        guard case .joined(let outcome, _) = await first.service.join(password: Quick.password) else {
+            Issue.record("the first one can't join")
+            return
+        }
+        let copy = try #require(made.copied.first)
+        #expect(try outcome.conflictNoteIds.isEmpty && first.conflict(copy) == nil)
+        for device in [first, second, first] { try await device.synced() }
+        #expect(try first.text(copy) == "# Kept" && second.conflict(copy) == nil)
+        // A device also keeps the state that it sent, under version 1 for itself
+        func texts(_ device: SealedDevice) throws -> [String] { try device.history(copy).map { try ChangeVault.opened($0.content) } }
+        for texts in [try texts(first), try texts(second), try await first.opened().history(copy)] {
+            #expect(texts.count { $0.hasPrefix("text") } == 1 && Set(texts).count == texts.count)
+        }
+    }
+
     /// A move that got as far as making the copy.
     private static func halfway() async throws -> (device: SealedDevice, agreed: Set<MoveAgreement>, copy: String) {
         let device = try make()

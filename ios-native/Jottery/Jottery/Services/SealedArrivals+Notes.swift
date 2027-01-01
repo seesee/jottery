@@ -21,7 +21,7 @@ extension SealedArrivals {
             return try end(conflict, over: note, local, remote)
         }
 
-        switch decide(note, local, remote) {
+        switch try decide(note, local, remote, body) {
         case .report: return
         case .ignore:
             guard note == nil else { return }
@@ -83,12 +83,20 @@ extension SealedArrivals {
         }
     }
 
-    /// Under version 1 a note that was deleted for good could come back, and nobody sends such a deletion again. So a
-    /// device that joins takes the note, or its own bin, once emptied, would delete it for everybody.
-    private func decide(_ note: NoteRecord?, _ local: LocalItem, _ remote: RemoteItem) -> PullAction {
+    /// While this device joins, two things are otherwise than the rules have it. Under version 1 a note that was deleted
+    /// for good could come back, and nobody sends such a deletion again. So the note is taken, or its bin here, once
+    /// emptied, would delete it for everybody. And two devices that copied the same note for a move have the same under
+    /// two tokens, each made with a key of its own, which is nothing to ask anybody about.
+    private func decide(_ note: NoteRecord?, _ local: LocalItem, _ remote: RemoteItem, _ body: SealedBody) throws -> PullAction {
         let action = PullRules.decide(local: local, remote: remote)
-        guard isJoining, action == .ignore, let note, note.deletedElsewhere, !note.isMarkedUnsent, case .live = remote else { return action }
-        return .take
+        guard isJoining, let note, case .live = remote else { return action }
+        switch action {
+        case .ignore where note.deletedElsewhere && !note.isMarkedUnsent: return .take
+        case .conflict:
+            guard case .note(let theirs) = body else { return action }
+            return isAsHeld(note, try items.note(from: theirs, held: note, at: now)) ? .take : action
+        default: return action
+        }
     }
 
     mutating func changed(_ id: String, endsConflict: Bool = false) {
