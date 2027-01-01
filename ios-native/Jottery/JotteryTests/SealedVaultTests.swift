@@ -1160,6 +1160,23 @@ struct SealedVaultTests {
         #expect(try rows() == before && writes(device).isEmpty)
     }
 
+    /// Some old vaults have no verification token until their next unlock. Nothing speaks against the key then.
+    @Test func anOldVaultWithoutATokenGetsAFirstKeyToo() async throws {
+        let device = try emptyAccount()
+        var lock = try EncryptionMetadata.blank(of: key)
+        lock.verification = nil
+        try EncryptionRepository(db: device.db).store(lock)
+        guard case .stored(let time) = try await device.service.sealedVault().putFirstKey(password: MadeUp.password, lock: lock) else {
+            Issue.record("the account was empty")
+            return
+        }
+        let pending = try #require(try device.sync.pendingKey(key: key))
+        try device.sync.join(
+            syncKey: pending.syncKey, generation: 1, keyId: pending.keyId, keyUpdatedAt: time, key: key, lock: lock
+        )
+        #expect(try await device.synced().keySending == .nothingOwed)
+    }
+
     /// Another device has joined with that key and changed the password as well, later than this one. Nobody
     /// here has been told, so its key stays, and that's what is remembered.
     @Test(arguments: [true, false]) func aKeyOwedFromBeforeJoiningGoesOverNoOtherDevices(isKnownToHaveArrived: Bool) async throws {
