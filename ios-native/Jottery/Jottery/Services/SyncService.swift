@@ -285,9 +285,9 @@ actor SyncService {
     }
 
     /// End a move and delete its copy, or what is left of it here. `moveId` is as `SyncRepository.moveRecord` has it. A
-    /// `runMove` that is under way has to be stopped first. This can be stopped too.
-    func giveUpMove(_ moveId: String) async -> GiveUpResult {
-        let none = MoveOptions(purpose: .upgrade, password: "")
+    /// `runMove` that is under way has to be stopped first. This can be stopped too, and says as that does when it waits.
+    func giveUpMove(_ moveId: String, onWaiting: @escaping @Sendable (TimeInterval?) -> Void = { _ in }) async -> GiveUpResult {
+        let none = MoveOptions(purpose: .upgrade, password: "", onWaiting: onWaiting)
         return await inMovesTurn(none, isBusy: .syncIsRunning, stopped: { .stopped($0) }) { await $0.giveUp(moveId) }
     }
 

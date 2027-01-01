@@ -372,7 +372,10 @@ actor SealedMove {
         if let ended = error as? Ended { return ended.result }
         if error is UnknownKind { return .updateApp }
         switch stop(for: error) {
-        case .sync(.overQuota): return .overQuota(copyBytes: (try? read(SyncRepository.copyBytes)) ?? 0)
+        case .sync(.overQuota):
+            // Of the page that it ended in nothing is stored yet
+            let unstored = settled.values.reduce(0) { $0 + ($1.state == .taken ? $1.size ?? 0 : 0) }
+            return .overQuota(copyBytes: ((try? read(SyncRepository.copyBytes)) ?? 0) + unstored)
         case .sync(.switchedOff): return .switchedOff
         case let stop: return .stopped(stop, mayBeDone: false)
         }
@@ -418,7 +421,10 @@ actor SealedMove {
                 failures = 0
                 return value
             } catch let error as SealedSyncError {
-                guard var seconds = Self.wait(after: error) else { throw error }
+                guard var seconds = Self.wait(after: error) else {
+                    failures = 0 // it has answered
+                    throw error
+                }
                 failures += 1
                 guard failures < Limit.failures else { throw error }
                 if error == .connectionLost, failures == 1 { seconds = Limit.retryOnce }
@@ -653,7 +659,7 @@ actor SealedMove {
             guard let pending = try read({ try SyncRepository.pendingKey(key: around.key, in: $0) }) else { return nil }
             let keys = try SyncKeys(syncKey: pending.syncKey)
             return keys.keyId == record.keyId ? (pending.syncKey, keys) : nil
-        } catch let error where error is CryptoError || error is SealedDataError {
+        } catch let error where !(error is DatabaseError || error is SealedSyncStop) {
             return nil
         }
     }
@@ -763,6 +769,7 @@ actor SealedMove {
             } catch {
                 throw unsure(error)
             }
+            guard !Self.saysNothing(found) else { throw unsure(misfit(of: found).map { Ended($0) } ?? Ended(.notCommitted)) }
             guard found.situation == .committed else { throw Ended(.notCommitted) }
             tell(isLast: true)
             return try await finish(found, leftBehind: left.count, isOwnCommit: true, isConfirmed: true)
@@ -773,11 +780,18 @@ actor SealedMove {
     /// told that nothing came of it if something did.
     private func afterLostCommit(_ error: SealedSyncError, leftBehind: Int) async throws -> MoveResult {
         let found: SealedVaultService.Standing
-        do { found = try await vault(stopper.steady).readSituation() } catch { throw unsure(error) }
+        do { found = try await vault(stopper.steady).readSituation() } catch let unread {
+            // A lock can have come since
+            throw unsure(stopper.isLocked ? unread : error)
+        }
+        guard !Self.saysNothing(found) else { throw unsure(error) }
         guard found.situation == .committed else { throw error }
         tell(isLast: true)
         return try await finish(found, leftBehind: leftBehind, isOwnCommit: true)
     }
+
+    /// A server that lets this device in no more, or was put back, can have committed all the same.
+    private static func saysNothing(_ found: SealedVaultService.Standing) -> Bool { [.oldServer, .lowerGeneration].contains(found.situation) }
 
     /// What ended a move whose commit was sent, with the word that it may have gone through.
     private func unsure(_ error: any Error) -> Ended { Ended(.stopped(stop(for: error), mayBeDone: true)) }
@@ -910,6 +924,7 @@ actor SealedMove {
             try await settleFile(row, move) { names.lazy.compactMap { $0.nameOfFile(key.id) }.first }
         }
         try settle(settled, of: move, cursor: cursor)
+        self.settled = [:]
     }
 
     /// What is to be stored of each.
