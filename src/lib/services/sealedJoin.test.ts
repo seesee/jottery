@@ -258,6 +258,70 @@ describe('with a key that this device made', () => {
     expect(await opensWith(OTHER_PASSWORD)).toEqual(first.syncKey);
   });
 
+  /** The password is changed while the server can't be reached */
+  const changedOffline = async () => {
+    vault.server.before = async () => lost();
+    await changePassword(PASSWORD, OTHER_PASSWORD);
+    vault.server.before = undefined;
+    vault.server.requests = [];
+  };
+
+  it('a change of the password before it joins gives the account that key under it', async () => {
+    const first = await made();
+    expect(await changePassword(PASSWORD, OTHER_PASSWORD)).toEqual({ serverKeyUpdated: true });
+    expect(await opensWith(OTHER_PASSWORD)).toEqual(first.syncKey);
+    expect(paths().filter(path => path.includes('/v1/'))).toEqual([]);
+    expect(await join(OTHER_PASSWORD)).not.toHaveProperty('passwordDiffers');
+  });
+
+  it('a password changed in the moment before it joins is owed from then on', async () => {
+    const first = await made();
+    await changedOffline();
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    let isChanged = false;
+    vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (...args) => {
+      if (!isChanged) {
+        isChanged = true;
+        vault.server.before = async () => lost();
+        await changePassword(OTHER_PASSWORD, THIRD_PASSWORD);
+        vault.server.before = undefined;
+      }
+      return digest(...args);
+    });
+    expect(await joinWithOwnKey()).not.toHaveProperty('passwordDiffers');
+    expect(isChanged).toBe(true);
+    expect(await opensWith(THIRD_PASSWORD)).toEqual(first.syncKey);
+  });
+
+  it('what is still owed for it goes up as it joins', async () => {
+    const first = await made();
+    await changedOffline();
+    expect(await joinWithOwnKey()).not.toHaveProperty('passwordDiffers');
+    expect(keyPuts()).toHaveLength(1);
+    expect(await opensWith(OTHER_PASSWORD)).toEqual(first.syncKey);
+    expect(await device()).not.toHaveProperty('owedKey');
+    expect(await device()).not.toHaveProperty('passwordChangedElsewhere');
+  });
+
+  it('what is still owed for it gives way to another device\'s password', async () => {
+    const first = await made();
+    await changedOffline();
+    await changedElsewhere(first.syncKey);
+    expect(await joinWithOwnKey()).toMatchObject({ state: 'joined', passwordDiffers: true });
+    expect(keyPuts()).toEqual([]);
+    expect(await device()).not.toHaveProperty('owedKey');
+  });
+
+  it('what is owed for it is nothing to an account with another key', async () => {
+    await made();
+    await changedOffline();
+    Object.assign(theirs(), { generation: 2, keyId: OTHER_KEY_ID, wrappedKey: await wrappedFor(THIRD_PASSWORD, OTHER_SYNC_KEY, 2) });
+    expect(await join(THIRD_PASSWORD)).toMatchObject({ state: 'joined', passwordDiffers: true });
+    expect(keyPuts()).toEqual([]);
+    expect(await device()).not.toHaveProperty('owedKey');
+    expect(await syncRepository.getMove()).toBeUndefined();
+  });
+
   it('given another password elsewhere before it joins, it knows that they differ', async () => {
     const first = await made();
     await changedElsewhere(first.syncKey);

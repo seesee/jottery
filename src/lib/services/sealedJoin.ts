@@ -16,9 +16,9 @@ import { STORES, writeTogether } from './db';
 import { deriveSyncKeys, SealedDataError, unwrapSyncKey } from './sealedFormat';
 import { stopFor, SyncStopped, type SealedOutcome, type StopReason } from './sealedRun';
 import { syncInTurn } from './sealedSync';
-import { opensWith, ownConnection, putFirstKey, readSituation, STOPS, type AccountSituation, type Asker } from './sealedVault';
+import { opensWith, ownConnection, owedOnJoining, putFirstKey, readSituation, STOPS, type AccountSituation, type Asker } from './sealedVault';
 import { alone } from './syncLock';
-import { connectedIn, joinIn, JOINING_STORES, storedKeyOf, syncRepository } from './syncRepository';
+import { connectedIn, joinIn, JOINING_STORES, moveIn, storedKeyOf, syncRepository } from './syncRepository';
 import { envelopeOpenedBy, isEnvelopeIn, type Envelope } from './vaultPassword';
 
 export type JoinStop = StopReason
@@ -163,26 +163,33 @@ async function enterWithPassword(asker: Joiner, { situation, vault }: AccountSit
 
 /**
  * Store the key, with which this device is in the account.
+ * @param found - What the server has of it, without the text if this device has just sent that
  * @param envelope - What the account's password opened of this vault. Null if it isn't the vault's own
  * @param isNeeded - Store nothing if it isn't the vault's any more
  */
 async function enter(
   asker: Joiner,
   { syncKey, generation, keyId }: AccountKey,
-  { keyUpdatedAt }: { keyUpdatedAt: string },
+  found: { keyUpdatedAt: string; wrappedKey?: string },
   envelope: Envelope | null,
   { isTheAccounts = true, isNeeded = false } = {}
 ): Promise<JoinResult | undefined> {
   const wrappedSyncKey = await storedKeyOf(syncKey);
+  const move = await syncRepository.getMove();
+  const owed = found.wrappedKey === undefined ? undefined : await owedOnJoining(move, { ...found, wrappedKey: found.wrappedKey });
   const isIn = await writeTogether([...JOINING_STORES, STORES.ENCRYPTION], async tx => {
     if (!await connectedIn(tx, asker)) throw new SyncStopped('left');
     const isOwn = !!envelope && await isEnvelopeIn(tx, envelope);
     if (isNeeded && !isOwn) return false;
+    const isInStep = isOwn && isTheAccounts;
+    const isSame = (await moveIn(tx))?.owedWrappedKey === move?.owedWrappedKey;
+    if (!isInStep && !isSame) return 'again'; // the password was changed meanwhile
     await joinIn(tx, {
-      wrappedSyncKey, generation, keyId, keyUpdatedAt, joinStage: 'prepare',
-      ...(!(isOwn && isTheAccounts) && { passwordChangedElsewhere: true }),
+      wrappedSyncKey, generation, keyId, keyUpdatedAt: found.keyUpdatedAt, joinStage: 'prepare',
+      ...(!isInStep && (owed ?? { passwordChangedElsewhere: true })),
     });
     return true;
   });
+  if (isIn === 'again') return enter(asker, { syncKey, generation, keyId }, found, envelope, { isTheAccounts, isNeeded });
   return isIn ? undefined : { state: 'needsPassword' };
 }

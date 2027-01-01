@@ -266,7 +266,7 @@ export async function joinIn(tx: Pick<IDBPTransaction<JotteryDB, typeof JOINING_
   const { generation, keyId } = device;
   const move = await moveIn(tx);
   // What this device sent of that key is known to be its own from here on too
-  const ownKeys = move?.keyId === keyId ? move.ownKeys : undefined;
+  const ownKeys = device.ownKeys ?? (move?.keyId === keyId ? move.ownKeys : undefined);
   await tx.objectStore(STORES.SEALED_SYNC).clear();
   await putDeviceIn(tx, { ...device, ...(ownKeys && { ownKeys }) });
   // A key that this device had made for this generation is that of the account now, or never will be
@@ -280,7 +280,7 @@ export async function storedKeyOf(syncKey: Uint8Array): Promise<string> {
   return JSON.stringify(await cryptoService.wrapMasterKey(requireMasterKey(), syncKey));
 }
 
-async function openStoredKey(stored: string): Promise<Uint8Array> {
+export async function openStoredKey(stored: string): Promise<Uint8Array> {
   const localKey = requireMasterKey();
   try {
     return await cryptoService.unwrapMasterKey(localKey, JSON.parse(stored));

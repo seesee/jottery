@@ -23,7 +23,7 @@ import type { EncryptionResult } from '../types/crypto';
 import { restoreFromBackup as restoreBackupData, verifyBackupContents, verifyBackupPassword } from './backupService';
 import { backupSchedulerService } from './backupSchedulerService';
 import { clearAllStores, deleteDB, initDB, STORES, writeTogether } from './db';
-import { sendOwedKey, wrapForServer } from './sealedVault';
+import { ownConnection, sendOwedKey, sendPendingKey, wrapAllForServer, type KeyStanding } from './sealedVault';
 import { syncService } from './syncService';
 import { passwordUnlocksVault } from './vaultPassword';
 import { pendingSyncSetup, restrictConnections, serverToAllow } from './cspService';
@@ -455,8 +455,8 @@ export async function changePassword(
   // Update local encryption metadata. The server of a sealed account is owed its key under the
   // new password from the same moment, so that nothing between the two can lose that
   for (let isStored = false; !isStored;) {
-    const oweServer = await wrapForServer(newPassword);
-    isStored = await writeTogether([STORES.ENCRYPTION, STORES.SEALED_SYNC], async tx => {
+    const oweServer = await wrapAllForServer(newPassword);
+    isStored = await writeTogether([STORES.ENCRYPTION, STORES.SEALED_SYNC, STORES.SEALED_MOVE], async tx => {
       if (!await oweServer(tx)) return false; // it has left or joined since
       await encryptionRepository.setMetadataIn(tx, {
         ...metadata,
@@ -475,14 +475,19 @@ export async function changePassword(
   // Re-wrap master key for server (if sync configured)
   let serverKeyUpdated = true;
   const syncMetadata = await syncRepository.getMetadata();
+  const told = (standing: KeyStanding | 'owed') =>
+    ({ serverKeyUpdated: standing === 'inStep', ...(standing === 'changedElsewhere' && { passwordChangedElsewhere: true } as const) });
+  const later = (error: unknown) => { console.warn('[ChangePassword] The server\'s key is to be updated later:', error); };
   if (await syncRepository.isJoined()) {
-    // What can't be sent now goes with the next sync
-    const standing = await sendOwedKey(undefined, newPassword).catch((error: unknown) => {
-      console.warn('[ChangePassword] The server\'s key is to be updated later:', error);
-      return 'owed' as const;
-    });
-    return { serverKeyUpdated: standing === 'inStep', ...(standing === 'changedElsewhere' && { passwordChangedElsewhere: true }) };
-  } else if (syncMetadata?.syncEnabled && syncMetadata.userId && syncMetadata.apiKey && syncMetadata.syncEndpoint) {
+    // What can't be sent now goes with the next sync, or as this device joins with the key that it made
+    return told(await sendOwedKey(undefined, newPassword).catch(later) ?? 'owed');
+  }
+  if ((await syncRepository.getMove())?.owedWrappedKey) {
+    // It made the account's key, and hasn't joined with it yet
+    const standing = await ownConnection().then(asker => sendPendingKey(asker, newPassword)).catch(later);
+    if (standing) return told(standing);
+  }
+  if (syncMetadata?.syncEnabled && syncMetadata.userId && syncMetadata.apiKey && syncMetadata.syncEndpoint) {
     try {
       await uploadWrappedKey(newPassword, currentMasterKey.keyBytes, { replace: true });
       console.log('[ChangePassword] ✓ Server wrapped key updated');
