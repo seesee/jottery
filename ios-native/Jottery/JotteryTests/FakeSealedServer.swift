@@ -264,7 +264,9 @@ extension FakeSealedServer.State {
         guard let device = devices[request.apiKey], var vault = vaults[device] else { return Fake.refuse(401) }
         if isDisabled { return Fake.refuse(403) }
         if route == ["v1", "sync", "status"] {
-            return Fake.json(["clientId": device, "deviceName": "test", "serverLastModified": "then"])
+            return Fake.json(SyncStatusResponse(
+                clientId: device, deviceName: "test", serverLastModified: "then", noteCount: vault.old?.noteCount ?? 0
+            ))
         }
         if route.first == "v1", var old = vault.old {
             defer {

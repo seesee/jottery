@@ -66,7 +66,8 @@ enum AccountNeed: Equatable {
 enum JoinView: Equatable {
     struct Progress: Equatable { let read: Int, of: Int }
 
-    case running(Progress?)
+    /// `hasPaused`: while the app was in the background, and goes on.
+    case running(Progress?, hasPaused: Bool = false)
     /// It ended, or goes on by itself, while its dialogue was hidden.
     case ended(isJoined: Bool, AccountText)
 }
@@ -453,6 +454,7 @@ final class SyncedAccount {
     /// Once the password was right, `joining` says how far it is.
     private func joinWatched(_ ask: @escaping @Sendable (SyncService, JoinWatch) async -> SealedJoinAnswer) async -> SealedJoinAnswer {
         let begun = session
+        var hasPaused = false
         let (steps, feed) = AsyncStream.makeStream(of: JoinStep.self)
         let shown = Task { [weak self] in
             var read = 0
@@ -462,17 +464,17 @@ final class SyncedAccount {
                 // Again, if the account was given another key meanwhile
                 case .entered:
                     read = 0
-                    joining = .running(nil)
+                    joining = .running(nil, hasPaused: hasPaused)
                     // Known now, and the password can be changed before the end, or there is none
                     if (try? app.syncRepo?.keyMark()) == .changedElsewhere { rememberJoined(passwordDiffers: true) }
                 case .pulled(let count, let remaining):
                     read += count
-                    joining = .running(JoinView.Progress(read: read, of: read + remaining))
+                    joining = .running(JoinView.Progress(read: read, of: read + remaining), hasPaused: hasPaused)
                 }
             }
         }
         let watch = JoinWatch(hasEntered: { feed.yield(.entered) }, hasPulled: { feed.yield(.pulled($0, $1)) })
-        let answer = await heldInBackground(interrupt: { [weak self] in self?.asking?.cancel() }, isCutOff: \.isCutOff) { () -> SealedJoinAnswer in
+        let answer = await heldInBackground(interrupt: { [weak self] in self?.asking?.cancel() }, isCutOff: \.isCutOff, goesOn: { hasPaused = true }) { () -> SealedJoinAnswer in
             guard let service = app.syncService else { return .stopped(.sync(.left), isIn: false, sync: nil) }
             let running = Task { await inTurnSoon({ await ask(service, watch) }, isBusy: \.isBusy) }
             asking = running

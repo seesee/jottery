@@ -113,20 +113,19 @@ extension AccountCard {
     }
 
     private static func card(for move: MoveView) -> AccountCard {
-        let show = [Button(deed: .open(.move), label: .moveShow)]
-        var card = switch move.step {
-        case .running:
-            AccountCard(id: .move, tone: .info, title: AccountWords(move.kind.title), body: [AccountWords(.moveWaits)], buttons: show)
-        case .givingUp: AccountCard(id: .move, tone: .info, title: AccountWords(.moveGiveUpTitle), buttons: show)
-        case .password: AccountCard(id: .move, tone: .warning, title: AccountWords(.movePasswordTitle), buttons: show)
-        case .agree: AccountCard(id: .move, tone: .warning, title: AccountWords(.leftTitle), buttons: show)
-        case .elsewhere: AccountCard(id: .move, tone: .info, title: AccountWords(.elsewhereTitle), buttons: show)
-        case .lost: AccountCard(id: .move, tone: .info, title: AccountWords(.elsewhereLostTitle), buttons: show)
-        case .stopped(let stopped): AccountCard(id: .move, tone: .warning, title: AccountWords(stopped.reason.title), buttons: show)
-        case .gaveUp:
-            AccountCard(id: .move, tone: .info, title: AccountWords(.moveGaveUp), buttons: [Button(deed: .dismissMove, label: .close)])
-        case .done:
-            AccountCard(id: .move, tone: .good, title: AccountWords(move.kind == .upgrade ? .moveUpgradeDone : .moveReplaceDone), buttons: show)
+        let tone: Tone = switch move.step {
+        case .password, .agree, .stopped: .warning
+        case .done: .good
+        default: .info
+        }
+        var card = AccountCard(
+            id: .move, tone: tone, title: AccountWords(move.step == .gaveUp ? .moveGaveUp : move.title),
+            buttons: [Button(deed: .open(.move), label: .moveShow)]
+        )
+        switch move.step {
+        case .running: card.body = [AccountWords(.moveWaits)]
+        case .gaveUp: card.buttons = [Button(deed: .dismissMove, label: .close)]
+        default: break
         }
         if move.passwordChanged { card.body.append(AccountWords(.movePasswordChanged)) }
         return card
@@ -134,7 +133,7 @@ extension AccountCard {
 
     private static func card(for joining: JoinView) -> AccountCard {
         switch joining {
-        case .running(let progress):
+        case .running(let progress, _):
             let read = progress.map { [AccountWords(.moveReadOf, .number($0.read), .number($0.of), isQuiet: true)] } ?? []
             return AccountCard(
                 id: .join, tone: .info, title: AccountWords(.joinGettingTitle), body: read + [AccountWords(.moveKeepOpen)],
@@ -245,7 +244,8 @@ extension SyncedAccount {
             case .later: try upgradeLater()
             case .keepPaused: try keepPaused()
             case .openSettings: app.presentedSheet = .settings
-            case .openHealth: isHealthAskedFor = true
+            case .openHealth:
+                if case .settings = app.presentedSheet { isHealthAskedFor = true } else { app.presentedSheet = .vaultHealth }
             case .dismissMove: dismissMove()
             case .dismissJoin: joining = nil
             case .dismissStop: dismissedStop = stopped
@@ -266,9 +266,54 @@ extension SyncedAccount {
         }
     }
 
-    /// Close a dialogue that is over, but not another that was opened meanwhile.
-    func close(_ own: AccountDialogue...) {
-        if let dialogue, own.contains(dialogue) { self.dialogue = nil }
+    /// The way out of a dialogue, by its button or by hand. Nothing is ever lost by it: what runs goes on.
+    func closeDialogue() {
+        let closed = dialogue
+        dialogue = nil
+        switch closed {
+        case .upgrade: act(.later)
+        case .move where move?.step.isEnd == true: dismissMove()
+        default: break
+        }
+    }
+
+    /// For when the sync settings are opened. What is under way sees to itself.
+    func lookAgain() async {
+        if app.syncEnabled, current == nil, joining == nil { await look() }
+    }
+
+    /// What runs, or how it ended. If it is over already, there is nothing left to show.
+    func showMove() { dialogue = current != nil || move != nil ? .move : nil }
+
+    /// The screen isn't left to go dark while somebody watches a move.
+    var keepsAwake: Bool {
+        guard dialogue == .move else { return false }
+        return switch move?.step {
+        case .running, .givingUp: true
+        default: false
+        }
+    }
+
+    /// Where the server shows the devices of the account, and lets them be removed.
+    var devicesPage: URL? { app.settings.syncEndpoint.flatMap { try? SyncEndpoint.normalise($0) }.flatMap { URL(string: $0 + "/user") } }
+
+    /// How much an account from before the upgrade has. Nil if the server doesn't say.
+    func countServerNotes() async -> Int? {
+        guard let count = try? await app.syncClient?.status().noteCount, count >= 0 else { return nil }
+        return count
+    }
+
+    /// For deleting the server's notes: the generation that the account is to end above, or this device would go on refusing
+    /// a server that was put back to an old backup. Nil for an account that was never sealed, which takes none.
+    func generationToPass() async throws -> Int? {
+        guard let repository = app.syncRepo, let userId = try repository.getMetadata()?.userId else { return nil }
+        guard try repository.seenGeneration(userId: userId) > 0 else { return nil }
+        let vault: SealedVault?
+        do { vault = try await asker().vault.readSituation().vault } catch {
+            guard SealedSyncStop(error) != nil else { throw error }
+            vault = nil
+        }
+        return vault?.state == .legacy ? nil : try repository.seenGeneration(userId: userId)
     }
 }
 
@@ -286,6 +331,74 @@ enum LeftFate: CaseIterable {
         allCases.compactMap { fate in
             let those = items.filter { LeftFate($0, of: kind) == fate }
             return those.isEmpty ? nil : (fate, those)
+        }
+    }
+}
+
+extension MoveView.Step {
+    /// There is nothing more to do than to have seen it.
+    var isEnd: Bool {
+        switch self {
+        case .elsewhere, .lost, .stopped, .gaveUp, .done: true
+        case .running, .givingUp, .password, .agree: false
+        }
+    }
+}
+
+extension MoveView {
+    var title: AccountText {
+        switch step {
+        case .running, .gaveUp: kind.title
+        case .givingUp: .moveGiveUpTitle
+        case .password: .movePasswordTitle
+        case .agree: .leftTitle
+        case .elsewhere: .elsewhereTitle
+        case .lost: .elsewhereLostTitle
+        case .stopped(let stopped): stopped.reason.title
+        case .done: kind == .upgrade ? .moveUpgradeDone : .moveReplaceDone
+        }
+    }
+}
+
+extension MoveView.Stopped {
+    /// What became of it, where that is known.
+    var knownText: AccountText? {
+        switch known {
+        case .isDone: .moveSwitched
+        case .mayBeDone: .moveMayBeDone
+        case _ where wasGivingUp: .moveNotGivenUp
+        case .isKept: .moveStopped
+        case .nothing: nil
+        }
+    }
+}
+
+extension MoveView.Running.Waiting {
+    var words: AccountWords {
+        switch self {
+        case .seconds(let seconds): AccountWords(.moveWaiting, .number(Int(seconds.rounded(.up))))
+        case .asking: AccountWords(.moveRetrying)
+        }
+    }
+}
+
+extension LeftFate {
+    var title: AccountText {
+        switch self {
+        case .lost: .leftLost
+        case .oldOnly: .leftOldOnly
+        case .copy: .leftCopy
+        case .here: .leftHere
+        case .gone: .leftGone
+        }
+    }
+
+    var hint: AccountText? {
+        switch self {
+        case .lost: .leftLostHint
+        case .oldOnly: .leftOldOnlyHint
+        case .copy: .leftCopyHint
+        case .here, .gone: nil
         }
     }
 }

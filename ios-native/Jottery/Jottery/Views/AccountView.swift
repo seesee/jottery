@@ -49,7 +49,12 @@ struct AccountView: View {
             Button(L.accountDeleteNotesAction, role: .destructive) {
                 let entered = deletePassword
                 deletePassword = ""
-                perform { await model.deleteServerNotes(password: entered, client: $0) }
+                perform { client in
+                    let account = appState.account
+                    if await model.deleteServerNotes(password: entered, client: client, above: account.generationToPass) {
+                        await account.look()
+                    }
+                }
             }
             .disabled(deletePassword.isEmpty)
             Button(L.commonCancel, role: .cancel) { deletePassword = "" }

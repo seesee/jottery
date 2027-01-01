@@ -14,45 +14,29 @@ struct SyncedAccountTests {
 
     private func app(_ device: SealedDevice) async throws -> AccountApp { try await AccountApp(device) }
 
-    /// In an account that opens with `password`, with a vault that opens with `own`.
-    private func joined(own: String = Quick.password, account password: String = Quick.password) throws -> SealedDevice {
-        let device = try SealedDevice()
-        try device.isLocked(with: own)
-        try device.accountOpens(with: password)
-        return device
-    }
-
-    /// Connected to an account that another device has sealed.
-    private func outside(own: String = Quick.password, account password: String = Quick.password) throws -> SealedDevice {
-        let device = try SealedDevice.before(vaultsPassword: own)
-        try device.accountOpens(with: password)
-        try device.plant(ID(1), "from the account", chain: [SealedDevice.hash("one")])
-        return device
-    }
-
     // MARK: - What is asked
 
     @Test("Each thing that an account can need is asked for, and no other") func everyNeed() async throws {
         let upgrade = try await app(.toUpgrade())
         #expect(await upgrade.account.look() == .upgrade(.init(isNew: true, neverSynced: false)))
 
-        let other = try await app(joined())
+        let other = try await app(.inside())
         #expect(await other.account.look() == .nothing)
         try other.device.accountMoves()
         #expect(await other.account.look() == .password(Asked(why: .replaced, isIn: true, hasOwnKey: false)))
 
-        let another = try await app(outside())
+        let another = try await app(.outside())
         #expect(await another.account.look() == .password(Asked(why: .upgraded, isIn: false, hasOwnKey: false)))
 
-        let emptied = try await app(joined())
+        let emptied = try await app(.inside())
         emptied.device.server.vault(of: emptied.device.account) { $0.empty(at: 2) }
         #expect(await emptied.account.look() == .emptied(isPaused: false))
 
-        let old = try await app(joined())
+        let old = try await app(.inside())
         old.device.server.change { $0.isOld = true }
         #expect(await old.account.look() == .oldServer)
 
-        let behind = try await app(joined())
+        let behind = try await app(.inside())
         try behind.device.write { try $0.execute(sql: "UPDATE sealed_sync SET generation = 5") }
         #expect(await behind.account.look() == .behind(canDelete: true))
         behind.device.server.vault(of: behind.device.account) { ($0.state, $0.generation, $0.keyId) = ("legacy", 0, "") }
@@ -75,7 +59,7 @@ struct SyncedAccountTests {
     }
 
     @Test("What was last known is still shown while the server can't be asked") func offlineChangesNothing() async throws {
-        let app = try await app(outside())
+        let app = try await app(.outside())
         let need = await app.account.look()
         app.device.server.change { $0.before = { _ in .failure(.notConnectedToInternet) } }
         #expect(await app.account.look() == need && app.account.need == need)
@@ -85,7 +69,7 @@ struct SyncedAccountTests {
 
     @Test("The password that unlocks the phone lets it into the upgraded account without another question")
     func theTypedPasswordIsTried() async throws {
-        let app = try await app(outside())
+        let app = try await app(.outside())
         #expect(await app.account.followUp(password: Quick.password))
         #expect(app.account.need == .nothing && app.account.joining == nil && app.account.passwordCase == nil)
         #expect(app.state.notes.map(\.content) == ["from the account"])
@@ -93,7 +77,7 @@ struct SyncedAccountTests {
 
     @Test("Another password of the account is asked for, a wrong one is called wrong, and the difference stays on show")
     func joiningWithAnother() async throws {
-        let app = try await app(outside(account: Quick.nextPassword))
+        let app = try await app(.outside(account: Quick.nextPassword))
         #expect(await app.account.followUp(password: Quick.password))
         #expect(app.account.need == .password(Asked(why: .upgraded, isIn: false, hasOwnKey: false)))
         #expect(await app.account.startJoining(Quick.thirdPassword).value == .wrong(.joinWrong))
@@ -117,7 +101,7 @@ struct SyncedAccountTests {
 
     @Test("A joining that goes on without its dialogue says on the card how far it is, and that it ended")
     func aHiddenJoining() async throws {
-        let app = try await app(outside(account: Quick.nextPassword))
+        let app = try await app(.outside(account: Quick.nextPassword))
         await app.account.look()
         let gate = AsyncGate()
         await app.device.service.setUnsavedTextHandler { await gate.wait() }
@@ -137,7 +121,7 @@ struct SyncedAccountTests {
 
     @Test("A joining that iOS ends in the background goes on by itself, without the password being asked for again")
     func joiningInTheBackground() async throws {
-        let app = try await app(outside())
+        let app = try await app(.outside())
         let gate = AsyncGate()
         await app.device.service.setUnsavedTextHandler { await gate.wait() }
         let looking = Task { await app.account.followUp(password: Quick.password) }
@@ -152,7 +136,7 @@ struct SyncedAccountTests {
     }
 
     @Test("After a lock, nothing of a joining that was under way is shown") func lockedMeanwhile() async throws {
-        let app = try await app(outside())
+        let app = try await app(.outside())
         let gate = AsyncGate()
         await app.device.service.setUnsavedTextHandler { await gate.wait() }
         let running = app.account.startJoining(Quick.password)
@@ -167,7 +151,7 @@ struct SyncedAccountTests {
 
     @Test("A server's key that doesn't open with this password is told at the unlock, each case in its own words")
     func theKeyIsChecked() async throws {
-        let app = try await app(joined(account: Quick.nextPassword))
+        let app = try await app(.inside(account: Quick.nextPassword))
         await app.account.look(password: Quick.password)
         #expect(app.account.passwordCase == .cannotOpen)
         app.device.server.vault(of: app.device.account) { $0.write("nothing that opens") }
@@ -179,7 +163,7 @@ struct SyncedAccountTests {
     }
 
     @Test("A phone whose own copy of the key is damaged gets it again with the password") func damagedKey() async throws {
-        let app = try await app(joined())
+        let app = try await app(.inside())
         try app.device.write { try $0.execute(sql: "UPDATE sealed_sync SET sync_key = 'x'") }
         #expect(await app.account.look() == .password(Asked(why: .damaged, isIn: true, hasOwnKey: false)))
         #expect(await app.account.startJoining(Quick.password).value == .done(isGood: true, .joinDone))
@@ -189,7 +173,7 @@ struct SyncedAccountTests {
     // MARK: - An emptied account
 
     @Test("Notes deleted on the server are never uploaded unasked, and the answer is remembered") func emptied() async throws {
-        let app = try await app(joined())
+        let app = try await app(.inside())
         _ = try app.device.note("mine")
         try await app.device.synced()
         app.device.server.vault(of: app.device.account) { $0.empty(at: 2) }
@@ -210,7 +194,7 @@ struct SyncedAccountTests {
     }
 
     @Test("If another phone was quicker to upload, this one joins what that made") func emptiedAndTaken() async throws {
-        let app = try await app(joined())
+        let app = try await app(.inside())
         app.device.server.vault(of: app.device.account) { $0.empty(at: 2) }
         await app.account.look()
         try app.device.accountMoves(opensWith: Quick.password, generation: 3)
@@ -231,10 +215,27 @@ struct SyncedAccountTests {
         #expect(try device.sync.isJoined())
     }
 
+    @Test("Deleting the server's notes names the highest generation seen, or this phone would refuse the server for ever")
+    func deletingTheServersNotes() async throws {
+        let app = try await app(.inside())
+        try app.device.write { try SyncRepository.hasSeen(5, in: $0) }
+        #expect(try await app.account.generationToPass() == 5)
+        app.device.server.change { $0.before = { _ in .failure(.notConnectedToInternet) } }
+        #expect(try await app.account.generationToPass() == 5)
+        app.device.isHonest()
+        // Put back to before the upgrade, it takes none
+        app.device.server.vault(of: app.device.account) { ($0.state, $0.generation, $0.keyId) = ("legacy", 0, "") }
+        #expect(try await app.account.generationToPass() == nil)
+
+        let never = try await self.app(.toUpgrade())
+        #expect(try await never.account.generationToPass() == nil)
+        #expect(never.requests.isEmpty)
+    }
+
     // MARK: - Keeping up
 
     @Test("A sync that another device's new key stops asks for the password at once") func aSyncFindsIt() async throws {
-        let app = try await app(joined())
+        let app = try await app(.inside())
         await app.state.triggerSync()
         #expect(app.account.stopped == nil && app.account.topCard == nil)
         try app.device.accountMoves(opensWith: Quick.nextPassword)

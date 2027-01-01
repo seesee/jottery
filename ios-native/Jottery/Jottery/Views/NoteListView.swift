@@ -274,7 +274,7 @@ struct NoteListView: View {
                     systemImage: "archivebox",
                     description: Text(L.noteListArchiveEmptyDescription)
                 )
-            } else if appState.displayedNotes.isEmpty && !appState.isSyncing {
+            } else if appState.displayedNotes.isEmpty && !appState.isSyncing && appState.account.topCard == nil {
                 ContentUnavailableView(
                     L.noteListNoNotes,
                     systemImage: "doc.text",
@@ -334,6 +334,7 @@ struct NoteListView: View {
     private var singleSelectList: some View {
         @Bindable var state = appState
         return List(selection: $state.selectedNoteId) {
+            AccountCardRow()
             if showsTagsInList {
                 TagSidebarSection()
             }
@@ -345,6 +346,7 @@ struct NoteListView: View {
 
     private var multiSelectList: some View {
         List(selection: Binding(get: { selectedIds }, set: { selectedIds = $0 })) {
+            AccountCardRow()
             noteRows
         }
         .environment(\.editMode, .constant(.active))

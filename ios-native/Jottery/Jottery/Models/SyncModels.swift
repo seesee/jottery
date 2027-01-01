@@ -296,6 +296,8 @@ struct SyncSavedSearch: Codable {
 
 struct DeleteAccountRequest: Codable {
     let currentPassword: String
+    /// Only for the notes of a sealed account.
+    var atLeastGeneration: Int?
 }
 
 struct UserLoginRequest: Codable {

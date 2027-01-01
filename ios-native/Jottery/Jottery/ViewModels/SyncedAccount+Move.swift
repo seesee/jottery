@@ -7,13 +7,13 @@ import Foundation
 // The password stays in memory for as long as the move may ask for its next step, and goes with the end of it, or as the
 // app locks.
 
-struct MoveView {
+struct MoveView: Equatable {
     let kind: MoveKind
     var step: Step
     /// The vault's password was changed for a new key that didn't come, and nobody may go back to the old one in good faith.
     var passwordChanged = false
 
-    enum Step {
+    enum Step: Equatable {
         case running(Running)
         case password(Whose, wasWrong: Bool)
         /// `fresh`: what wasn't in the list that was shown before. Nil the first time.
@@ -207,7 +207,6 @@ extension SyncedAccount {
                 case .progress(let progress): (running.progress, running.waiting) = (progress, nil)
                 case .waiting(let seconds): running.waiting = seconds.map(MoveView.Running.Waiting.seconds) ?? .asking
                 }
-                running.hasPaused = running.hasPaused && running.progress == nil
                 tell()
             }
         }

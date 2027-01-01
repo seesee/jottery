@@ -18,6 +18,7 @@ struct OldAccount: Sendable {
     /// The account's key wrapped with a password, and how often it was written.
     private(set) var key: PutWrappedKeyRequest?
     private var keyWrites = 0
+    var noteCount: Int { notes.count }
     var keyUpdatedAt: String? { key.map { _ in "old write \(keyWrites)" } }
     /// As they came, in base64.
     private(set) var blobs: [String: String] = [:]

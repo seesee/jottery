@@ -71,7 +71,7 @@ struct MoveAgreement: Hashable, Sendable {
 }
 
 /// Something that would be left behind. Printing one doesn't show its title.
-struct LeftItem: Sendable, Identifiable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+struct LeftItem: Sendable, Equatable, Identifiable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     /// `kind` is `MoveItem.file` for a file.
     let key: ItemKey
     /// A hash of what the server has under that name now.

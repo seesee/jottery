@@ -24,8 +24,17 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        @Bindable var account = appState.account
+
         NavigationStack {
             Form {
+                // What the synced account needs comes before all else
+                if appState.syncEnabled {
+                    ForEach(appState.account.settingsCards) { card in
+                        Section { AccountCardView(card: card) }
+                    }
+                }
+
                 // General
                 Section(L.settingsGeneral) {
                     Picker(L.settingsTheme, selection: setting(\.theme)) {
@@ -94,6 +103,14 @@ struct SettingsView: View {
                         showChangePassword = true
                     } label: {
                         Label(L.changePasswordTitle, systemImage: "key")
+                    }
+
+                    if appState.syncEnabled, appState.account.canReplaceKey {
+                        Button {
+                            appState.account.act(.open(.replaceKey))
+                        } label: {
+                            Label(L.account(.replaceTitle), systemImage: "lock.rotation")
+                        }
                     }
                 }
 
@@ -209,6 +226,9 @@ struct SettingsView: View {
             } message: {
                 Text(L.forceSyncMessage)
             }
+            .accountDialogues()
+            .navigationDestination(isPresented: $account.isHealthAskedFor) { VaultHealthView() }
+            .task { await appState.account.lookAgain() }
             .sheet(isPresented: $showImport) {
                 ImportView()
             }

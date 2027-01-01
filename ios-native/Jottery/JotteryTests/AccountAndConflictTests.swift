@@ -304,6 +304,24 @@ struct AccountAndConflictTests {
         #expect(request.contentType == "application/json")
         let body = try JSONDecoder().decode(DeleteAccountRequest.self, from: request.body)
         #expect(body.currentPassword == "account-password")
+        #expect(body.atLeastGeneration == nil)
+    }
+
+    @Test func deletingFromASealedAccountSaysWhatItHasToEndAbove() async throws {
+        let (model, client, _) = await signedIn()
+        allowDelete()
+        await model.deleteServerNotes(password: "account-password", client: client, above: { 5 })
+        let request = try #require(requests("DELETE", "/api/v1/user/notes").first)
+        #expect(try JSONDecoder().decode(DeleteAccountRequest.self, from: request.body).atLeastGeneration == 5)
+    }
+
+    /// Without it, the person would delete them and still not be able to sync.
+    @Test func nothingIsDeletedWhileThatCantBeKnown() async {
+        let (model, client, _) = await signedIn()
+        allowDelete()
+        let deleted = await model.deleteServerNotes(password: "account-password", client: client, above: { throw DatabaseError(message: "broken") })
+        #expect(!deleted && model.errorMessage != nil)
+        #expect(requests("DELETE", "/api/v1/user/notes").isEmpty)
     }
 
     @Test func deletingRefreshesTheFigures() async {
