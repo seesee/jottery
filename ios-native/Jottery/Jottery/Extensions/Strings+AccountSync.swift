@@ -24,8 +24,7 @@ enum AccountText: String, CaseIterable, Sendable {
         passwordTakesOver = "password.takesOver", passwordLimits = "password.limits",
         passwordLimitsReplace = "password.limitsReplace", passwordOwedTitle = "password.owedTitle"
     case emptiedTitle = "emptied.title", emptiedBody = "emptied.body", emptiedKeepPaused = "emptied.keepPaused",
-        emptiedUpload = "emptied.upload", emptiedPassword = "emptied.password", emptiedPaused = "emptied.paused",
-        emptiedWorking = "emptied.working"
+        emptiedUpload = "emptied.upload", emptiedPaused = "emptied.paused", emptiedWorking = "emptied.working"
     case moveUpgradeTitle = "move.upgradeTitle", moveReplaceTitle = "move.replaceTitle", moveStarting = "move.starting",
         moveRead = "move.read", moveReadOf = "move.readOf", moveSent = "move.sent", moveFiles = "move.files",
         moveKeepOpen = "move.keepOpen", moveStopHint = "move.stopHint", moveWaiting = "move.waiting",
