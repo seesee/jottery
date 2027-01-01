@@ -1,0 +1,136 @@
+//! Two devices have made the same of a note, so there is nothing to choose between ("The same note on both
+//! sides" in docs/sync-protocol.md). The server's is taken without a question, and the note isn't pushed. So
+//! nobody hears from the server what it lacks of it.
+
+use std::collections::BTreeSet;
+
+use super::device::{file_body, id, long_ago, note_body, Account, Device};
+use super::server::Answer;
+use crate::change_tests::vault::token;
+use crate::repository::VersionReason;
+use crate::sealed_body::NoteBody;
+
+/// The same note as this device has, as another one sent it
+fn as_sent_by_another(device: &Device) -> NoteBody {
+    let note = device.note(&id(1));
+    let attachments = note.attachments.iter().map(|file| file_body(&file.id, &file.filename)).zip(&note.attachments)
+        .map(|(body, file)| crate::sealed_body::AttachmentBody { mime_type: file.mime_type.clone(), size: file.size, ..body }).collect();
+    NoteBody { attachments, tags: note.tags, ..note_body(&id(1), &note.content, &[&token("alike")]) }
+}
+
+fn sent(account: &Account) -> Vec<String> {
+    account.server.seen().iter().filter(|seen| seen.is("PUT blobs/")).map(|seen| seen.path.rsplit('/').next().unwrap().to_string()).collect()
+}
+
+#[test]
+fn nobody_is_asked_about_a_note_that_two_devices_changed_in_the_same_way() {
+    let account = Account::new();
+    let (one, other) = (account.device(), account.device());
+    one.write(&id(1), "before");
+    one.sync();
+    other.sync();
+    for device in [&one, &other] {
+        device.edit(&id(1), "after");
+    }
+    one.sync();
+    let outcome = other.sync();
+    assert!(outcome.conflicts.is_empty() && other.conflict(&id(1)).is_none());
+    assert_eq!((other.token(&id(1)), other.is_unsent(&id(1))), (one.token(&id(1)), false));
+    assert_eq!(other.note(&id(1)).modified_at, one.note(&id(1)).modified_at);
+    account.server.seen();
+    other.sync();
+    assert!(account.pushes().is_empty());
+}
+
+/// The server would never say that it lacks the file, and nobody else has it.
+#[test]
+fn the_file_of_such_a_note_that_only_this_device_has_goes_up_in_the_same_sync_and_stays_here() {
+    type Before = fn(&Account, &Device, &str);
+    let refused = |account: &Account, device: &Device| {
+        account.change_there(&id(1), |note| note.content = "theirs".to_string());
+        device.edit(&id(1), "mine");
+        device.sync();
+        assert!(device.conflict(&id(1)).is_some());
+    };
+    let cases: [(&str, Before); 3] = [
+        ("it was never sent", |_, _, _| {}),
+        ("the server had it once", |_, device, file| device.files().mark_pushed(file).unwrap()),
+        ("the server had it until the note waited in a conflict", |_, _, _| {}),
+    ];
+    for (name, before) in cases {
+        let account = Account::new();
+        let device = account.device();
+        device.write(&id(1), "a note");
+        let waited = name.ends_with("conflict");
+        if waited {
+            device.sync();
+            refused(&account, &device);
+        }
+        let file = device.attach(&id(1), "only here");
+        if waited {
+            device.sync();
+            account.server.vault(&account.on_server, |vault| vault.blobs.clear());
+            device.files().mark_pushed(&file).unwrap();
+        }
+        before(&account, &device, &file);
+        account.put_note(as_sent_by_another(&device));
+        account.server.seen();
+        let outcome = device.sync();
+        assert_eq!(sent(&account), [file.as_str()], "{name}"); // And once
+        assert!(outcome.conflicts.is_empty() && device.conflict(&id(1)).is_none(), "{name}");
+        assert_eq!((device.token(&id(1)), device.is_unsent(&id(1))), (token("alike"), false), "{name}");
+        assert_eq!(device.file_text(&file).as_deref(), Some("only here"), "{name}");
+        device.sync();
+        assert!(sent(&account).is_empty(), "{name}");
+        let other = account.device();
+        other.sync();
+        assert_eq!(other.file_text(&file).as_deref(), Some("only here"), "{name}");
+    }
+}
+
+/// A version of another device's can still name it, and this is the only copy.
+#[test]
+fn such_a_file_is_not_tidied_away_before_the_server_has_it() {
+    let account = Account::new();
+    let device = account.device();
+    device.write(&id(1), "a note");
+    let file = device.attach(&id(1), "only here");
+    device.files().mark_pushed(&file).unwrap();
+    account.put_note(as_sent_by_another(&device));
+    account.server.before(|seen| seen.is("PUT blobs/").then(|| Answer::refused(503)));
+    device.try_sync();
+    assert!(!device.is_unsent(&id(1)));
+    account.change_there(&id(1), |note| note.attachments.clear());
+    device.try_sync();
+    assert!(device.note(&id(1)).attachments.is_empty());
+    assert_eq!(device.file_text(&file).as_deref(), Some("only here"));
+}
+
+#[test]
+fn the_steps_of_such_a_note_that_only_this_device_has_go_up_in_the_same_sync() {
+    for is_in_conflict in [false, true] {
+        let account = Account::new();
+        let device = account.device();
+        device.write(&id(1), "a note");
+        if is_in_conflict {
+            device.sync();
+            account.change_there(&id(1), |note| note.content = "theirs".to_string());
+            device.edit(&id(1), "mine");
+            device.sync();
+            assert!(device.conflict(&id(1)).is_some());
+        }
+        for text in ["first step", "second step", "both wrote this"] {
+            device.versions().create_version(&device.note(&id(1)), long_ago(), VersionReason::Sync, &device.key).unwrap();
+            device.retype(&id(1), text);
+        }
+        account.put_note(as_sent_by_another(&device));
+        device.sync();
+        assert!(device.conflict(&id(1)).is_none());
+        let here = device.history_texts(&id(1));
+        let expected: BTreeSet<String> = ["first step", "second step"].map(str::to_string).into();
+        assert!(here.is_superset(&expected), "{here:?}");
+        // The other side of the conflict that is over was theirs, and is there too
+        assert_eq!(here.contains("theirs"), is_in_conflict);
+        assert_eq!(account.version_texts(), here);
+    }
+}

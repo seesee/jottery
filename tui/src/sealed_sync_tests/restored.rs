@@ -486,26 +486,37 @@ fn a_restored_state_that_no_server_is_known_to_have_had_isn_t_called_lost() {
 }
 
 /// The backup has a state that another device sends only later. The note here has it in its chain
-/// by then, but the user is still to choose, and not about what the server had before.
+/// by then, but the user is still to choose, and not about what the server had before. If what was restored is all
+/// that the note says, both sides say the same by then, and there is nothing to choose.
 #[test]
 fn a_restore_over_a_note_in_a_conflict_doesn_t_hide_what_the_server_has_next() {
-    let (account, device) = with_notes(1);
-    let other = account.device();
-    other.sync();
-    account.change_there(&id(1), |note| note.content = "Theirs".to_string());
-    device.edit(&id(1), "Mine");
-    device.sync();
-    other.sync();
-    other.edit(&id(1), "Theirs, later");
-    restore(&device, &back_up(&other));
-    device.sync();
-    assert_eq!(device.conflict_text(&id(1)).as_deref(), Some("Theirs"));
-    other.sync();
-    device.sync();
-    assert_eq!(device.conflict_text(&id(1)).as_deref(), Some("Theirs, later"));
-    device.settle(&id(1), Choice::Servers);
-    device.sync();
-    assert_eq!((device.token(&id(1)), device.is_unsent(&id(1))), (other.token(&id(1)), false));
+    for is_edited in [true, false] {
+        let (account, device) = with_notes(1);
+        let other = account.device();
+        other.sync();
+        account.change_there(&id(1), |note| note.content = "Theirs".to_string());
+        device.edit(&id(1), "Mine");
+        device.sync();
+        other.sync();
+        other.edit(&id(1), "Theirs, later");
+        restore(&device, &back_up(&other));
+        if is_edited {
+            device.edit(&id(1), "Mine, later");
+        }
+        device.sync();
+        assert_eq!(device.conflict_text(&id(1)).as_deref(), Some("Theirs"));
+        other.sync();
+        device.sync();
+        assert_eq!(device.conflict_text(&id(1)).as_deref(), is_edited.then_some("Theirs, later"));
+        if is_edited {
+            device.settle(&id(1), Choice::Servers);
+            device.sync();
+        }
+        assert_eq!((device.token(&id(1)), device.is_unsent(&id(1))), (other.token(&id(1)), false));
+        for text in ["Mine", "Theirs"] {
+            assert!(device.history_texts(&id(1)).contains(text), "{text}, edited: {is_edited}");
+        }
+    }
 }
 
 /// The other device deleted the note for good and imported it again, with another date. What the

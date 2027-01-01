@@ -331,9 +331,11 @@ impl Meeting<'_, '_> {
     }
 
     fn conflict(mut self, body: &NoteBody, arrival: &Arrival<'_>) -> Result<()> {
-        // Two devices can have copied one note as they moved the account. There is nothing to choose between
-        if self.run.is_joining && self.own_body().is_some_and(|own| has_same_contents(&own, body) && has_same_flags(&own, body)) {
+        // Two devices can have done the same to a note, or have copied one as they moved the account. There is
+        // nothing to choose between then ("The same note on both sides" in docs/sync-protocol.md)
+        if self.own_body().is_some_and(|own| has_same_contents(&own, body) && has_same_flags(&own, body)) {
             self.keep_lost_side()?;
+            self.send_all_of_it()?;
             return self.take_over(body);
         }
         let theirs = self.their_side(body, arrival)?;
@@ -344,6 +346,20 @@ impl Meeting<'_, '_> {
         self.keep_lost_side()?;
         self.run.outcome.conflicts.insert(self.id.to_string());
         self.run.notes().put_in_conflict(self.id, &self.held.token, self.held.accepted.as_deref(), &theirs)
+    }
+
+    /// Whoever pushes a note hears which of its files the server lacks, and this one isn't pushed. The server can
+    /// have removed a file that it had, as nothing there named it while the note waited in a conflict. Until it
+    /// has them, they aren't tidied away here either.
+    fn send_all_of_it(&mut self) -> Result<()> {
+        let files = self.held.note.iter().flat_map(|note| &note.attachments);
+        for file in files.filter(|file| !self.run.sent_files.contains(&file.id)) {
+            self.run.files().mark_owed(&file.id)?;
+            self.run.has_more_to_push |= self.run.files().is_owed(&file.id)?;
+        }
+        // And the steps of its history that only this device has
+        self.run.has_more_to_push |= !self.run.versions().unsent_ids(self.id)?.is_empty();
+        Ok(())
     }
 
     /// Everything that the server's copy says, as a conflict holds it: encrypted like a row
