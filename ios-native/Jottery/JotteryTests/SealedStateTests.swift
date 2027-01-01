@@ -707,6 +707,7 @@ struct SealedStateTests {
         // Not possible today, but what's there would be under a key that's gone
         let fresh = try TestVaults.makeState()
         try fresh.syncRepo?.join(syncKey: syncKey, generation: 1, keyId: keyId, keyUpdatedAt: nil, key: SymmetricKey(size: .bits256))
+        try TestVaults.execute(fresh, "DELETE FROM encryption_metadata", [])
         let outcome = try VaultFromBackup.restore(from: url, password: password, into: #require(fresh.db))
         #expect(outcome.result.notes == 1)
         #expect(try fresh.syncRepo?.isJoined() == false)

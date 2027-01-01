@@ -370,6 +370,7 @@ final class DatabaseManager: Sendable {
         // `key_updated_at`: when the server last had the wrapped key written, as it said itself.
         // `owed_*`: the wrapped key that the server is still to get, and the time it is to go over.
         // `made_keys`: digests of the last wrapped keys that this device made, by which it knows them.
+        // `key_mark`: why the server's wrapped key doesn't open with this vault's password (`KeyMark`).
         // `joining`: how far a joining has got: 'prepare', 'pull' or 'compare', and null once it's done.
         // `is_brought`: whether the pull of that joining has brought the item.
         try db.execute(sql: """
@@ -378,6 +379,7 @@ final class DatabaseManager: Sendable {
             ALTER TABLE sealed_sync ADD COLUMN owed_key TEXT;
             ALTER TABLE sealed_sync ADD COLUMN owed_over TEXT;
             ALTER TABLE sealed_sync ADD COLUMN made_keys TEXT;
+            ALTER TABLE sealed_sync ADD COLUMN key_mark TEXT;
             ALTER TABLE sealed_sync ADD COLUMN joining TEXT;
             ALTER TABLE notes ADD COLUMN is_brought INTEGER NOT NULL DEFAULT 0;
             ALTER TABLE saved_searches ADD COLUMN is_brought INTEGER NOT NULL DEFAULT 0;
@@ -386,6 +388,8 @@ final class DatabaseManager: Sendable {
         // `sealed_accounts` outlives the connection to an account: it's what gives away a server that was
         // put back. `sealed_move` is a key that was made here, encrypted like the notes, and what became
         // of it isn't known yet: an account's first key, or that of a move, with how far it has got.
+        // Its `owed_key` is the same as above, for a password that was changed meanwhile, and its
+        // `key_updated_at` the time of the last wrapped key on the server that this device had seen to open.
         try db.execute(sql: """
             CREATE TABLE sealed_accounts (
                 user_id TEXT PRIMARY KEY,
@@ -401,6 +405,7 @@ final class DatabaseManager: Sendable {
                 key_id TEXT NOT NULL,
                 generation INTEGER NOT NULL,
                 made_keys TEXT,
+                owed_key TEXT,
                 move_id TEXT,
                 cursor TEXT,
                 key_updated_at TEXT

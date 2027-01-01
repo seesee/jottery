@@ -1098,6 +1098,7 @@ final class AppState {
         needsNotesPasswordForAccountKey = false
         pendingAccountKeyMerge = nil
         accountKeyNotice = nil
+        forgetSealedKeySending()
     }
 
     /// Clear the account a device has left from the database, the key of a sealed
@@ -1196,8 +1197,15 @@ final class AppState {
 
     /// What became of the wrapped key of the last password change, on a device that has joined a sealed
     /// account. Nil if it still waits. After `passwordChangedElsewhere`, the user has to hear that new
-    /// devices need the password of the other one.
+    /// devices need the password of the other one. `SyncRepository.keyMark` says so for as long as it's true.
     private(set) var sealedKeySending: SealedVaultService.KeySending?
+    /// Counts them, as the answer to one can come after the next has begun, or after the account was left.
+    @ObservationIgnored private var sealedKeySendings = 0
+
+    private func forgetSealedKeySending() {
+        sealedKeySending = nil
+        sealedKeySendings += 1
+    }
 
     /// The last of these, for tests to wait for.
     @ObservationIgnored private(set) var keySending: Task<Void, Never>?
@@ -2849,25 +2857,28 @@ final class AppState {
         }
     }
 
-    /// The key of the sealed account that this device has joined, if it has, wrapped with a new notes
-    /// password. `key` is the vault's of now.
+    /// The key of the sealed account that this device has joined, or that it has pending, wrapped with a new
+    /// notes password. `key` is the vault's of now.
     private func syncKey(under newPassword: String, key: SymmetricKey) async throws -> SyncKeyRewrapped {
-        guard let db, let syncRepo, try syncRepo.isJoined() else { return .notJoined }
+        guard let db else { return .notJoined }
         return try await SealedVaultService.rewrapped(db: db, key: key, password: newPassword)
     }
 
     /// Send what the change of the password left the server owed. If that fails, the next sync does it.
     private func sendOwedKey(under newPassword: String) {
-        sealedKeySending = nil
+        forgetSealedKeySending()
         guard settings.syncEnabled else { return }
-        keySending = Task { [syncService] in
+        keySending = Task { [syncService, sealedKeySendings] in
             do {
                 guard let syncService else { throw SealedSyncStop.offline }
-                sealedKeySending = try await syncService.sealedVault().sendOwedKey(password: newPassword)
+                let result = try await syncService.sealedVault().sendOwedKey(password: newPassword)
+                if sealedKeySendings == self.sealedKeySendings { sealedKeySending = result }
             } catch SealedSyncStop.left {
                 // Nothing is owed to an account that was left
             } catch {
                 Log.debug("[Sealed] the server is still owed the key under the new password: \(error)")
+                // A later change sends its own, and says what becomes of it
+                guard sealedKeySendings == self.sealedKeySendings else { return }
                 reportError(L.changePasswordServerKeyPending, duration: .seconds(8))
             }
         }

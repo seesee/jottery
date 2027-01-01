@@ -248,6 +248,37 @@ struct SealedDevice: Sendable {
     }
 }
 
+// MARK: - With the vault's lock of now
+
+extension EncryptionRepository {
+    /// A vault of the tests that has none gets one, which no password opens.
+    func lock() throws -> EncryptionMetadata {
+        if let stored = try get() { return stored }
+        let blank = EncryptionMetadata(salt: "", iterations: 0, createdAt: "2026-01-01T00:00:00.000Z", algorithm: "AES-256-GCM")
+        try store(blank)
+        return blank
+    }
+}
+
+extension SyncRepository {
+    func join(syncKey: Data, generation: Int, keyId: String, keyUpdatedAt: String?, key: SymmetricKey) throws {
+        try join(
+            syncKey: syncKey, generation: generation, keyId: keyId, keyUpdatedAt: keyUpdatedAt, key: key,
+            lock: EncryptionRepository(db: db).lock()
+        )
+    }
+}
+
+extension SealedVaultService {
+    func putFirstKey(password: String) async throws -> FirstKey {
+        try await putFirstKey(password: password, lock: EncryptionRepository(db: db).lock())
+    }
+
+    func rewrapSyncKey(password: String, over condition: SealedClient.KeyCondition) async throws -> KeySending {
+        try await rewrapSyncKey(password: password, lock: EncryptionRepository(db: db).lock(), over: condition)
+    }
+}
+
 extension WireItem {
     init(_ item: SealedItem) {
         self.init(

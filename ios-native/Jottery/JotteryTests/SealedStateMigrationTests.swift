@@ -197,7 +197,7 @@ struct SealedStateMigrationTests {
                 #expect(try Row.fetchAll(db, sql: "SELECT \(names) FROM \(table) ORDER BY rowid") == rows, "\(table)")
             }
             // Nothing is on its way: a device that was joined has joined to the end
-            #expect(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sealed_sync WHERE joining IS NOT NULL OR owed_key IS NOT NULL") == 0)
+            #expect(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sealed_sync WHERE coalesce(joining, owed_key, key_mark) IS NOT NULL") == 0)
             for table in ["notes", "saved_searches"] {
                 #expect(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM \(table) WHERE is_brought = 0") == 3)
             }

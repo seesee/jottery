@@ -159,19 +159,37 @@ extension SyncRepository {
     /// more. `keyUpdatedAt` is the time of the wrapped key that `syncKey` was in: without it, a change of the
     /// password before the first sync goes over whatever the server has. Throws `SyncIsRunning` while a sync
     /// of version 1 is, as what its server answers would be taken for the sealed account's.
-    func join(syncKey: Data, generation: Int, keyId: String, keyUpdatedAt: String?, key: SymmetricKey) throws {
+    ///
+    /// `lock` is the vault's that gave `key`: with another by now, this throws `VaultLockChanged`. What the
+    /// server is owed of the pending key is still owed after this. `mark` is for a key that opened with
+    /// another password than this vault's: that one stays the server's, and nothing is owed.
+    func join(
+        syncKey: Data, generation: Int, keyId: String, keyUpdatedAt: String?, key: SymmetricKey,
+        lock: EncryptionMetadata, mark: KeyMark? = nil
+    ) throws {
         guard try SyncKeys(syncKey: syncKey).keyId == keyId else { throw SealedDataError.unsupportedKey }
         let stored = try CryptoService.serializeEncryptedJSON(CryptoService.encrypt(syncKey, key: key))
         let turns = db.syncTurns
         try db.dbPool.write { db in
             guard !turns.isVersion1Running else { throw SyncIsRunning() }
+            try Self.requireLock(lock, in: db)
             // If it's the pending key, this device knows the wrapped ones that it made of it
-            let made = try String.fetchOne(db, sql: "SELECT made_keys FROM sealed_move WHERE key_id = ?", arguments: [keyId])
+            let pending = try Row.fetchOne(
+                db, sql: "SELECT generation, made_keys, owed_key, key_updated_at FROM sealed_move WHERE key_id = ?",
+                arguments: [keyId]
+            )
+            // One is wrapped for its generation
+            let owed: String? = if mark == nil, let pending, pending["generation"] == generation { pending["owed_key"] } else { nil }
+            let over: String? = owed.map { _ in pending?["key_updated_at"] ?? OwedKey.overNoOthers }
             try Self.leave(in: db)
             try Self.forgetUploads(in: db)
             try db.execute(sql: """
-                INSERT INTO sealed_sync (id, sync_key, generation, key_id, key_updated_at, made_keys) VALUES (1, ?, ?, ?, ?, ?)
-                """, arguments: [stored, generation, keyId, keyUpdatedAt, made])
+                INSERT INTO sealed_sync
+                    (id, sync_key, generation, key_id, key_updated_at, made_keys, owed_key, owed_over, key_mark)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, arguments: [
+                    stored, generation, keyId, keyUpdatedAt, pending?["made_keys"] as String?, owed, over, mark?.rawValue,
+                ])
             try Self.hasSeen(generation, isJoined: true, in: db)
         }
     }
