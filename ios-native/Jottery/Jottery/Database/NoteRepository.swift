@@ -898,8 +898,8 @@ struct NoteRepository: Sendable {
     /// this device has joined, any that no server has accepted as it is.
     /// Returns the number of notes purged.
     ///
-    /// The deletion is sent with the time the note was binned, so an edit made
-    /// elsewhere since then still beats it.
+    /// The deletion is sent with the time of the note's last change, which is when it was binned
+    /// if nothing was changed in it there. So an edit made elsewhere since then still beats it.
     ///
     /// Does nothing while this device joins an account, and the next unlock does it. Version 1 moves no hash as
     /// a note is taken out of the bin, so until the whole pull is here, nobody knows that another device did that.
@@ -912,16 +912,24 @@ struct NoteRepository: Sendable {
             if try SyncRepository.isComparing(in: db) { return 0 }
             let isUnsent = try SyncRepository.isJoined(in: db) ? Self.isUnsentSQL : "needs_sync = 1"
             let rows = try Row.fetchAll(db, sql: """
-                SELECT id, deleted_at FROM notes
+                SELECT id, deleted_at, modified_at FROM notes
                 WHERE deleted = 1 AND NOT \(isUnsent) AND local_deleted_at IS NOT NULL AND local_deleted_at < ?
             """, arguments: [cutoff])
             for row in rows {
-                let id: String = row["id"]
-                let deletedAt: String? = row["deleted_at"]
-                try Self.permanentlyDelete(id: id, deletedAt: deletedAt ?? cutoff, key: key, in: db)
+                let deletedAt = Self.lastChange(deletedAt: row["deleted_at"], modifiedAt: row["modified_at"])
+                try Self.permanentlyDelete(id: row["id"], deletedAt: deletedAt, key: key, in: db)
             }
             return rows.count
         }
+    }
+
+    /// The server takes no deletion from before the note's last change, and compares to the last digit, while a
+    /// `Date` here is only good to the millisecond. So it's the next one, as far as this device's clock has got.
+    private static func lastChange(deletedAt: String?, modifiedAt: String?) -> String {
+        let now = Date()
+        guard let last = [deletedAt, modifiedAt].compactMap({ $0.flatMap(Date.init(iso8601:)) }).max() else { return now.iso8601 }
+        // And a half, as the text is cut off and not rounded
+        return min(last.addingTimeInterval(0.0015), now).iso8601
     }
 
     // MARK: - Private

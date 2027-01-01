@@ -725,7 +725,35 @@ struct SyncProtocolTests {
 
         let deletion = try #require(try fixture.syncRepo.getPendingDeletions().first)
         #expect(deletion.id == record.id)
-        #expect(deletion.deletedAt == binnedAt)
+        let (deleted, binned) = (try #require(Date(iso8601: deletion.deletedAt)), try #require(Date(iso8601: binnedAt)))
+        #expect(deleted >= binned && deleted.timeIntervalSince(binned) < 0.01)
+    }
+
+    /// The server takes no deletion from before the note's last change, and compares to the last digit. The note would be
+    /// back in the bin for a month. Nor is one dated ahead of its time, or it would win over what is changed until then.
+    @Test("A note that has been in the bin for a month comes back", arguments: [
+        ("2026-03-01T10:00:00.123456Z", "2026-03-01T10:00:00.123456Z"), // as the TUI writes them
+        ("2026-03-01T10:00:00.123Z", "2026-03-01T10:00:00.123999Z"),
+        ("2026-03-01T10:00:00Z", "2026-03-01T12:00:00+01:00"),
+        ("2026-03-01T10:00:00Z", "2026-03-02T10:00:00Z"), // changed in the bin
+        (nil, "2026-03-01T10:00:00.123456Z"), ("some day", "2026-03-01T10:00:00Z"),
+        ("2999-01-01T00:00:00Z", "2026-03-01T10:00:00Z"),
+    ])
+    func aPurgeIsNoOlderThanTheNotesLastChange(deletedAt: String?, modifiedAt: String) throws {
+        let fixture = try makeFixture()
+        let record = try synced(fixture.repo)
+        try fixture.repo.softDelete(id: record.id)
+        try fixture.repo.markSynced(id: record.id, syncedAt: Date().iso8601)
+        try fixture.db.dbPool.write {
+            try $0.execute(sql: "UPDATE notes SET deleted_at = ?, modified_at = ?", arguments: [deletedAt, modifiedAt])
+        }
+        try fixture.repo.purgeOldDeletedNotes(olderThan: -3600)
+
+        let date = try #require(try fixture.syncRepo.getPendingDeletions().first?.deletedAt)
+        let (deleted, modified) = (try #require(Date(iso8601: date)), try #require(Date(iso8601: modifiedAt)))
+        // Past the whole millisecond that the change was in, whatever came after that
+        #expect(deleted.timeIntervalSince(modified) > 0.0005 && deleted <= Date(), "\(date)")
+        if deletedAt?.hasPrefix("2999") != true { #expect(deleted.timeIntervalSince(modified) < 24 * 60 * 60) }
     }
 
     // MARK: - One bad push doesn't stop the rest (jottery-cc81)
