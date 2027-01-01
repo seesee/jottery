@@ -369,6 +369,28 @@ fn a_file_that_arrives_after_its_note_was_copied_is_in_the_copy() {
     }
 }
 
+/// A note can have many, and each can be as large as the server takes them.
+#[test]
+fn the_files_of_a_copy_are_fetched_and_stored_one_by_one() {
+    let world = OldWorld::new();
+    let files: Vec<Value> = (1..=5).map(|number| world.file(&id(50 + number), &format!("file {number}"))).collect();
+    world.there("note", BAD, "trip", json!({ "attachments": files }));
+    let left = left_of(world.ask().by(&world.device));
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (fetched, stored) = (log.clone(), log.clone());
+    world.server.before(move |seen| {
+        if seen.path.contains("/attachments/") {
+            fetched.lock().unwrap().push("fetched");
+        }
+        None
+    });
+    Device::at_points(move |at| if at == Point::BeforeStoring { stored.lock().unwrap().push("stored") });
+    assert_done(&world.device, &copying(&world, &left).by(&world.device));
+    let log = log.lock().unwrap();
+    assert_eq!(log.iter().filter(|what| **what == "fetched").count(), 5);
+    assert!(!log.windows(2).any(|two| two == ["fetched", "fetched"]), "{log:?}");
+}
+
 /// The note isn't made again, or the user would have to delete it after every stop.
 #[test]
 fn a_copy_that_the_user_has_deleted_for_good_stays_deleted() {

@@ -38,8 +38,6 @@ struct Ready {
     /// As the record calls them
     versions: Vec<(ItemRef, StoredVersion, String)>,
     note: Note,
-    /// Those that were fetched, or held already
-    files: Vec<(EncryptedFile, String)>,
 }
 
 impl Moving<'_, '_, '_> {
@@ -133,8 +131,11 @@ impl Moving<'_, '_, '_> {
             return Ok(Some(None));
         };
         let id = copy.body.id.clone();
-        let histories = versions.iter().filter_map(|version| Some((&version.name, self.source.copy_version(version, &id)?))).collect();
-        let Ready { versions, note, files } = self.prepare(copy, histories, held.as_ref())?;
+        let histories: Vec<_> = versions.iter().filter_map(|version| Some((&version.name, self.source.copy_version(version, &id)?))).collect();
+        // One that the user has deleted isn't made again
+        let is_wanted = held.is_some() || self.notes().exists(&id)? || !is_current && !self.run.sealed().is_deletion_recorded(&id)?;
+        let files = if is_wanted { self.keep_files(&copy, &histories)? } else { Vec::new() };
+        let Ready { versions, note } = self.prepare(&copy, &histories, held.as_ref())?;
 
         let is_kept = self.store(|| {
             let conn = self.run.joiner.conn;
@@ -144,12 +145,12 @@ impl Moving<'_, '_, '_> {
             if is_behind && !now.as_ref().map(is_untouched).transpose()?.unwrap_or(false) {
                 return Ok(false);
             }
-            for (file, file_id) in &files {
-                if !attachments.is_held(file_id)? {
-                    attachments.insert(file)?;
+            // Nothing named them until now
+            for file in &files {
+                if !attachments.is_held(file)? {
+                    return Ok(false);
                 }
             }
-            // One that the user has deleted isn't made again
             let is_there = notes.exists(&id)?;
             let is_new = !is_there && !is_current && !sealed.is_deletion_recorded(&id)?;
             if is_new {
@@ -186,28 +187,36 @@ impl Moving<'_, '_, '_> {
         Ok(is_kept.then_some(Some(id)))
     }
 
-    /// Fetch and encrypt what takes long, before the vault is taken for writing
-    fn prepare(&mut self, copy: ItemCopy<NoteBody>, histories: Vec<(&ItemRef, ItemCopy<VersionBody>)>, held: Option<&Note>) -> Ended<Ready> {
-        let now = (self.run.joiner.clock)();
-        let note = Note { needs_sync: true, synced_at: None, accepted_token: None, sync_hash: None, ..note_from(&copy.body, held, now) };
-        let keys = self.pending.keys.clone();
-        let items = SealedItems::new(self.run.joiner.key, &keys);
-
+    /// Fetch and store the files of a copy before the note that names them. One at a time, as there can be
+    /// many, and each can be large. Gives those that were stored.
+    fn keep_files(&mut self, copy: &ItemCopy<NoteBody>, histories: &[(&ItemRef, ItemCopy<VersionBody>)]) -> Ended<Vec<String>> {
         let named = copy.body.attachments.iter().chain(histories.iter().flat_map(|(_, version)| &version.body.attachments));
         let named: HashMap<&str, &AttachmentBody> = named.map(|file| (file.id.as_str(), file)).collect();
         let places = copy.files.iter().chain(histories.iter().flat_map(|(_, version)| &version.files));
         let places: HashMap<&str, &str> = places.map(|(from, to)| (to.as_str(), from.as_str())).collect();
-        let mut files = Vec::new();
+        let mut kept = Vec::new();
         for (to, from) in places {
-            if let Some(file) = self.file_for_copy(from, to, named.get(to).copied())? {
-                files.push((file, to.to_string()));
-            }
+            let Some(file) = self.file_for_copy(from, to, named.get(to).copied())? else {
+                continue;
+            };
+            self.store(|| {
+                let attachments = AttachmentRepository::new(self.run.joiner.conn);
+                if attachments.is_held(to)? { Ok(()) } else { attachments.insert(&file) }
+            })?;
+            kept.push(to.to_string());
         }
+        Ok(kept)
+    }
 
+    /// Encrypt what takes long, before the vault is taken for writing
+    fn prepare(&self, copy: &ItemCopy<NoteBody>, histories: &[(&ItemRef, ItemCopy<VersionBody>)], held: Option<&Note>) -> Result<Ready> {
+        let now = (self.run.joiner.clock)();
+        let note = Note { needs_sync: true, synced_at: None, accepted_token: None, sync_hash: None, ..note_from(&copy.body, held, now) };
+        let items = SealedItems::new(self.run.joiner.key, &self.pending.keys);
         let versions = histories.iter()
             .map(|(name, version)| Ok(((*name).clone(), items.version_from(&version.body, None)?, version.other_key.clone())))
             .collect::<Result<_>>()?;
-        Ok(Ready { versions, note, files })
+        Ok(Ready { versions, note })
     }
 
     /// None if this vault has it, or the server hasn't, or it doesn't open: then the copy lacks it, as its
