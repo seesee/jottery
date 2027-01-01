@@ -650,6 +650,7 @@ conflict:
   local: "ローカル"
   server: "サーバー"
   no_data: "競合データがありません"
+  server_unreadable: "サーバー側のバージョンはこのデバイスでは読み取れません。自分のバージョンを残すことはできます。"
 
 # Backup functionality
 backup:

@@ -1073,7 +1073,14 @@ fn a_conflict_whose_other_side_cannot_be_read_opens_and_is_settled_by_keeping_mi
             sync::open_conflict_resolution(&mut vault.app, CONFLICT).unwrap();
             assert!(matches!(vault.app.view_mode, ViewMode::ConflictResolution), "{about}");
             assert_eq!(vault.app.conflict_local_content, text, "{about}");
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(200, 40)).unwrap();
+            terminal.draw(|frame| crate::ui::rendering::conflict::render_conflict_modal(&vault.app, frame, frame.area())).unwrap();
+            let screen: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
+            assert!(screen.contains("can't be read on this device"), "{about}: it isn't an empty text");
             let settled = resolve(&mut vault.app);
+            if let Err(e) = &settled {
+                assert_eq!(e.to_string(), rust_i18n::t!("conflict.server_unreadable"), "{about}");
+            }
 
             assert_eq!(settled.is_ok(), choice == "keep mine", "{about}");
             if settled.is_err() {

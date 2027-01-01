@@ -2537,10 +2537,16 @@ pub(crate) fn servers_side(crypto: &CryptoService, key: &[u8; 32], conflict: &Co
     Ok(Some(ServersSide { content, tags, attachments, extra }))
 }
 
+/// For a choice that needs the server's text
+fn require_readable(app: &App) -> Result<()> {
+    anyhow::ensure!(!app.conflict_server_unreadable, "{}", t!("conflict.server_unreadable"));
+    Ok(())
+}
+
 /// The same as it's on screen, without what can't be read of its tags. A text that can't be read
 /// isn't an empty one.
 fn shown_servers_side(app: &App, attachments: Vec<Attachment>) -> Result<ServersSide> {
-    anyhow::ensure!(!app.conflict_server_unreadable, "The server's version can't be read");
+    require_readable(app)?;
     Ok(ServersSide {
         content: app.conflict_server_content.clone(),
         tags: app.conflict_server_tags.clone(),
@@ -2615,6 +2621,7 @@ pub fn resolve_keep_local(app: &mut App) -> Result<Settled> {
 /// Resolve conflict by keeping server version
 /// Replaces local content with server version and clears conflict
 pub fn resolve_keep_server(app: &mut App) -> Result<Settled> {
+    require_readable(app)?;
     let note_id = app.conflict_note_id.clone()
         .ok_or_else(|| anyhow::anyhow!("No conflict being resolved"))?;
 
@@ -2715,6 +2722,7 @@ pub fn resolve_keep_server(app: &mut App) -> Result<Settled> {
 /// of what the server has. Both are pending, so both reach every device. The outcome has the
 /// new note's id, or None if there's nothing to copy because the server deleted the note.
 pub fn resolve_keep_both(app: &mut App) -> Result<Settled<Option<String>>> {
+    require_readable(app)?;
     let note_id = app.conflict_note_id.clone()
         .ok_or_else(|| anyhow::anyhow!("No conflict being resolved"))?;
 

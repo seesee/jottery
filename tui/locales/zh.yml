@@ -650,6 +650,7 @@ conflict:
   local: "本地"
   server: "服务器"
   no_data: "没有冲突数据"
+  server_unreadable: "无法在此设备上读取服务器版本。您可以保留自己的版本。"
 
 # Backup functionality
 backup:

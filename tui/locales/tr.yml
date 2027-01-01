@@ -650,6 +650,7 @@ conflict:
   local: "Yerel"
   server: "Sunucu"
   no_data: "Çakışma verisi yok"
+  server_unreadable: "Sunucudaki sürüm bu cihazda okunamıyor. Kendi sürümünüzü koruyabilirsiniz."
 
 # Backup functionality
 backup:

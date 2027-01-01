@@ -650,6 +650,7 @@ conflict:
   local: "로컬"
   server: "서버"
   no_data: "충돌 데이터가 없습니다"
+  server_unreadable: "이 기기에서 서버 버전을 읽을 수 없습니다. 내 버전을 유지할 수 있습니다."
 
 # Backup functionality
 backup:

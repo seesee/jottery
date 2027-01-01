@@ -289,6 +289,7 @@ conflict:
   local: "Local"
   server: "Server"
   no_data: "No conflict data available"
+  server_unreadable: "The server's version can't be read on this device. You can keep yours."
 
 # Syntax languages
 syntax:

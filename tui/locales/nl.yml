@@ -650,6 +650,7 @@ conflict:
   local: "Lokaal"
   server: "Server"
   no_data: "Geen conflictgegevens beschikbaar"
+  server_unreadable: "De versie van de server kan op dit apparaat niet worden gelezen. Je kunt die van jezelf behouden."
 
 # Backup functionality
 backup:

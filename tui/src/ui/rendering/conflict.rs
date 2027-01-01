@@ -118,12 +118,13 @@ pub fn render_conflict_modal(app: &App, frame: &mut Frame, size: Rect) {
         &app.color_scheme,
     );
 
-    // Render server (right) pane
+    // Render server (right) pane. A text that can't be read isn't an empty one
+    let unreadable = app.conflict_server_unreadable.then(|| t!("conflict.server_unreadable").to_string());
     render_content_pane(
         frame,
         panes[1],
         &t!("conflict.server_version"),
-        &app.conflict_server_content,
+        unreadable.as_ref().unwrap_or(&app.conflict_server_content),
         &app.conflict_server_tags,
         app.conflict_server_scroll,
         app.conflict_focus_server,

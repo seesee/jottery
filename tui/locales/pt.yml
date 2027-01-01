@@ -650,6 +650,7 @@ conflict:
   local: "Local"
   server: "Servidor"
   no_data: "Não há dados do conflito"
+  server_unreadable: "A versão do servidor não pode ser lida neste dispositivo. Pode manter a sua."
 
 # Backup functionality
 backup:

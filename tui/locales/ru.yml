@@ -650,6 +650,7 @@ conflict:
   local: "Локальная"
   server: "Сервер"
   no_data: "Нет данных о конфликте"
+  server_unreadable: "Версию с сервера не удаётся прочитать на этом устройстве. Вы можете оставить свою."
 
 # Backup functionality
 backup:
