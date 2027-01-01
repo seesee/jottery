@@ -963,7 +963,7 @@ actor SealedMove {
                 noteId: item.noteId, gone: item.isGone, entry: item.entry,
                 hasEarlier: earlier?.state == .taken || earlier?.hasEarlier == true, canCopy: trouble.canCopy,
                 about: try MoveItem.sealed(item.about(), key: around.key), copiedTo: earlier?.copiedTo, copiedFrom: earlier?.copiedFrom,
-                copiedAs: earlier?.copiedAs
+                copiedAs: earlier?.copiedAs, lacksFiles: earlier?.lacksFiles
             )
         }
         var toSend: [SealedItem] = []

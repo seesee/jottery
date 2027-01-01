@@ -437,6 +437,7 @@ final class DatabaseManager: Sendable {
                 copied_to TEXT,
                 copied_from TEXT,
                 copied_as TEXT,
+                lacks_files TEXT,
                 PRIMARY KEY (kind, id)
             );
             """)

@@ -322,6 +322,50 @@ struct SealedMoveLeftTests {
         #expect(try device.text(copy) == "# Kept\nEDITED")
     }
 
+    /// The device that has the file sends it while the move runs. Nothing else of the note's has changed.
+    @Test("A file that reaches the server after its note was copied is in the copy", arguments: [false, true])
+    func aLateFileIsInTheCopy(isOfAVersion: Bool) async throws {
+        let device = try SealedDevice.toUpgrade { old in
+            let file = [try OldAccount.file("my-file")]
+            try old.plantNote("my-note", "see ![f](attachment:my-file)", files: isOfAVersion ? [] : file)
+            try old.plantVersion(of: "my-note", 1, files: isOfAVersion ? file : [])
+        }
+        device.once(before: \.isCommit) {
+            try device.changeOld { old in
+                old.plantFile("my-file", try OldAccount.blob("mine"))
+                old.touch("my-note")
+            }
+            return nil
+        }
+        let (outcome, _, copied) = await Self.goesOn(device, [])
+        #expect(outcome.said.hasPrefix("done: joined"))
+        let (id, moved) = (try #require(copied.first), try await device.opened())
+        let name = isOfAVersion ? "version \(id):1" : "note \(id)"
+        let file = try #require(moved.items[name]?.blobs.first)
+        #expect(copied.count == 1 && moved.files[file] == "mine")
+    }
+
+    /// Nothing names them yet, and the app's tidying up takes what nothing names.
+    @Test("A copy's files that are cleared away before the copy is there are fetched again") func aCopysFilesAreThere() async throws {
+        let device = try Self.make()
+        let agreed = await Self.allShown(device)
+        let isOver = OSAllocatedUnfairLock(initialState: false)
+        device.around.state.withLock {
+            $0.passes = { moment in
+                guard moment == .afterStoring, !isOver.withLock({ $0 }) else { return }
+                try device.write { db in
+                    try db.execute(sql: "DELETE FROM attachments WHERE uploaded = 0 AND NOT EXISTS (SELECT 1 FROM notes WHERE instr(notes.attachments, attachments.id))")
+                    if db.changesCount > 0 { isOver.withLock { $0 = true } }
+                }
+            }
+        }
+        let outcome = await device.upgrades(agreed: agreed, copying: true)
+        #expect(isOver.withLock { $0 } && outcome.said.hasPrefix("done: joined"))
+        let (id, moved) = (try #require(outcome.copiedNoteIds.first), try await device.opened())
+        let files = try #require(moved.items["note \(id)"]?.blobs)
+        #expect(files.count == 2 && files.allSatisfy { moved.files[$0] != nil })
+    }
+
     @Test("A version that came later is in the copy, whatever the person wrote in that") func aLaterVersionIsInTheCopy() async throws {
         let (device, agreed, copy) = try await Self.halfway()
         try device.edit(copy, "mine")

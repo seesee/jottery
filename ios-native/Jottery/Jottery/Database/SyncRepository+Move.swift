@@ -68,6 +68,8 @@ struct MoveItem: Codable, FetchableRecord, PersistableRecord, Equatable, Sendabl
     var copiedTo: String?
     var copiedFrom: String?
     var copiedAs: String?
+    /// The names of the files that the server didn't have for the copy, its history's too, as JSON.
+    var lacksFiles: String?
 
     var key: ItemKey { ItemKey(kind: kind, id: id) }
     var isFile: Bool { kind == Self.file }
@@ -80,6 +82,13 @@ struct MoveItem: Codable, FetchableRecord, PersistableRecord, Equatable, Sendabl
         case copiedTo = "copied_to"
         case copiedFrom = "copied_from"
         case copiedAs = "copied_as"
+        case lacksFiles = "lacks_files"
+    }
+
+    var lackedFiles: [String] { lacksFiles.flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) } ?? [] }
+
+    mutating func lacks(_ files: [String]) throws {
+        lacksFiles = files.isEmpty ? nil : String(decoding: try JSONEncoder().encode(files), as: UTF8.self)
     }
 
     /// For the person to know it by. Each is nil if it can't be read.

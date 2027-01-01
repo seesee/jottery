@@ -27,7 +27,7 @@ extension SealedMove {
         for (id, note) in notes.sorted(by: { $0.key < $1.key }) { try await keepCopy(of: note, versions[id] ?? [], move) }
     }
 
-    /// Those without a copy of their present state. A version that can't be copied is no reason to try for ever, so each
+    /// Those without a copy of their present state, or whose copy lacks a file that the server has since got. A version that can't be copied is no reason to try for ever, so each
     /// state is only tried once in a call.
     private func notesToCopy() throws -> Set<String> {
         let candidates = try read { db in
@@ -35,14 +35,17 @@ extension SealedMove {
                 (note, try Row.fetchAll(db, sql: """
                     SELECT id, state, rev, entry, copied_to FROM sealed_move_items
                     WHERE kind = 'version' AND note_id = ? AND state != 'absent' ORDER BY id
-                    """, arguments: [note.id]))
+                    """, arguments: [note.id]),
+                 try note.lackedFiles.compactMap { try SyncRepository.moveItem(ItemKey(kind: MoveItem.file, id: $0), in: db) }
+                    .filter { ![.absent, .named].contains($0.state) })
             }
         }
         var wanted: Set<String> = []
-        for (note, versions) in candidates {
+        for (note, versions, arrived) in candidates {
             let hasAll = versions.allSatisfy { $0["copied_to"] == note.copiedTo }
-            let isCopied = note.copiedTo != nil && note.copiedFrom == note.entry && hasAll
-            let state = ([note.entry ?? ""] + versions.map { "\($0["id"] as String) \($0["rev"] ?? $0["entry"] ?? "")" }).joined(separator: "\n")
+            let isCopied = note.copiedTo != nil && note.copiedFrom == note.entry && hasAll && arrived.isEmpty
+            let state = ([note.entry ?? ""] + versions.map { "\($0["id"] as String) \($0["rev"] ?? $0["entry"] ?? "")" }
+                + arrived.map { "\($0.id) \($0.entry ?? "")" }).joined(separator: "\n")
             if !isCopied, copied[note.id] != state { wanted.insert(note.id) }
             copied[note.id] = state
         }
@@ -72,9 +75,9 @@ extension SealedMove {
                     return (version.key, body, copy)
                 }
             }
-            var fetched: Set<String> = []
+            var (fetched, lacking) = (Set<String>(), [String]())
             for file in copy.files + history.flatMap(\.copy.files) where !fetched.contains(file.to.id) {
-                if try await keepFile(file.from, as: file.to, move) { fetched.insert(file.to.id) }
+                if try await keepFile(file.from, as: file.to, move) { fetched.insert(file.to.id) } else if !lacking.contains(file.from) { lacking.append(file.from) }
             }
 
             let items = move.items
@@ -88,7 +91,7 @@ extension SealedMove {
                 if !version.copy.hasHash { (record.contentHash, record.parentHash) = (nil, nil) }
                 return (record: record, otherKey: version.copy.otherKey)
             }
-            let isKept = try write { [made] db -> Bool in
+            let isKept = try write { [made, lacking] db -> Bool in
                 try SyncRepository.requireMove(move.stored, in: db)
                 // Nothing names them until now, so they can have been cleared away
                 for id in fetched where try !Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM attachments WHERE id = ?)", arguments: [id])! { return false }
@@ -109,6 +112,7 @@ extension SealedMove {
                 }
                 var rows = try SyncRepository.moveItems([source.key] + history.map(\.key), in: db)
                 for key in rows.keys { rows[key]?.copiedTo = body.id }
+                try rows[source.key]?.lacks(lacking)
                 if !isCurrent {
                     let stored = try NoteRecord.fetchOne(db, key: body.id)
                     rows[source.key]?.copiedFrom = entry
