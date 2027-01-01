@@ -3,9 +3,11 @@
 //! about a server that says no or nothing, `record` about what is stored of a move, `stops` about one
 //! that is ended anywhere, and `hostile` about a server that lies.
 
+mod either;
 mod left;
 mod meanwhile;
 mod passwords;
+mod stops;
 mod whole;
 
 use std::cell::{Cell, RefCell};

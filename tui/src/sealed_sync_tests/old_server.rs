@@ -17,7 +17,7 @@ use crate::sealed_items::SealedItems;
 /// By id, each as it was sent, with its place among the changes
 type Held = BTreeMap<String, (u64, Value)>;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct OldServer {
     pub notes: Held,
     tombstones: Held,

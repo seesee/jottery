@@ -7,7 +7,6 @@ use aes_gcm::{
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose, Engine as _};
 use hmac::{Hmac, Mac};
-use pbkdf2::pbkdf2_hmac_array;
 use sha2::{Digest, Sha256};
 
 use crate::models::encryption::EncryptedData;
@@ -73,11 +72,7 @@ impl CryptoService {
             iterations
         };
 
-        Ok(pbkdf2_hmac_array::<Sha256, KEY_LENGTH>(
-            password.as_bytes(),
-            salt,
-            iterations,
-        ))
+        Ok(*super::derived(password, salt, iterations))
     }
 
     /// Encrypt text data
@@ -285,11 +280,7 @@ impl CryptoService {
         if salt.len() < KEY_LENGTH {
             anyhow::bail!("userId must be at least {} bytes when used as salt", KEY_LENGTH);
         }
-        Ok(pbkdf2_hmac_array::<Sha256, KEY_LENGTH>(
-            password.as_bytes(),
-            salt,
-            WRAPPING_ITERATIONS,
-        ))
+        Ok(*super::derived(password, salt, WRAPPING_ITERATIONS))
     }
 
     /// Wrap (encrypt) master key bytes with a wrapping key using AES-256-GCM

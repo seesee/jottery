@@ -37,7 +37,7 @@ use crate::sealed_sync::lock::{self, SyncLock};
 use crate::sealed_sync::run::{stop_for, StopReason, SyncStopped};
 use crate::sealed_sync::{items_at_most, Joiner, JoinResult};
 use crate::sealed_vault::{open_wrapped, reason_to_stop, AccountVault, Envelope, Reading};
-use crate::ui::operations::envelope::check_server_key;
+use crate::ui::operations::envelope::{check_server_key, may_replace_unreadable};
 use crate::ui::operations::sync::{sync_vault, SyncLink};
 use crate::crypto::sealed::SealedDataError;
 use source::{Present as SourceOf, Source, SourcePage, UnknownKind};
@@ -519,6 +519,13 @@ impl<'a, 'e> Run<'a, 'e> {
         Ok(())
     }
 
+    /// Whether this is the text that a change of this vault's password is to replace
+    fn is_still_owed(&self, old_key: &str) -> Result<bool> {
+        let metadata = SyncRepository::new(self.joiner.conn).get_metadata()?;
+        let hash = CryptoService::new().hash(old_key);
+        Ok(metadata.is_some_and(|metadata| metadata.server_key_stale && may_replace_unreadable(&metadata, Some(&hash))))
+    }
+
     fn is_vaults_password(&self, password: &str) -> Result<bool> {
         Ok(Envelope::opened_by(self.joiner.conn, password, self.joiner.key)?.is_some())
     }
@@ -576,6 +583,10 @@ impl<'a, 'e> Run<'a, 'e> {
         let Ok(master_key) = crypto.unwrap_master_key(&wrapping_key, &wrapped) else {
             return Err(self.refuse_password());
         };
+        // What the vault had before. The account would stay under it for good, though its user has changed it
+        if self.is_still_owed(&found.blob)? && !self.is_vaults_password(self.request.password)? {
+            return Err(End::said(MoveResult::WrongPassword));
+        }
         self.present = Some(Present { wrapped_key: Some(found.blob), key_updated_at: found.updated_at, master_key: Some(Zeroizing::new(master_key)) });
         Ok(())
     }

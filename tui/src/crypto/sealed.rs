@@ -11,7 +11,6 @@ use aes_gcm::{
 };
 use base64::{engine::general_purpose, Engine as _};
 use hmac::{Hmac, Mac};
-use pbkdf2::pbkdf2_hmac;
 use serde_json::Value;
 use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
@@ -232,9 +231,7 @@ fn wrap_data(user_id: &str, generation: u64) -> Result<Vec<u8>, SealedDataError>
 
 /// The password is used exactly as typed: normalising it would lock out the other clients.
 fn wrapping_key(password: &str, salt: &[u8], iterations: u32) -> Zeroizing<[u8; KEY_BYTES]> {
-    let mut key = Zeroizing::new([0; KEY_BYTES]);
-    pbkdf2_hmac::<Sha256>(password.as_bytes(), salt, iterations, key.as_mut_slice());
-    key
+    super::derived(password, salt, iterations)
 }
 
 pub fn wrap_sync_key(

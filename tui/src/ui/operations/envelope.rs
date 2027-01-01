@@ -278,7 +278,7 @@ fn connection_details(
 /// open it now means another device changed the password, and overwriting it would take
 /// that change back. The one exception is a re-wrap this device still owes after its own
 /// password change, as long as the blob is the very one it last knew.
-fn may_replace_unreadable(metadata: &SyncMetadata, fingerprint: Option<&str>) -> bool {
+pub(crate) fn may_replace_unreadable(metadata: &SyncMetadata, fingerprint: Option<&str>) -> bool {
     match metadata.server_key_seen.as_deref() {
         None => true,
         Some(seen) => metadata.server_key_stale && Some(seen) == fingerprint,
