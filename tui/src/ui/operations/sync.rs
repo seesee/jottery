@@ -39,7 +39,7 @@ use crate::{
 };
 
 use super::super::app::App;
-use crate::sealed_sync::lock::beside_others;
+use crate::sealed_sync::lock::{beside_others, SyncLock};
 
 /// Changes to ask for per pull request.
 const PULL_PAGE_SIZE: i64 = 100;
@@ -247,6 +247,8 @@ pub struct VaultGate {
 struct Gate {
     holder: Mutex<Option<ThreadId>>,
     let_go: Condvar,
+    #[cfg(test)]
+    is_waited_for: AtomicBool,
 }
 
 impl Gate {
@@ -255,6 +257,8 @@ impl Gate {
     }
 
     fn take(&self) {
+        #[cfg(test)]
+        self.is_waited_for.store(self.holder().is_some(), Ordering::SeqCst);
         let mut holder = self.let_go.wait_while(self.holder(), |holder| holder.is_some())
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *holder = Some(thread::current().id());
@@ -316,6 +320,12 @@ impl VaultGate {
         HeldGate { gate: &self.gate, _of_this_thread: PhantomData }
     }
 
+    /// Whether anybody had to wait for it, the last time it was taken
+    #[cfg(test)]
+    pub fn is_waited_for(&self) -> bool {
+        self.gate.is_waited_for.load(Ordering::SeqCst)
+    }
+
     /// Take the gate if it's free.
     pub fn try_hold(&self) -> Option<HeldGate<'_>> {
         let mut holder = self.gate.holder();
@@ -370,9 +380,48 @@ pub(crate) struct SyncLink {
     pub(crate) gate: VaultGate,
     pub(crate) cancelled: Arc<AtomicBool>,
     refused_uploads: RefusedUploads,
+    /// Kept by a sync of version 1 for as long as it runs, but for when it waits for the person
+    beside_others: Arc<Mutex<Option<SyncLock>>>,
+}
+
+/// The lock that keeps a device from joining is held while this is kept, by the link, which lets
+/// go of it in between.
+pub(super) struct BesideOthers<'a>(&'a SyncLink);
+
+impl Drop for BesideOthers<'_> {
+    fn drop(&mut self) {
+        self.0.lock_beside_others().take();
+    }
 }
 
 impl SyncLink {
+    fn lock_beside_others(&self) -> MutexGuard<'_, Option<SyncLock>> {
+        self.beside_others.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Keep this device from joining while the answers of version 1 are stored. None if it's
+    /// joining, or a sealed sync runs.
+    pub(super) fn beside_others(&self, conn: &Connection) -> Option<BesideOthers<'_>> {
+        *self.lock_beside_others() = Some(beside_others(conn)?);
+        Some(BesideOthers(self))
+    }
+
+    /// Wait for the gate. Whoever has it may keep it all day, with a note open in `$EDITOR`, and
+    /// nothing of this sync is under way meanwhile, so the device can join. What this sync then has
+    /// to store is for the account that was left, which `write_for` sees.
+    fn hold_gate(&self, conn: &Connection) -> Result<HeldGate<'_>> {
+        if let Some(held) = self.gate.try_hold() {
+            return Ok(held);
+        }
+        let had_lock = self.lock_beside_others().take().is_some();
+        let held = self.gate.hold();
+        if had_lock {
+            let lock = beside_others(conn).ok_or_else(super::sealed::another_is_syncing)?;
+            *self.lock_beside_others() = Some(lock);
+        }
+        Ok(held)
+    }
+
     pub(crate) fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
     }
@@ -387,7 +436,10 @@ impl SyncLink {
     /// lets the UI thread lock the vault, or change the account, without waiting for a
     /// sync that may be stuck on a slow server.
     pub(crate) fn write<T>(&self, change: impl FnOnce() -> Result<T>) -> Result<T> {
-        let _held = self.gate.hold();
+        self.write_holding(self.gate.hold(), change)
+    }
+
+    fn write_holding<T>(&self, _held: HeldGate<'_>, change: impl FnOnce() -> Result<T>) -> Result<T> {
         if self.is_cancelled() {
             return Err(SyncCancelled.into());
         }
@@ -479,7 +531,7 @@ pub(super) fn write_for<T>(
     account: &AccountConnection,
     change: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
-    link.write(|| {
+    link.write_holding(link.hold_gate(conn)?, || {
         atomically(conn, || {
             if SyncRepository::new(conn).connection()? != *account {
                 return Err(SyncCancelled.into());
@@ -1918,7 +1970,7 @@ fn sync_vault(
     now: Instant,
 ) -> Result<SyncReport> {
     // Held until this ends, so that the device can't join meanwhile. A sealed sync has its own.
-    let lock = beside_others(conn);
+    let lock = link.beside_others(conn);
     if SealedSyncRepository::new(conn).is_joined()? {
         drop(lock);
         return super::sealed::sync_sealed_vault(conn, crypto, key, force, log, link, now);
@@ -2057,6 +2109,7 @@ fn start_background_sync(
         gate: app.sync_gate.clone(),
         cancelled: Arc::default(),
         refused_uploads: app.refused_uploads.clone(),
+        beside_others: Arc::default(),
     };
     let cancelled = link.cancelled.clone();
     let (sender, receiver) = mpsc::channel();

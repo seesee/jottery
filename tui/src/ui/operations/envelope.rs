@@ -286,7 +286,7 @@ pub(crate) fn check_server_key(
 ) -> Result<Option<String>> {
     // A sealed account's key isn't the vault's, and has a route of its own. Nor does the device join
     // one until this is over
-    let Some(_lock) = beside_others(conn) else {
+    let Some(_lock) = link.beside_others(conn) else {
         return Ok(None);
     };
     if SealedSyncRepository::new(conn).is_joined()? {

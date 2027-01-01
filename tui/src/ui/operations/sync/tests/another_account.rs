@@ -117,6 +117,32 @@ fn nor_while_a_missing_file_or_the_wrapped_key_does() {
     join(&app).unwrap();
 }
 
+/// A sync that waits for the person, who may write in `$EDITOR` all day, has nothing under way.
+#[test]
+fn a_device_can_join_while_a_sync_waits_for_an_open_editor() {
+    for joins in [true, false] {
+        let server = StubServer::start(remote_notes(1), vec![]);
+        let mut app = app_syncing_in_background(&server.endpoint);
+        let gate = app.sync_gate.clone();
+        let editing = gate.hold();
+        trigger_sync(&mut app);
+        // It waits once it has a page to store
+        while !gate.is_waited_for() {
+            std::thread::yield_now();
+        }
+        if joins {
+            join(&app).unwrap();
+        } else {
+            drop(crate::sealed_sync::lock::alone(conn(&app)).unwrap());
+        }
+        drop(editing);
+        finish_background_sync_now(&mut app);
+        // What today's sync had is for the account that was left, or else it goes on
+        assert_eq!(stored_note_count(&app), usize::from(!joins));
+        assert!(join(&app).is_ok(), "nothing holds the lock in the end");
+    }
+}
+
 /// Two of today's, in two copies of the program, never kept each other out.
 #[test]
 fn syncs_of_today_run_beside_each_other_and_not_while_a_device_joins() {
