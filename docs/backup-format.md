@@ -368,7 +368,7 @@ Unless the device has joined a sealed account, the version of what was replaced 
 it isn't sent (on iOS, unless a server later takes that very state), and isn't in later
 backups. If the backup has a version of the same state, that one takes its place.
 
-**Once a device has joined a sealed account**, which none can yet, iOS and the TUI replace the
+**Once a device has joined a sealed account**, which so far only web and the TUI can, where a server allows it, iOS and the TUI replace the
 same notes as before. What a restored note then counts as:
 
 - A note that the vault lacks keeps the backup's token. If the backup says that nothing in it
