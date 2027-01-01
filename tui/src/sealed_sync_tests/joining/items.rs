@@ -205,6 +205,25 @@ fn a_note_that_was_deleted_elsewhere_is_not_sent_but_follows_the_account_if_that
     assert!(pushed(&old).is_empty());
 }
 
+/// It was deleted for good while version 1 synced the account, and then another device brought it back, in a state
+/// from before the one that is held here. Left in the bin, it would be deleted for everybody when its time is up.
+#[test]
+fn a_note_that_came_back_since_its_deletion_isn_t_deleted_again_by_a_bin_that_is_cleared() {
+    let old = old();
+    old.note(1, &["b", "a"]);
+    old.set_note(1, json!({ "deleted": true, "deleted_at": LONG_AGO, "deleted_elsewhere": true, "remote_deleted_at": LONG_AGO }));
+    old.there(1, "back again", &["a"]);
+    let other = old.account.device();
+    join(&old.account, &old.device);
+    let (notes, key) = (old.device.notes(), &old.device.key);
+    notes.purge_expired_bin(Utc::now(), key).unwrap();
+    notes.purge_remote_deletions(Utc::now(), key).unwrap();
+    old.device.sync();
+    other.sync();
+    assert_eq!(old.ending(), ["here 1: back again, once {\"text 1\"}", "there 1: back again", "there of 1: once text 1"]);
+    assert!(!other.note(&id(1)).deleted);
+}
+
 /// Version 1 left the mark on a note that the user took out of the bin again, also once that was sent.
 #[test]
 fn one_that_was_taken_out_of_the_bin_since_goes_up() {

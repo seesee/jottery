@@ -120,6 +120,11 @@ pub fn apply_note(run: &mut Run<'_>, id: &str, theirs: TheirNote<'_>, arrival: &
     }
     match (action, theirs) {
         (PullAction::Report, _) => Ok(()), // Only for what didn't open
+        // Whoever deleted it sends that again, say the rules. But what an account of version 1 had deleted it knew as
+        // it was moved, so the note came back later. And when its time in the bin was up, it would go for everybody
+        (PullAction::Ignore, TheirNote::Live(body)) if meeting.run.is_joining && meeting.held.is_deleted_elsewhere && !meeting.held.is_only_binned() => {
+            meeting.take(body, arrival)
+        }
         (PullAction::Ignore, theirs) => meeting.ignore(theirs, arrival),
         (PullAction::Take, TheirNote::Live(body)) => meeting.take(body, arrival),
         (PullAction::Push, TheirNote::Live(body)) if meeting.has_side_moved_on() => meeting.conflict(body, arrival),
