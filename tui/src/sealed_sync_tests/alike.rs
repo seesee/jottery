@@ -6,9 +6,11 @@ use std::collections::BTreeSet;
 
 use super::device::{file_body, id, long_ago, note_body, Account, Device};
 use super::server::Answer;
-use crate::change_tests::vault::token;
+use crate::change_tests::vault::{token, Choice};
 use crate::repository::VersionReason;
 use crate::sealed_body::NoteBody;
+use crate::sealed_sync::{run::Start, sync_sealed};
+use crate::ui::operations::sync::NoteAsOpened;
 
 /// The same note as this device has, as another one sent it
 fn as_sent_by_another(device: &Device) -> NoteBody {
@@ -182,4 +184,94 @@ fn the_steps_of_such_a_note_that_only_this_device_has_go_up_in_the_same_sync() {
         assert_eq!(here.contains("theirs"), is_in_conflict);
         assert_eq!(account.version_texts(), here);
     }
+}
+
+/// Version 1 gave a note that was put in the bin, pinned, locked or archived no other hash. So both sides of
+/// a conflict can have the same one, and that the server sends it again says nothing of whose state it has.
+#[test]
+fn a_conflict_over_a_flag_that_has_no_token_of_its_own_waits_for_the_person() {
+    type Set = fn(&mut NoteBody);
+    // An open note is closed by a lock or the archive, so those are on this side
+    let cases: [(&str, bool, Set); 5] = [
+        ("in the bin", false, |note| (note.deleted, note.deleted_at) = (true, Some(long_ago()))),
+        ("pinned", false, |note| note.pinned = true),
+        ("locked", true, |note| (note.locked, note.locked_at) = (true, Some(long_ago()))),
+        ("archived", true, |note| (note.archived, note.archived_at) = (true, Some(long_ago()))),
+        ("another text", false, |note| note.content = "theirs".to_string()),
+    ];
+    for (name, is_here, set) in cases {
+        let account = Account::new();
+        let device = account.device();
+        device.write(&id(1), "a note");
+        device.sync();
+        let plain = account.note(&id(1)).unwrap();
+        let mut changed = plain.clone();
+        set(&mut changed);
+        let (mine, theirs) = if is_here { (changed, plain) } else { (plain, changed) };
+        account.put_note(mine.clone());
+        device.sync();
+        account.put_note(theirs);
+        // It's open here, so nothing is taken over it
+        device.link.gate.set_open_note(Some(NoteAsOpened::new(&id(1), None)));
+        device.sync();
+        let side = device.conflict(&id(1)).expect(name);
+        assert_eq!(side.server_content_hash.as_deref(), Some(device.token(&id(1)).as_str()), "{name}");
+
+        device.link.gate.set_open_note(None);
+        let is_as_before = || {
+            let note = device.note(&id(1));
+            (note.deleted, note.pinned, note.locked, note.archived, note.content) == (mine.deleted, mine.pinned, mine.locked, mine.archived, mine.content.clone())
+        };
+        for _ in 0..2 {
+            device.start(|start| sync_sealed(Start { is_full: true, ..start }, &mut |_, _| {}));
+            device.sync();
+            assert!(device.conflict(&id(1)).is_some() && is_as_before(), "{name}: nobody has chosen");
+        }
+
+        // Once the server has what is here, there is nothing to choose
+        account.put_note(mine.clone());
+        device.sync();
+        assert!(device.conflict(&id(1)).is_none() && is_as_before() && !device.is_unsent(&id(1)), "{name}");
+    }
+}
+
+/// And whatever is chosen gets there
+#[test]
+fn what_is_chosen_in_such_a_conflict_is_what_every_device_has() {
+    for choice in [Choice::Mine, Choice::Servers] {
+        let account = Account::new();
+        let device = account.device();
+        device.write(&id(1), "a note");
+        device.sync();
+        let theirs = account.note(&id(1)).unwrap();
+        account.put_note(NoteBody { deleted: true, deleted_at: Some(long_ago()), ..theirs });
+        device.link.gate.set_open_note(Some(NoteAsOpened::new(&id(1), None)));
+        device.sync();
+        device.link.gate.set_open_note(None);
+        device.start(|start| sync_sealed(Start { is_full: true, ..start }, &mut |_, _| {}));
+        device.settle(&id(1), choice);
+        device.sync();
+        let is_binned = matches!(choice, Choice::Servers);
+        assert!(device.conflict(&id(1)).is_none());
+        assert_eq!((device.note(&id(1)).deleted, account.note(&id(1)).unwrap().deleted), (is_binned, is_binned));
+    }
+}
+
+/// The server took this side, and the other one is another state: nothing is left to choose
+#[test]
+fn a_conflict_is_over_as_the_server_has_this_side_s_token_and_the_other_side_another() {
+    let account = Account::new();
+    let device = account.device();
+    device.write(&id(1), "before");
+    device.sync();
+    let base = account.note(&id(1)).unwrap();
+    account.change_there(&id(1), |note| note.content = "theirs".to_string());
+    device.edit(&id(1), "mine");
+    device.sync();
+    assert!(device.conflict(&id(1)).is_some());
+    let token = device.token(&id(1));
+    account.put_note(NoteBody { content: "mine".to_string(), hash_chain: vec![token.clone(), base.content_hash.clone()], content_hash: token, ..base });
+    device.sync();
+    assert!(device.conflict(&id(1)).is_none());
+    assert_eq!(device.note(&id(1)).content, "mine");
 }

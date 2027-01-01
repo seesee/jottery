@@ -116,7 +116,7 @@ pub fn apply_note(run: &mut Run<'_>, id: &str, theirs: TheirNote<'_>, arrival: &
     let meeting = Meeting { run, id, held, token: token.clone(), chain };
 
     if meeting.held.row.is_some() && meeting.held.token == meeting.token {
-        return meeting.with_same_state(theirs, action);
+        return meeting.with_same_state(theirs, action, arrival);
     }
     match (action, theirs) {
         (PullAction::Report, _) => Ok(()), // Only for what didn't open
@@ -140,17 +140,19 @@ pub fn apply_note(run: &mut Run<'_>, id: &str, theirs: TheirNote<'_>, arrival: &
 
 impl Meeting<'_, '_> {
     /// Both sides have the same revision. A revision is one state, so there is little to do.
-    fn with_same_state(mut self, theirs: TheirNote<'_>, action: PullAction) -> Result<()> {
+    fn with_same_state(mut self, theirs: TheirNote<'_>, action: PullAction, arrival: &Arrival<'_>) -> Result<()> {
         let TheirNote::Live(body) = theirs else {
             return Ok(());
         };
         let now = self.run.now();
         if self.held.is_in_conflict {
-            // The server took this side, so the other one is over
-            let is_same_side = self.held.conflict.as_ref().is_some_and(|conflict| conflict.server_content_hash.as_ref() == Some(&self.token));
-            if !is_same_side {
-                self.keep_lost_side()?;
+            // If the other side has this token as well, that the server sends it says nothing of whose state it
+            // has: version 1 gave no other for the bin, a pin, a lock or the archive
+            if self.held.conflict.as_ref().is_some_and(|conflict| conflict.server_content_hash.as_ref() == Some(&self.token)) {
+                return self.conflict(body, arrival);
             }
+            // The server took this side, so the other one is over
+            self.keep_lost_side()?;
             if self.own_body().is_some_and(|own| has_same_contents(&own, body) && has_same_flags(&own, body)) {
                 return self.take_over(body);
             }
