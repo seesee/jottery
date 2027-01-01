@@ -4,13 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { FakeRequest } from '../../test/fakeSealedServer';
 import { closeVault, encrypt, ID, joinedVault, NOW, type JoinedVault } from '../../test/sealedVault';
-import { OTHER_SERVER as OTHER, PASSWORD } from '../../test/secrets';
+import { OTHER_PASSWORD, OTHER_SERVER as OTHER, PASSWORD } from '../../test/secrets';
 import { inboxItems, notes, settings } from '../stores/appStore';
 import type { Note, NoteSyncMetadata, SyncPushRequest } from '../types';
 import { attachmentService } from './attachmentService';
 import * as authService from './authService';
 import { getDB, STORES } from './db';
-import { ensureServerWrappedKey } from './initService';
+import { changePassword, ensureServerWrappedKey, initialize } from './initService';
 import { noteRepository } from './noteRepository';
 import { noteService } from './noteService';
 import * as savedSearches from './savedSearchRepository';
@@ -189,6 +189,31 @@ describe.each([
       if (then !== connectElsewhere) expect(stored).toBeNull();
     }
   });
+
+  it('as a new password is on its way to the server owes the next account nothing', async () => {
+    await initialize(PASSWORD);
+    await syncRepository.updateMetadata({ apiKey: await encrypt('key') });
+    vi.spyOn(authService.authService, 'putWrappedKey').mockImplementationOnce(async () => { await leave(); throw new TypeError('lost'); });
+    expect(await changePassword(PASSWORD, OTHER_PASSWORD)).toEqual({ serverKeyUpdated: false });
+    const stored = await syncRepository.getMetadata();
+    expect(stored?.serverKeyStale).toBeUndefined();
+    if (then !== connectElsewhere) return expect(stored).toBeNull();
+
+    // Or the next unlock would put this password in the place of the one that another device gave that account
+    vi.spyOn(authService.authService, 'getWrappedKey').mockResolvedValue({ blob: 'not ours', kdfVersion: 1, kdfIterations: 1, updatedAt: NOW } as never);
+    const put = vi.spyOn(authService.authService, 'putWrappedKey').mockResolvedValue(undefined as never);
+    put.mockClear();
+    await ensureServerWrappedKey(OTHER_PASSWORD);
+    expect(put).not.toHaveBeenCalled();
+  });
+});
+
+it('a new password that can\'t be sent is still owed to the account that is there', async () => {
+  await initialize(PASSWORD);
+  await syncRepository.updateMetadata({ apiKey: await encrypt('key') });
+  vi.spyOn(authService.authService, 'putWrappedKey').mockRejectedValueOnce(new TypeError('lost'));
+  expect(await changePassword(PASSWORD, OTHER_PASSWORD)).toEqual({ serverKeyUpdated: false });
+  expect(await syncRepository.getMetadata()).toMatchObject({ serverKeyStale: true });
 });
 
 it('an account that is still there gets every answer stored, as always', async () => {

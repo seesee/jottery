@@ -491,7 +491,8 @@ export async function changePassword(
       // need that one. Without this, unlock would read the mismatch as a change
       // made somewhere else, and never repair it.
       serverKeyUpdated = false;
-      await syncRepository.updateMetadata({ serverKeyStale: true });
+      // Only for this account: at the next one, unlock would overwrite a password given elsewhere
+      await syncRepository.updateMetadata({ serverKeyStale: true }, { apiKey: syncMetadata.apiKey });
     }
   }
 
