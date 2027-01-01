@@ -30,6 +30,7 @@ extension L {
 
     static var appErrorNotInitialised: String { String(localized: "appError.notInitialised") }
     static var appErrorNoVault: String { String(localized: "appError.noVault") }
+    static var appErrorFirstKeyBusy: String { String(localized: "appError.firstKeyBusy") }
     static var appErrorInvalidSalt: String { String(localized: "appError.invalidSalt") }
     static var appErrorWrongPassword: String { String(localized: "appError.wrongPassword") }
     static var appErrorSyncBusy: String { String(localized: "appError.syncBusy") }

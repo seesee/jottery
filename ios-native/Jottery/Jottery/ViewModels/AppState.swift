@@ -855,13 +855,7 @@ final class AppState {
     /// `static` (and takes no `self`) so it can run inside `Task.detached`
     /// without capturing the MainActor-isolated `AppState` instance.
     nonisolated private static func verifyWithToken(_ json: String, key: SymmetricKey) -> Bool {
-        do {
-            let encrypted = try CryptoService.parseEncryptedJSON(json)
-            let plaintext = try CryptoService.decryptText(encrypted, key: key)
-            return plaintext == EncryptionMetadata.verificationPlaintext
-        } catch {
-            return false
-        }
+        EncryptionMetadata.isToken(json, of: key)
     }
 
     /// Verify the key by decrypting one note from the database.
@@ -2857,8 +2851,8 @@ final class AppState {
         }
     }
 
-    /// The key of the sealed account that this device has joined, or that it has pending, wrapped with a new
-    /// notes password. `key` is the vault's of now.
+    /// The key of the sealed account that this device has joined, and the one that it has pending, wrapped with
+    /// a new notes password. `key` is the vault's of now.
     private func syncKey(under newPassword: String, key: SymmetricKey) async throws -> SyncKeyRewrapped {
         guard let db else { return .notJoined }
         return try await SealedVaultService.rewrapped(db: db, key: key, password: newPassword)
@@ -2871,8 +2865,15 @@ final class AppState {
         keySending = Task { [syncService, sealedKeySendings] in
             do {
                 guard let syncService else { throw SealedSyncStop.offline }
-                let result = try await syncService.sealedVault().sendOwedKey(password: newPassword)
-                if sealedKeySendings == self.sealedKeySendings { sealedKeySending = result }
+                let vault = try await syncService.sealedVault()
+                let result = try await vault.sendOwedKey(password: newPassword)
+                guard sealedKeySendings == self.sealedKeySendings else { return }
+                sealedKeySending = result
+                // The account may have the pending key instead. That goes there under this password once joined
+                guard result == .vaultChanged, try syncRepo?.isPendingKeyOwed() == true,
+                      [.committed, .serverEmpty].contains(try await vault.readSituation().situation),
+                      sealedKeySendings == self.sealedKeySendings else { return }
+                reportError(L.changePasswordServerKeyPending, duration: .seconds(8))
             } catch SealedSyncStop.left {
                 // Nothing is owed to an account that was left
             } catch {
@@ -3088,6 +3089,8 @@ enum AppStateError: LocalizedError, Equatable {
     case vaultBusy
     /// The vault was being re-encrypted, or got another password or key, as its password was to change.
     case passwordNotChanged
+    /// Another call is giving the sealed account its first key. This one has sent nothing.
+    case firstKeyBusy
     /// A new notes password is shorter than `PasswordPolicy` allows.
     case passwordTooShort
     /// A version can't be restored, as this file of its can't be had.
@@ -3111,6 +3114,7 @@ enum AppStateError: LocalizedError, Equatable {
         case .syncBusy: return L.appErrorSyncBusy
         case .vaultBusy: return L.vaultBusy
         case .passwordNotChanged: return L.changePasswordNotChanged
+        case .firstKeyBusy: return L.appErrorFirstKeyBusy
         case .passwordTooShort: return L.notesPasswordTooShort(PasswordPolicy.minimumNotesPasswordLength)
         case .versionAttachmentUnavailable(let filename): return L.errorVersionAttachmentUnavailable(filename)
         case .noteNotFound: return L.previewNoteNotFound

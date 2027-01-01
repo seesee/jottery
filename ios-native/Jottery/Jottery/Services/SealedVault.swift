@@ -90,42 +90,49 @@ struct SealedVaultService: Sendable {
         (try? await unwrapSyncKey(wrapped, password: password, userId: userId, generation: generation)) == syncKey
     }
 
-    /// The account's present key under a new password, or that which is pending, for the transaction that
+    /// The account's present key under a new password, and that which is pending, for the transaction that
     /// stores the vault's new lock. `key` is the vault's of now. A key that can't be read isn't wrapped, and
     /// that's no reason to keep a password that somebody may know.
     static func rewrapped(db: DatabaseManager, key: SymmetricKey, password: String) async throws -> SyncKeyRewrapped {
-        guard let own = try ownKey(of: db, key: key) else { return .notJoined }
-        var rewrapped = own.rewrapped
-        guard let syncKey = own.syncKey else { return rewrapped }
-        guard let userId = own.userId else { throw AppStateError.passwordNotChanged }
-        rewrapped.wrapped = try await wrap(syncKey, password: password, userId: userId, generation: own.generation)
-        return rewrapped
+        let own = try ownKeys(of: db, key: key)
+        return SyncKeyRewrapped(
+            joining: own.joining, wrapped: try await wrap(own.joined, of: own.userId, password: password),
+            pendingKeyId: own.pendingKeyId, wrappedPending: try await wrap(own.pending, of: own.userId, password: password)
+        )
     }
 
-    private struct OwnKey {
-        /// Of what, and not yet wrapped.
-        let rewrapped: SyncKeyRewrapped
-        let syncKey: Data?
-        let generation: Int
-        let userId: String?
+    /// What this device holds. A key that is there and can't be read is nil.
+    private struct OwnKeys {
+        struct Key { let syncKey: Data, generation: Int }
+
+        var userId: String?
+        var joining: SealedJoining?
+        var joined: Key?
+        var pendingKeyId: String?
+        var pending: Key?
     }
 
-    private static func ownKey(of manager: DatabaseManager, key: SymmetricKey) throws -> OwnKey? {
-        try manager.dbPool.read { db -> OwnKey? in
-            let userId = try SyncRepository.userId(in: db)
-            if let joining = try SyncRepository.joining(in: db) {
-                let syncKey = try readable(joining.keyId) { try SyncRepository.syncKey(key: key, in: db) }
-                return OwnKey(
-                    rewrapped: SyncKeyRewrapped(joining: joining), syncKey: syncKey, generation: joining.generation, userId: userId
-                )
+    private static func ownKeys(of manager: DatabaseManager, key: SymmetricKey) throws -> OwnKeys {
+        try manager.dbPool.read { db in
+            var own = OwnKeys(userId: try SyncRepository.userId(in: db), joining: try SyncRepository.joining(in: db))
+            if let joining = own.joining {
+                own.joined = try readable(joining.keyId) { try SyncRepository.syncKey(key: key, in: db) }
+                    .map { OwnKeys.Key(syncKey: $0, generation: joining.generation) }
             }
-            guard let row = try Row.fetchOne(db, sql: "SELECT key_id, generation FROM sealed_move") else { return nil }
-            let keyId: String = row["key_id"]
-            let syncKey = try readable(keyId) { try SyncRepository.pendingKey(key: key, in: db)?.syncKey }
-            return OwnKey(
-                rewrapped: SyncKeyRewrapped(pendingKeyId: keyId), syncKey: syncKey, generation: row["generation"], userId: userId
-            )
+            if let row = try Row.fetchOne(db, sql: "SELECT key_id, generation FROM sealed_move") {
+                let keyId: String = row["key_id"]
+                own.pendingKeyId = keyId
+                own.pending = try readable(keyId) { try SyncRepository.pendingKey(key: key, in: db)?.syncKey }
+                    .map { OwnKeys.Key(syncKey: $0, generation: row["generation"]) }
+            }
+            return own
         }
+    }
+
+    private static func wrap(_ own: OwnKeys.Key?, of userId: String?, password: String) async throws -> String? {
+        guard let own else { return nil }
+        guard let userId else { throw AppStateError.passwordNotChanged }
+        return try await wrap(own.syncKey, password: password, userId: userId, generation: own.generation)
     }
 
     /// Nil for a key that is damaged, or isn't the one it's said to be.
@@ -152,8 +159,11 @@ struct SealedVaultService: Sendable {
         /// The account has the pending key, and it opens with the password. The situation is now `committed`,
         /// and what follows is to join, with this time.
         case stored(keyUpdatedAt: String)
-        /// The account has the pending key, but another device has joined it and changed the password since.
-        /// That one is needed: `openSyncKey` with it, and then join.
+        /// The account has the pending key, but what is there doesn't open with the password of now: another
+        /// device has joined and wrapped it with another since, or the text is damaged. This device holds the
+        /// key all the same, and can join with it without that password, with the mark `changedElsewhere`. The
+        /// user then types the account's password, or makes this device's the account's (`rewrapSyncKey`).
+        /// Disconnecting is no way out, as it drops the key.
         case needsPassword(Standing)
         /// The account isn't empty, or no more. Nothing of this device's is in it.
         case notEmpty(Standing)
@@ -165,7 +175,7 @@ struct SealedVaultService: Sendable {
     /// if it may not have arrived. The key then goes on waiting, and calling this again carries on.
     ///
     /// `lock` is the vault's that the password opened. Throws `VaultLockChanged` if it has another by now:
-    /// the key may have arrived under this password, so ask again with the one of now. Throws `vaultBusy`,
+    /// the key may have arrived under this password, so ask again with the one of now. Throws `firstKeyBusy`,
     /// and has sent nothing, if another call has made a key meanwhile.
     func putFirstKey(password: String, lock: EncryptionMetadata) async throws -> FirstKey {
         let standing = try await readSituation()
@@ -174,8 +184,7 @@ struct SealedVaultService: Sendable {
         guard vault.sealedSync else { throw SealedSyncError.sealedSyncOff }
 
         let (userId, highest, earlier) = try read { db in
-            // Or the key at hand may not be the vault's either
-            try SyncRepository.requireLock(lock, in: db)
+            try SyncRepository.requireLock(lock, of: key, in: db)
             let userId = try SyncRepository.userId(in: db)
             return (userId, try userId.map { try SyncRepository.seenGeneration(userId: $0, in: db) } ?? 0,
                     try SyncRepository.pendingKey(key: key, in: db))
@@ -189,16 +198,7 @@ struct SealedVaultService: Sendable {
         var pending = PendingKey(
             purpose: .first, syncKey: syncKey, keyId: try SyncKeys(syncKey: syncKey).keyId, generation: generation
         )
-        try write { [pending] db in
-            // First, as only then the key at hand opens what is stored
-            try SyncRepository.requireLock(lock, in: db)
-            // Of two keys, the server could take the one that isn't kept
-            let stored = try SyncRepository.pendingKey(key: key, in: db)
-            guard stored?.keyId == earlier?.keyId else { throw AppStateError.vaultBusy }
-            var next = pending
-            if kept != nil, let stored { next.made = stored.made }
-            try SyncRepository.savePendingKey(next, sending: wrapped, key: key, lock: lock, in: db)
-        }
+        try hold(pending, insteadOf: earlier?.keyId, sending: wrapped, lock: lock)
         pending.made = MadeKeys().adding(wrapped)
 
         do {
@@ -220,6 +220,20 @@ struct SealedVaultService: Sendable {
             // Nothing is said of the key there: the server may be put right, and then it has it
             case .newAccount, .serverEmpty, .oldServer, .lowerGeneration, .current: throw error
             }
+        }
+    }
+
+    /// Store a first key that is about to be sent as `wrapped`. `earlier` is the pending one that was there when
+    /// it was made: of two keys, the server could take the one that isn't kept.
+    func hold(_ first: PendingKey, insteadOf earlier: String?, sending wrapped: String, lock: EncryptionMetadata) throws {
+        try write { db in
+            // First, as only then the key at hand opens what is stored
+            try SyncRepository.requireLock(lock, of: key, in: db)
+            let stored = try SyncRepository.pendingKey(key: key, in: db)
+            guard stored?.keyId == earlier else { throw AppStateError.firstKeyBusy }
+            var next = first
+            if let stored, stored.keyId == first.keyId { next.made = stored.made }
+            try SyncRepository.savePendingKey(next, sending: wrapped, key: key, lock: lock, in: db)
         }
     }
 
@@ -245,10 +259,12 @@ struct SealedVaultService: Sendable {
         var (standing, made, refusal) = (standing, made, SealedSyncError.keyChanged)
         for _ in 1...3 {
             let (pending, userId) = try read { db in
-                try SyncRepository.requireLock(lock, in: db)
+                try SyncRepository.requireLock(lock, of: key, in: db)
                 return (try SyncRepository.pendingKey(key: key, in: db), try SyncRepository.userId(in: db))
             }
-            guard standing.situation == .committed, let there = standing.vault?.key, let pending, let userId else {
+            // The pending key can be another by now than the one that the vault was asked about
+            guard standing.situation == .committed, let there = standing.vault?.key, let pending, let userId,
+                  there.id == pending.keyId else {
                 return .notEmpty(standing)
             }
             if await Self.opens(
@@ -307,12 +323,13 @@ struct SealedVaultService: Sendable {
         password: String, lock: EncryptionMetadata, over condition: SealedClient.KeyCondition
     ) async throws -> KeySending {
         let over: String? = if case .written(let time) = condition { time } else { nil }
-        let rewrapped = try await Self.rewrapped(db: db, key: key, password: password)
-        guard rewrapped.joining != nil else { throw SealedSyncStop.left }
+        let own = try Self.ownKeys(of: db, key: key)
+        guard own.joining != nil else { throw SealedSyncStop.left }
+        let wrapped = try await Self.wrap(own.joined, of: own.userId, password: password)
         try write { db in
-            try SyncRepository.requireLock(lock, in: db)
-            guard try SyncRepository.joining(in: db) == rewrapped.joining else { throw SealedSyncStop.left }
-            guard let wrapped = rewrapped.wrapped else { throw SealedDataError.unsupportedKey }
+            try SyncRepository.requireLock(lock, of: key, in: db)
+            guard try SyncRepository.joining(in: db) == own.joining else { throw SealedSyncStop.left }
+            guard let wrapped else { throw SealedDataError.unsupportedKey }
             try SyncRepository.owe(OwedKey(wrapped: wrapped, over: over), in: db)
         }
         return try await sendOwedKey(password: password)

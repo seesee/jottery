@@ -4843,6 +4843,101 @@
         }
       }
     },
+    "appError.firstKeyBusy": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Verschlüsselungsschlüssel dieses Kontos wird bereits eingerichtet. Versuchen Sie es gleich erneut."
+          }
+        },
+        "el": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Το κλειδί κρυπτογράφησης αυτού του λογαριασμού ρυθμίζεται ήδη. Δοκιμάστε ξανά σε λίγο."
+          }
+        },
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This account's encryption key is already being set up. Try again in a moment."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This account's encryption key is already being set up. Try again in a moment."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La clave de cifrado de esta cuenta ya se está configurando. Vuelva a intentarlo en un momento."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La clé de chiffrement de ce compte est déjà en cours de configuration. Réessayez dans un instant."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La chiave di crittografia di questo account è già in fase di configurazione. Riprova tra un momento."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このアカウントの暗号化キーはすでに設定中です。しばらくしてからもう一度お試しください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 계정의 암호화 키를 이미 설정하는 중입니다. 잠시 후 다시 시도하세요."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "De versleutelingssleutel van dit account wordt al ingesteld. Probeer het zo opnieuw."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klucz szyfrowania tego konta jest już konfigurowany. Spróbuj ponownie za chwilę."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A chave de encriptação desta conta já está a ser configurada. Tente novamente dentro de instantes."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ключ шифрования этой учётной записи уже настраивается. Повторите попытку чуть позже."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu hesabın şifreleme anahtarı zaten ayarlanıyor. Birazdan yeniden deneyin."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此账户的加密密钥正在设置中。请稍后重试。"
+          }
+        }
+      }
+    },
     "appError.invalidSalt": {
       "extractionState": "manual",
       "localizations": {

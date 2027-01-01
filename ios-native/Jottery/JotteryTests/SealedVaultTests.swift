@@ -966,10 +966,12 @@ struct SealedVaultTests {
     enum Moment: CaseIterable, Sendable { case duringTheRequest, duringOneWhoseReplyIsLost, afterTheAnswer }
 
     /// Whoever asks again with the password of now, and whoever goes on to join, ends with a server whose
-    /// key opens with that one. Until then it's stored that the server is owed it.
-    @Test(arguments: Moment.allCases, [true, false])
-    func aPasswordChangedBeforeJoiningReachesTheServer(moment: Moment, asksAgain: Bool) async throws {
-        let device = try emptyAccount()
+    /// key opens with that one. Until then it's stored that the server is owed it. So it is for a device
+    /// that is still joined to what the account was before it was emptied.
+    @Test(arguments: Moment.allCases, [(true, false), (false, false), (true, true), (false, true)])
+    func aPasswordChangedBeforeJoiningReachesTheServer(moment: Moment, order: (asksAgain: Bool, wasJoined: Bool)) async throws {
+        let asksAgain = order.asksAgain
+        let device = try order.wasJoined ? await emptiedAccount() : emptyAccount()
         let state = try await app(device)
         let vault = EncryptionRepository(db: device.db)
         let (lock, held) = (try vault.lock(), Held())
@@ -1002,10 +1004,11 @@ struct SealedVaultTests {
         let pending = try #require(try again.sync.pendingKey(key: key))
         #expect(throws: VaultLockChanged.self) {
             try again.sync.join(
-                syncKey: pending.syncKey, generation: 1, keyId: pending.keyId, keyUpdatedAt: nil, key: key, lock: lock
+                syncKey: pending.syncKey, generation: pending.generation, keyId: pending.keyId, keyUpdatedAt: nil,
+                key: key, lock: lock
             )
         }
-        #expect(try !again.sync.isJoined() && again.sync.pendingKey(key: key) == pending)
+        #expect(try again.sync.isJoined() == order.wasJoined && again.sync.pendingKey(key: key) == pending)
         var time = device.server.vault(of: device.account).keyUpdatedAt
         if asksAgain {
             let found = try await again.service.sealedVault().putFirstKey(password: MadeUp.nextPassword, lock: vault.lock())
@@ -1014,12 +1017,147 @@ struct SealedVaultTests {
             #expect(await lets(in: MadeUp.nextPassword, device))
         }
         try again.sync.join(
-            syncKey: pending.syncKey, generation: 1, keyId: pending.keyId, keyUpdatedAt: time, key: key, lock: vault.lock()
+            syncKey: pending.syncKey, generation: pending.generation, keyId: pending.keyId, keyUpdatedAt: time,
+            key: key, lock: vault.lock()
         )
         #expect(try (again.sync.owedKey() == nil) == asksAgain)
         #expect(try await again.synced().keySending == (asksAgain ? .nothingOwed : .sent))
         #expect(await lets(in: MadeUp.nextPassword, device))
         #expect(try again.sync.owedKey() == nil && again.sync.keyMark() == nil)
+    }
+
+    /// A joined device whose account was emptied since.
+    private func emptiedAccount() async throws -> SealedDevice {
+        let device = try SealedDevice()
+        try await device.synced()
+        device.server.vault(of: device.account) { $0.empty(at: 2) }
+        return device
+    }
+
+    private func wrappedOwedOfPending(_ device: SealedDevice) throws -> String? {
+        try device.read { try String.fetchOne($0, sql: "SELECT owed_key FROM sealed_move") }
+    }
+
+    /// All through a move, a device holds the account's key and the one that is to replace it. Each is wrapped
+    /// with the new password and sent for itself, over its own text and no other.
+    @Test(arguments: [true, false]) func aPasswordChangedDuringAMoveIsOwedForBothKeys(isOnline: Bool) async throws {
+        let device = try SealedDevice()
+        try await device.synced()
+        let (state, account) = (try await app(device), device.account)
+        let (next, nextId) = (ChangeVault.otherSyncKey, ChangeVault.otherKeyId)
+        // What was sent of the new key under the password of then
+        let sent = try WrappedSyncKey.wrap(next, password: MadeUp.password, userId: account.userId, generation: 2)
+        try device.pend(next, .replace, generation: 2, made: MadeKeys().adding(sent))
+        if !isOnline { device.server.change { $0.before = { _ in .failure(.notConnectedToInternet) } } }
+        try await change(state)
+        #expect(state.sealedKeySending == (isOnline ? .sent : nil))
+        #expect(state.userErrorMessage == (isOnline ? nil : L.changePasswordServerKeyPending))
+        let owed = try #require(try wrappedOwedOfPending(device))
+        #expect(try await SealedVaultService.unwrapSyncKey(
+            owed, password: MadeUp.nextPassword, userId: account.userId, generation: 2
+        ) == next)
+
+        // As long as the account has its old key, that is all it gets
+        device.server.change { $0.before = { _ in nil } }
+        let service = try await device.service.sealedVault()
+        if isOnline {
+            try await device.synced()
+            let standing = try await service.readSituation()
+            guard case .notEmpty = try await service.confirmPendingKey(
+                standing, password: MadeUp.nextPassword, lock: EncryptionRepository(db: device.db).lock()
+            ) else { Issue.record("the move isn't through"); return }
+            #expect(await serverOpens(with: MadeUp.nextPassword, device))
+            #expect(Set(writes(device).map(\.keyId)) == [ChangeVault.syncKeys.keyId])
+            #expect(try wrappedOwedOfPending(device) == owed)
+        }
+
+        // The move goes through
+        device.server.vault(of: account) {
+            ($0.generation, $0.keyId) = (2, nextId)
+            $0.write(sent)
+        }
+        let time = device.server.vault(of: account).keyUpdatedAt
+        try device.sync.join(syncKey: next, generation: 2, keyId: nextId, keyUpdatedAt: time, key: key)
+        #expect(try device.sync.owedKey() == OwedKey(wrapped: owed, over: OwedKey.overNoOthers))
+        #expect(try await service.sendOwedKey() == .sent)
+        #expect(await lets(in: MadeUp.nextPassword, device))
+        #expect(try device.sync.owedKey() == nil && device.sync.keyMark() == nil)
+    }
+
+    /// Another device's key is in the account by then. What was owed of this one's two is of no use to it.
+    @Test func joiningWithAThirdKeyOwesNothingOfTheOthers() async throws {
+        let device = try SealedDevice()
+        try await device.synced()
+        let state = try await app(device)
+        try device.pend(ChangeVault.otherSyncKey, .replace, generation: 2)
+        device.server.change { $0.before = { _ in .failure(.notConnectedToInternet) } }
+        try await change(state)
+        #expect(try device.sync.owedKey() != nil && wrappedOwedOfPending(device) != nil)
+        let third = WrappedSyncKey.generate()
+        try device.sync.join(
+            syncKey: third, generation: 2, keyId: SyncKeys(syncKey: third).keyId, keyUpdatedAt: nil, key: key
+        )
+        #expect(try device.sync.owedKey() == nil && wrappedOwedOfPending(device) == nil && device.sync.keyMark() == nil)
+    }
+
+    /// The account has neither of this device's keys, so there's no later for it to promise.
+    @Test func nothingIsPromisedToAnAccountWithAThirdKey() async throws {
+        let device = try SealedDevice()
+        try await device.synced()
+        let state = try await app(device)
+        try device.pend(ChangeVault.otherSyncKey, .replace, generation: 2)
+        let id = try SyncKeys(syncKey: WrappedSyncKey.generate()).keyId
+        device.server.vault(of: device.account) { ($0.generation, $0.keyId) = (2, id) }
+        try await change(state)
+        #expect(state.sealedKeySending == .vaultChanged && state.userErrorMessage == nil)
+    }
+
+    /// That the account's key can't be read is no reason to forget the one that takes its place.
+    @Test func aDamagedKeyLeavesThePendingOneOwed() async throws {
+        let device = try SealedDevice()
+        try await device.synced()
+        let state = try await app(device)
+        try device.pend(ChangeVault.otherSyncKey, .replace, generation: 2)
+        try device.write { try $0.execute(sql: "UPDATE sealed_sync SET sync_key = 'damaged'") }
+        try await change(state)
+        #expect(try device.sync.keyMark() == .keyUnreadable && device.sync.owedKey() == nil)
+        let owed = try #require(try wrappedOwedOfPending(device))
+        #expect(try await SealedVaultService.unwrapSyncKey(
+            owed, password: MadeUp.nextPassword, userId: device.account.userId, generation: 2
+        ) == ChangeVault.otherSyncKey)
+    }
+
+    /// A caller kept its service when the vault got a new master key, and has the lock of now. What it would
+    /// store could never be read again.
+    @Test(arguments: [true, false]) func aServiceFromBeforeANewMasterKeyStoresNothing(isJoined: Bool) async throws {
+        let device = try isJoined ? SealedDevice() : emptyAccount()
+        _ = try EncryptionRepository(db: device.db).lock()
+        let (service, next) = (try await device.service.sealedVault(), SymmetricKey(size: .bits256))
+        let lock = try EncryptionMetadata.blank(of: next, salt: "another")
+        if !isJoined { try device.pend(ChangeVault.syncKey, .first, generation: 1) }
+        try VaultReKeyService.reKey(database: device.db, from: key, to: next, newMetadata: lock)
+        let rows = { try device.read { db in
+            [try Row.fetchOne(db, sql: "SELECT * FROM sealed_move"), try Row.fetchOne(db, sql: "SELECT * FROM sealed_sync")]
+        } }
+        let before = try rows()
+        if isJoined {
+            await #expect(throws: VaultLockChanged.self) {
+                _ = try await service.rewrapSyncKey(password: MadeUp.password, lock: lock, over: .any)
+            }
+        } else {
+            await #expect(throws: VaultLockChanged.self) { _ = try await service.putFirstKey(password: MadeUp.password, lock: lock) }
+            // The same for who stores a key without the service
+            let pending = PendingKey(purpose: .first, syncKey: ChangeVault.syncKey, keyId: ChangeVault.syncKeys.keyId, generation: 1)
+            #expect(throws: VaultLockChanged.self) {
+                try device.write { try SyncRepository.savePendingKey(pending, key: key, lock: lock, in: $0) }
+            }
+            #expect(throws: VaultLockChanged.self) {
+                try device.sync.join(
+                    syncKey: ChangeVault.syncKey, generation: 1, keyId: pending.keyId, keyUpdatedAt: nil, key: key, lock: lock
+                )
+            }
+        }
+        #expect(try rows() == before && writes(device).isEmpty)
     }
 
     /// Another device has joined with that key and changed the password as well, later than this one. Nobody
@@ -1080,12 +1218,12 @@ struct SealedVaultTests {
     @Test func aKeyThatBecamePendingDuringTheChangeHasItTriedAgain() throws {
         let device = try emptyAccount()
         try device.pend(ChangeVault.syncKey, .first, generation: 1)
-        for made in [SyncKeyRewrapped.notJoined, SyncKeyRewrapped(pendingKeyId: ChangeVault.otherKeyId, wrapped: "wrapped")] {
+        for made in [SyncKeyRewrapped.notJoined, SyncKeyRewrapped(pendingKeyId: ChangeVault.otherKeyId, wrappedPending: "wrapped")] {
             #expect(throws: AppStateError.vaultBusy) { try device.write { try SyncRepository.owe(made, in: $0) } }
         }
         // One that is no longer pending is nobody's
         try device.write(SyncRepository.discardPendingKey)
-        try device.write { try SyncRepository.owe(SyncKeyRewrapped(pendingKeyId: ChangeVault.otherKeyId, wrapped: "wrapped"), in: $0) }
+        try device.write { try SyncRepository.owe(SyncKeyRewrapped(pendingKeyId: ChangeVault.otherKeyId, wrappedPending: "wrapped"), in: $0) }
         #expect(try device.sync.pendingKey(key: key) == nil)
     }
 
@@ -1093,7 +1231,7 @@ struct SealedVaultTests {
     @Test(arguments: [1, 2]) func whatIsOwedIsOfTheGenerationThatIsJoined(generation: Int) throws {
         let device = try emptyAccount()
         try device.pend(ChangeVault.syncKey, .first, generation: 1)
-        try device.write { try SyncRepository.owe(SyncKeyRewrapped(pendingKeyId: ChangeVault.syncKeys.keyId, wrapped: "owed"), in: $0) }
+        try device.write { try SyncRepository.owe(SyncKeyRewrapped(pendingKeyId: ChangeVault.syncKeys.keyId, wrappedPending: "owed"), in: $0) }
         try device.join(generation: generation)
         #expect(try device.sync.owedKey() == (generation == 1 ? OwedKey(wrapped: "owed", over: OwedKey.overNoOthers) : nil))
     }
@@ -1104,8 +1242,7 @@ struct SealedVaultTests {
         let device = try emptyAccount()
         let (old, next) = (key, SymmetricKey(size: .bits256))
         let lock = try EncryptionRepository(db: device.db).lock()
-        var changed = lock
-        changed.salt = "another"
+        let changed = try EncryptionMetadata.blank(of: next, salt: "another")
         let wasChanged = OSAllocatedUnfairLock(initialState: false)
         device.server.change { [db = device.db, changed] server in
             server.before = { request in
@@ -1160,6 +1297,19 @@ struct SealedVaultTests {
         _ = await (one, two)
         #expect(try await putFirstKey(device) == nil)
         try await expectStored(device)
+    }
+
+    /// The one that comes too late is told to try again. It has typed nothing that could be saved later, which
+    /// is what the vault's being busy would promise.
+    @Test func aFirstKeyThatComesTooLateSaysSo() async throws {
+        let device = try emptyAccount()
+        let lock = try EncryptionRepository(db: device.db).lock()
+        try device.pend(ChangeVault.syncKey, .first, generation: 1)
+        let late = PendingKey(purpose: .first, syncKey: ChangeVault.otherSyncKey, keyId: ChangeVault.otherKeyId, generation: 1)
+        let service = try await device.service.sealedVault()
+        #expect(throws: AppStateError.firstKeyBusy) { try service.hold(late, insteadOf: nil, sending: "late", lock: lock) }
+        #expect(try device.sync.pendingKey(key: key)?.keyId == ChangeVault.syncKeys.keyId)
+        #expect(AppStateError.firstKeyBusy.errorDescription != AppStateError.vaultBusy.errorDescription)
     }
 
     /// The server said nothing of the key. It may be one that was put back, or another program for a while,
@@ -1248,7 +1398,7 @@ struct SealedVaultTests {
         var changed = lock
         changed.deviceSalt = "another"
         try vault.store(changed)
-        try device.write { try SyncRepository.owe(SyncKeyRewrapped(pendingKeyId: id, wrapped: "of now"), in: $0) }
+        try device.write { try SyncRepository.owe(SyncKeyRewrapped(pendingKeyId: id, wrappedPending: "of now"), in: $0) }
         let before = try device.read { try Row.fetchOne($0, sql: "SELECT * FROM sealed_move") }
         #expect(throws: VaultLockChanged.self) {
             try device.write { try SyncRepository.willSend("of before", over: "first", ofPending: id, lock: lock, in: $0) }

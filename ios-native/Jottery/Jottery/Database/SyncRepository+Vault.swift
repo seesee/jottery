@@ -73,18 +73,24 @@ enum KeyMark: String, Sendable {
 }
 
 /// The vault has got another password or another key since the one at hand opened it. Nothing that was made
-/// with that one has been stored: ask again with what opens the vault now.
+/// with that one has been stored: ask again with what opens the vault now. That takes a new
+/// `SealedVaultService` too, as one that was made before holds the key of then.
 struct VaultLockChanged: Error {}
 
 /// What a change of the notes password has to store with the vault's new lock, so that there's never
 /// one without the other.
+///
+/// A device can have two keys: after the account it had joined was emptied, and all through a move that
+/// replaces the account's. Which of them the account will have isn't known then.
 struct SyncKeyRewrapped: Sendable {
-    /// Of the account that this device has joined, if it has.
+    /// The account that this device has joined, if it has.
     var joining: SealedJoining?
-    /// The pending key that `wrapped` is of, if it hasn't.
-    var pendingKeyId: String?
-    /// Nil if there's no key to wrap, or if this device's own can't be read.
+    /// That account's key. Nil if it can't be read.
     var wrapped: String?
+    /// The pending key, if there is one.
+    var pendingKeyId: String?
+    /// Nil if it can't be read.
+    var wrappedPending: String?
 
     static let notJoined = SyncKeyRewrapped()
 }
@@ -101,6 +107,12 @@ extension SyncRepository {
 
     static func requireLock(_ lock: EncryptionMetadata, in db: Database) throws {
         guard try hasLock(lock, in: db) else { throw VaultLockChanged() }
+    }
+
+    /// The same, and `key` is the vault's too. What is stored under any other could never be read again.
+    static func requireLock(_ lock: EncryptionMetadata, of key: SymmetricKey, in db: Database) throws {
+        try requireLock(lock, in: db)
+        guard lock.isOpened(by: key) != false else { throw VaultLockChanged() }
     }
 
     // MARK: - Where an account stands
@@ -186,7 +198,7 @@ extension SyncRepository {
     static func savePendingKey(
         _ pending: PendingKey, sending wrapped: String? = nil, key: SymmetricKey, lock: EncryptionMetadata, in db: Database
     ) throws {
-        try requireLock(lock, in: db)
+        try requireLock(lock, of: key, in: db)
         let stored = try CryptoService.serializeEncryptedJSON(CryptoService.encrypt(pending.syncKey, key: key))
         try discardPendingKey(in: db)
         let made = wrapped.map(pending.made.adding) ?? pending.made
@@ -247,6 +259,21 @@ extension SyncRepository {
         try db.execute(sql: "DELETE FROM sealed_move; DELETE FROM sealed_move_items;")
     }
 
+    /// Whether the server is owed the pending key under the password of now.
+    func isPendingKeyOwed() throws -> Bool {
+        try db.dbPool.read { try Bool.fetchOne($0, sql: "SELECT owed_key IS NOT NULL FROM sealed_move") == true }
+    }
+
+    /// Owe the server the pending key under a new password. What it's sent over stays as it was: a text of
+    /// that key that this device has seen open or has made, never one of the account's other key.
+    private static func owePending(_ wrapped: String?, in db: Database) throws {
+        let made = MadeKeys(stored: try String.fetchOne(db, sql: "SELECT made_keys FROM sealed_move"))
+        try db.execute(
+            sql: "UPDATE sealed_move SET owed_key = ?, made_keys = ?",
+            arguments: [wrapped, (wrapped.map(made.adding) ?? made).stored()]
+        )
+    }
+
     // MARK: - The key that the server is owed
 
     func owedKey() throws -> OwedKey? { try db.dbPool.read { try Self.owedKey(in: $0) } }
@@ -256,20 +283,16 @@ extension SyncRepository {
             .map { OwedKey(wrapped: $0["owed_key"], over: $0["owed_over"]) }
     }
 
-    /// Owe the server a new wrapping of the account's key, over the one that this device last knew of, or of
-    /// the pending one. Throws `vaultBusy` if this device has joined or left an account since that was made,
-    /// or has another key pending.
+    /// Owe the server a new wrapping of the account's key, over the one that this device last knew of, and
+    /// one of the pending key. Each is sent for itself. Throws `vaultBusy` if this device has joined or left
+    /// an account since they were made, or has another key pending.
     static func owe(_ rewrapped: SyncKeyRewrapped, in db: Database) throws {
         guard try joining(in: db) == rewrapped.joining else { throw AppStateError.vaultBusy }
-        guard rewrapped.joining != nil else {
-            guard let pending = try pendingKeyId(in: db) else { return }
+        if let pending = try pendingKeyId(in: db) {
             guard pending == rewrapped.pendingKeyId else { throw AppStateError.vaultBusy }
-            let made = MadeKeys(stored: try String.fetchOne(db, sql: "SELECT made_keys FROM sealed_move"))
-            return try db.execute(
-                sql: "UPDATE sealed_move SET owed_key = ?, made_keys = ?",
-                arguments: [rewrapped.wrapped, (rewrapped.wrapped.map(made.adding) ?? made).stored()]
-            )
+            try owePending(rewrapped.wrappedPending, in: db)
         }
+        guard rewrapped.joining != nil else { return }
         guard let wrapped = rewrapped.wrapped else {
             // What waits is under a password that was given up
             try forgetOwedKey(in: db)

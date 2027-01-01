@@ -160,8 +160,9 @@ extension SyncRepository {
     /// password before the first sync goes over whatever the server has. Throws `SyncIsRunning` while a sync
     /// of version 1 is, as what its server answers would be taken for the sealed account's.
     ///
-    /// `lock` is the vault's that gave `key`: with another by now, this throws `VaultLockChanged`. What the
-    /// server is owed of the pending key is still owed after this. `mark` is for a key that opened with
+    /// `lock` is the vault's that gave `key`: with another by now, this throws `VaultLockChanged`. If `syncKey`
+    /// is the pending key, what the server is owed of it is still owed after this. What it was owed of any
+    /// other, that of the account until now too, is dropped. `mark` is for a key that opened with
     /// another password than this vault's: that one stays the server's, and nothing is owed.
     func join(
         syncKey: Data, generation: Int, keyId: String, keyUpdatedAt: String?, key: SymmetricKey,
@@ -172,7 +173,7 @@ extension SyncRepository {
         let turns = db.syncTurns
         try db.dbPool.write { db in
             guard !turns.isVersion1Running else { throw SyncIsRunning() }
-            try Self.requireLock(lock, in: db)
+            try Self.requireLock(lock, of: key, in: db)
             // If it's the pending key, this device knows the wrapped ones that it made of it
             let pending = try Row.fetchOne(
                 db, sql: "SELECT generation, made_keys, owed_key, key_updated_at FROM sealed_move WHERE key_id = ?",

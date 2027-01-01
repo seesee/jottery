@@ -254,9 +254,19 @@ extension EncryptionRepository {
     /// A vault of the tests that has none gets one, which no password opens.
     func lock() throws -> EncryptionMetadata {
         if let stored = try get() { return stored }
-        let blank = EncryptionMetadata(salt: "", iterations: 0, createdAt: "2026-01-01T00:00:00.000Z", algorithm: "AES-256-GCM")
+        let blank = try EncryptionMetadata.blank(of: SealedDevice.key)
         try store(blank)
         return blank
+    }
+}
+
+extension EncryptionMetadata {
+    /// Of a vault with this key, which no password opens.
+    static func blank(of key: SymmetricKey, salt: String = "") throws -> EncryptionMetadata {
+        EncryptionMetadata(
+            salt: salt, iterations: 0, createdAt: "2026-01-01T00:00:00.000Z", algorithm: "AES-256-GCM",
+            verification: try CryptoService.serializeEncryptedJSON(CryptoService.encryptText(verificationPlaintext, key: key))
+        )
     }
 }
 
