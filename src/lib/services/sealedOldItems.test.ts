@@ -93,6 +93,16 @@ describe('a note in step with the old server', () => {
     expect(await note(1)).toMatchObject({ contentHash: hash('note 1'), needsSync: false });
   });
 
+  it('that has other flags or dates there under the same hash gets those', async () => {
+    await there(1, [hash('note 1')], { content: 'text 1', tags: [], pinned: true });
+    await there(2, [hash('note 2')], { content: 'text 2', tags: [], modifiedAt: LATER });
+    await joined({ notes: [await oldNote(1), await oldNote(2)] });
+    expect(await note(1)).toMatchObject({ pinned: true, needsSync: false });
+    expect(await note(2)).toMatchObject({ modifiedAt: LATER, needsSync: false });
+    expect([...await historyOf(1), ...await historyOf(2)]).toEqual([]);
+    expect(pushes(vault)).toEqual([]);
+  });
+
   it('that is newer there, is taken, and nobody is asked', async () => {
     await there(1, [token('newer'), hash('note 1')]);
     const { lostByServer, conflictNoteIds } = await joined({ notes: [await oldNote(1)] });

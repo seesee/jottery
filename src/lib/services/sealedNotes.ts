@@ -56,6 +56,7 @@ const contentsOf = ({ content, tags, attachments, wordWrap, syntaxLanguage, colo
   JSON.stringify([content, tags, attachments.map(({ id }) => id), wordWrap, syntaxLanguage, color, extra]);
 
 const flagsOf = ({ pinned, archived, locked, deleted }: NoteBody) => JSON.stringify([pinned, archived, locked, deleted]);
+const datesOf = ({ createdAt, modifiedAt, archivedAt, lockedAt, deletedAt }: NoteBody) => JSON.stringify([createdAt, modifiedAt, archivedAt, lockedAt, deletedAt]);
 
 /**
  * A note as it would come back from a server, without what every client drops in reading.
@@ -138,7 +139,9 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
       }
       // A flag from before there were tokens can differ under the same one
       const own = action === 'take' ? await ownBody(run, note) : undefined;
-      if (action !== 'take' || body.type !== 'note' || (own && contentsOf(own) === contentsOf(body) && flagsOf(own) === flagsOf(body))) {
+      const isSame = own && body.type === 'note' && contentsOf(own) === contentsOf(body) && flagsOf(own) === flagsOf(body)
+        && !(run.isJoining && datesOf(own) !== datesOf(body)); // Nor did it move with every date
+      if (action !== 'take' || body.type !== 'note' || isSame) {
         // Restored from a backup, it has no sync state. From here on the server is known to have had it
         return state || local.unsent ? undefined : { write: tx => updateNoteStateIn(tx, id, synced()) };
       }
