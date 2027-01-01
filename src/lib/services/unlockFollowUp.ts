@@ -12,11 +12,11 @@ export function onUnlocked(run: FollowUp | undefined): void {
   followUp = run;
 }
 
-let isDone: Promise<boolean> = Promise.resolve(false);
+let isDone: Promise<boolean> | undefined;
 
 /** It never delays the unlock, and never fails it */
 export function followUnlock(password: string): Promise<boolean> {
-  isDone = (async () => {
+  const done = (async () => {
     try {
       return await followUp?.(password) ?? false;
     } catch (error) {
@@ -24,8 +24,14 @@ export function followUnlock(password: string): Promise<boolean> {
       return false;
     }
   })();
-  return isDone;
+  isDone = done;
+  return done;
 }
 
-/** Once it is over. The first sync of a device that hasn't joined waits for it, as what it uploads could settle what the account becomes */
-export const accountSeen = (): Promise<unknown> => isDone;
+/** Once it is over. Undefined if no password was typed, as the app opened with a stored key */
+export const accountSeen = (): Promise<unknown> | undefined => isDone;
+
+/** For when the app locks */
+export function forgetUnlock(): void {
+  isDone = undefined;
+}

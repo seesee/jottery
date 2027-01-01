@@ -159,6 +159,24 @@ describe('upgrading', () => {
     expect(await syncRepository.isJoined()).toBe(true);
   });
 
+  it('says that it is done if the app was closed just as the server switched', async () => {
+    const world = await oldWorld();
+    await plantMuch(world);
+    world.server.after = async (request, response) => {
+      if (!isCommit(request) || !response.ok) return undefined;
+      world.server.before = async () => { throw new TypeError('offline'); };
+      world.server.after = undefined;
+      throw new TypeError('the window is closed');
+    };
+    await startMove('upgrade', PASSWORD);
+    await vi.waitFor(() => expect(world.server.vaultOf(world.account).state).toBe('ready'));
+    forgetMove();
+    await whenIdle();
+    world.server.before = undefined;
+    await followUp(PASSWORD);
+    expect(get(moveView)).toEqual({ purpose: 'upgrade', step: 'done', leftBehind: 0 });
+  });
+
   it('can be given up, and then everything is as it was', async () => {
     const world = await oldWorld();
     await plantBad(world);

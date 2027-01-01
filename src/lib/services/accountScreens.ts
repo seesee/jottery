@@ -1,0 +1,243 @@
+/**
+ * What the screens say about the account that this device syncs, and what their buttons start.
+ * The components only draw it: the cards at the top of the app and in the sync settings, and the
+ * dialogue that is open.
+ */
+
+import { derived, get, writable, type Readable } from 'svelte/store';
+import { isLocked, syncStopped } from '../stores/appStore';
+import { dismissMove, moveView, type MoveView } from './accountMove';
+import type { LeftItem, MovePurpose } from './sealedMove';
+import type { StopReason } from './sealedRun';
+import {
+  accountNeed, isPasswordOwed, keepPaused, lookAtAccount, passwordCase, upgradeLater, type AccountNeed, type UploadAnswer,
+} from './syncAccount';
+import { PASSWORD_TEXTS, stopText, type AnyStop } from './syncTexts';
+import { outOfStep } from './vaultHealthService';
+import type { PasswordCase } from '../types';
+
+// ---------------------------------------------------------------- Dialogues
+
+/** `move` shows what runs, or how it ended. `carryOn` asks for the password of one that was stopped */
+export type AccountDialog = 'upgrade' | 'replaceKey' | 'carryOn' | 'move' | 'password' | 'samePassword' | 'upload';
+export const accountDialog = writable<AccountDialog | null>(null);
+
+/** What only the app can open */
+export const openElsewhere = writable<'settings' | 'health' | null>(null);
+
+/** For when the app locks */
+export function forgetScreens(): void {
+  accountDialog.set(null);
+  openElsewhere.set(null);
+  dismissedStop.set(null);
+}
+
+// ---------------------------------------------------------------- Cards
+
+export interface Words { key: string; values?: Record<string, string | number> }
+export type Deed = AccountDialog | 'later' | 'keepPaused' | 'settings' | 'health' | 'dismissMove' | 'dismissStop';
+
+export interface Card {
+  id: 'move' | 'need' | 'stopped' | 'passwordCase' | 'owed' | 'outOfStep';
+  tone: 'info' | 'warning' | 'good';
+  title: Words;
+  body: Words[];
+  /** The last one is what most people want. One that is safe to press by mistake comes first */
+  deeds: { deed: Deed; label: string }[];
+}
+
+export interface AccountState {
+  move: MoveView | null;
+  need: AccountNeed;
+  stopped: { reason: StopReason; retryAfterSeconds?: number } | null;
+  passwordCase?: PasswordCase;
+  isPasswordOwed: boolean;
+  outOfStep: number;
+}
+
+const own = (key: string, values?: Words['values']): Words => ({ key: `accountSync.${key}`, ...(values && { values }) });
+const label = (deed: Deed, key: string) => ({ deed, label: `accountSync.${key}` });
+
+/** Nothing to tell, as they are over by themselves or are the person's own doing */
+const PASSING: readonly StopReason[] = ['locked', 'cancelled', 'left', 'alreadySyncing'];
+/** Nothing syncs until somebody does something, so it isn't left for whoever opens the settings */
+const URGENT: readonly StopReason[] = ['updateRequired', 'revoked', 'overQuota'];
+
+export const moveTitle = (purpose: MovePurpose): string => `accountSync.move.${purpose === 'upgrade' ? 'upgradeTitle' : 'replaceTitle'}`;
+
+function ofMove(move: MoveView): Card {
+  const show = [label('move', 'move.show')];
+  const card = (title: Words, tone: Card['tone'] = 'info', deeds = show, ...body: Words[]): Card => ({ id: 'move', tone, title, body, deeds });
+  switch (move.step) {
+    case 'running': return card({ key: moveTitle(move.purpose) }, 'info', show, own('move.waits'));
+    case 'password': return card(own('move.passwordTitle'), 'warning');
+    case 'agree': return card(own('left.title'), 'warning');
+    case 'elsewhere': return card(own('elsewhere.title'));
+    case 'lost': return card(own('elsewhere.lostTitle'));
+    case 'stopped': return card({ key: stopText(move.reason).title }, 'warning');
+    case 'gaveUp': return card(own('move.gaveUp'), 'info', [label('dismissMove', 'close')]);
+    case 'done': return card(own(move.purpose === 'upgrade' ? 'move.upgradeDone' : 'move.replaceDone'), 'good');
+  }
+}
+
+/** Why the account's password is asked for */
+export const passwordWords = ({ why, device }: Extract<AccountNeed, { kind: 'password' }>): { title: Words; body: Words } => ({
+  title: own('join.title'),
+  body: why === 'own' ? own('join.own') : device ? own(`join.${why}On`, { device }) : own(`join.${why}`),
+});
+
+function ofNeed(need: AccountNeed, where: 'top' | 'settings', isRefused: boolean): Card | undefined {
+  const card = (title: Words, tone: Card['tone'], deeds: Card['deeds'], ...body: Words[]): Card => ({ id: 'need', tone, title, body, deeds });
+  const isTop = where === 'top';
+  switch (need.kind) {
+    case 'none': return undefined;
+    case 'upgrade':
+      if (isTop && !need.isNew && !isRefused) return undefined;
+      return card(own('upgrade.title'), isRefused ? 'warning' : 'info', [
+        ...(isTop && !isRefused ? [label('later', 'later')] : []), label('upgrade', 'upgrade.start'),
+      ], ...(isRefused ? [own('upgrade.refused')] : []), own('upgrade.body'));
+    case 'unfinished':
+      return card(own(need.purpose === 'upgrade' ? 'move.unfinishedUpgrade' : 'move.unfinishedReplace'), 'info', [label('carryOn', 'carryOn')], own('move.unfinished'));
+    case 'password': {
+      const { title, body } = passwordWords(need);
+      return card(title, 'warning', [label('password', 'join.enter')], body);
+    }
+    case 'emptied':
+      if (need.isPaused) return isTop ? undefined : card(own('emptied.title'), 'warning', [label('upload', 'emptied.upload')], own('emptied.paused'));
+      return card(own('emptied.title'), 'warning', [label('keepPaused', 'emptied.keepPaused'), label('upload', 'emptied.upload')], own('emptied.body'), own('safe'));
+    case 'behind':
+      return card(own('stop.restored.title'), 'warning', isTop ? [label('settings', 'openSettings')] : [], own(need.canDelete ? 'stop.restored.body' : 'stop.restoredBefore'), own('safe'));
+    case 'oldServer': {
+      const { title, body } = stopText('oldServer');
+      return isTop ? undefined : card({ key: title }, 'warning', [], { key: body }, own('safe'));
+    }
+  }
+}
+
+/** The sync was refused because of what the upgrade would settle */
+const isRefusedFor = ({ need, stopped }: AccountState): boolean =>
+  need.kind === 'upgrade' && (stopped?.reason === 'updateRequired' || stopped?.reason === 'needsUpgrade');
+
+/** What is shown at the top of the app, which is one thing at most, or all that there is to say in the sync settings */
+export function cardsOf(state: AccountState, where: 'top' | 'settings'): Card[] {
+  const { move, need, stopped, passwordCase: found, outOfStep: count } = state;
+  const cards: (Card | undefined)[] = [];
+  const isRefused = isRefusedFor(state);
+  if (move) cards.push(ofMove(move));
+  // A move says more of the same than the need for one, or for what it gave up on
+  else cards.push(ofNeed(need, where, isRefused));
+
+  const isAsked = move !== null || !(need.kind === 'none' || need.kind === 'upgrade');
+  if (stopped && !isAsked && !isRefused && !PASSING.includes(stopped.reason) && (where === 'settings' || URGENT.includes(stopped.reason))) {
+    const { title, body } = stopText(stopped.reason);
+    cards.push({
+      id: 'stopped', tone: 'warning', title: { key: title }, body: [{ key: body }, own('safe')],
+      deeds: where === 'top' ? [label('dismissStop', 'close'), label('settings', 'openSettings')] : [],
+    });
+  }
+  if (where === 'top') return cards.filter(card => card !== undefined).slice(0, 1);
+
+  if (found) {
+    const { title, body } = PASSWORD_TEXTS[found];
+    cards.push({ id: 'passwordCase', tone: 'warning', title: { key: title }, body: [{ key: body }, own('password.fixHint')], deeds: [label('samePassword', 'join.useOwn')] });
+  }
+  if (state.isPasswordOwed) cards.push({ id: 'owed', tone: 'info', title: own('password.owedTitle'), body: [own('password.owed')], deeds: [] });
+  if (count > 0) cards.push({ id: 'outOfStep', tone: 'warning', title: own('attention.title'), body: [own('attention.count', { count })], deeds: [label('health', 'attention.show')] });
+  return cards.filter(card => card !== undefined);
+}
+
+/** A reason that the person has closed the card of. Another one is shown again */
+const dismissedStop = writable<StopReason | null>(null);
+
+const state: Readable<AccountState> = derived(
+  [moveView, accountNeed, syncStopped, passwordCase, isPasswordOwed, outOfStep],
+  ([move, need, stopped, found, isOwed, count]) => ({ move, need, stopped, ...(found && { passwordCase: found }), isPasswordOwed: isOwed, outOfStep: count }),
+);
+
+/** Nothing over what a dialogue says already */
+export const topCard: Readable<Card | undefined> = derived([state, accountDialog, dismissedStop], ([now, dialog, dismissed]) => {
+  if (dialog) return undefined;
+  const [card] = cardsOf(now, 'top');
+  return card?.id === 'stopped' && now.stopped?.reason === dismissed ? undefined : card;
+});
+export const settingsCards: Readable<Card[]> = derived(state, now => cardsOf(now, 'settings'));
+
+// ---------------------------------------------------------------- What the buttons do
+
+export async function act(deed: Deed): Promise<void> {
+  switch (deed) {
+    case 'later': return upgradeLater();
+    case 'keepPaused': return keepPaused();
+    case 'settings':
+    case 'health': return openElsewhere.set(deed);
+    case 'dismissMove': return dismissMove();
+    case 'dismissStop': return dismissedStop.set(get(syncStopped)?.reason ?? null);
+    default: accountDialog.set(deed);
+  }
+}
+
+/** What an answer of a joining or an upload leaves to say: that it is over, or why it isn't */
+export type Said =
+  | { isOver: true; tone: 'success' | 'info'; text: Words }
+  | { isOver: false; wrong: string }
+  | { isOver: false; stop: AnyStop };
+
+export function sayOf(result: UploadAnswer, asked: 'account' | 'vault' = 'account'): Said {
+  switch (result.state) {
+    case 'joined': return { isOver: true, tone: 'success', text: own(result.passwordDiffers ? 'join.doneDiffers' : 'join.done') };
+    case 'wrongPassword': return { isOver: false, wrong: `accountSync.join.${result.isIn ? 'almost' : asked === 'vault' ? 'wrongHere' : 'wrong'}` };
+    case 'needsPassword': return { isOver: false, wrong: 'accountSync.join.almost' };
+    case 'syncIsRunning': return { isOver: false, stop: 'alreadySyncing' };
+    // The next sync goes on with it, and says by itself what is in its way
+    case 'stopped': return result.isIn && !result.hasOwnKey ? { isOver: true, tone: 'info', text: own('join.goesOn') } : { isOver: false, stop: result.reason };
+  }
+}
+
+/** Close a dialogue that is over, but not another that was opened meanwhile */
+export const closeDialog = (...own: AccountDialog[]): void => accountDialog.update(open => open && own.includes(open) ? null : open);
+
+/** The dialogue that goes on from where a move ended, if there is anything to go on with */
+export function dialogFor(need: AccountNeed): AccountDialog | undefined {
+  switch (need.kind) {
+    case 'unfinished': return 'carryOn';
+    case 'password': return 'password';
+    case 'upgrade': return 'upgrade';
+    case 'emptied': return 'upload';
+    default: return undefined;
+  }
+}
+
+// ---------------------------------------------------------------- What can't be converted
+
+/** What becomes of it. `lost`: the old copy goes with the switch, as its key is the one that is replaced */
+export type Fate = 'copy' | 'here' | 'oldOnly' | 'lost' | 'gone';
+const FATES: Fate[] = ['lost', 'oldOnly', 'copy', 'here', 'gone'];
+
+/** The worst first */
+export function groupsOf(items: readonly LeftItem[], purpose: MovePurpose): { fate: Fate; items: LeftItem[] }[] {
+  const fateOf = (item: LeftItem): Fate => item.isGone ? 'gone' : item.canCopy || item.copiedTo ? 'copy' : item.isHeldHere ? 'here' : purpose === 'upgrade' ? 'oldOnly' : 'lost';
+  return FATES.map(fate => ({ fate, items: items.filter(item => fateOf(item) === fate) })).filter(group => group.items.length > 0);
+}
+
+// ---------------------------------------------------------------- Keeping up
+
+/** What a sync found that can need an answer of the person */
+const ASKS: readonly StopReason[] = ['lowerGeneration', 'committed', 'needsKey', 'needsUpgrade', 'serverEmpty', 'oldServer', 'updateRequired'];
+
+/** Look at the account when a sync stops over it. @returns To be called when it is over */
+export function followSync(): () => void {
+  let last: StopReason | undefined;
+  return syncStopped.subscribe(stopped => {
+    const { reason } = stopped ?? {};
+    const isNew = reason !== last;
+    last = reason;
+    if (!reason || !isNew || !ASKS.includes(reason) || get(isLocked)) return;
+    lookAtAccount().catch(error => { console.warn('[Account] Could not look at the account:', error); });
+  });
+}
+
+/** How far a move is, in quarters. That is often enough for somebody who has it read out */
+export function quarterOf(view: MoveView | null): number | undefined {
+  const { read = 0, of } = (view?.step === 'running' && view.progress) || {};
+  return of ? Math.min(4, Math.floor(4 * read / of)) * 25 : undefined;
+}

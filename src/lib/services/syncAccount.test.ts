@@ -264,7 +264,7 @@ describe('the server\'s notes were deleted', () => {
     await lookAtAccount();
     Object.assign(vault.server.vaultOf(vault.account), { state: 'ready', keyId: OTHER_KEY_ID, wrappedKey: await wrappedFor(OTHER_PASSWORD, undefined, 2) });
     expect((await uploadAgain(PASSWORD)).state).toBe('wrongPassword');
-    expect(await lookAtAccount()).toMatchObject({ kind: 'password' });
+    expect(get(accountNeed)).toMatchObject({ kind: 'password' });
   });
 
   it('on a device of version 1, today\'s sync waits for the answer too', async () => {

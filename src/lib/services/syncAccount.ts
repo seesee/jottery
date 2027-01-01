@@ -22,6 +22,7 @@ import type { MovePurpose } from './sealedMove';
 import { stopFor, SyncStopped } from './sealedRun';
 import { checkServerPassword, ownConnection, putFirstKey, readSituation, rewrapSyncKey, type AccountSituation, type Asker } from './sealedVault';
 import { alone } from './syncLock';
+import { getServerStatus } from './syncClient';
 import { syncRepository } from './syncRepository';
 import { syncService } from './syncService';
 import { shownName } from './syncTexts';
@@ -319,10 +320,32 @@ export function uploadAgain(password: string): Promise<UploadAnswer> {
   return inLine(async () => {
     if (!await verifyUnlockPassword(password)) return { state: 'wrongPassword', isIn: false };
     const result = await giveFirstKey(password);
-    if (!result) return settle(await shown(await inTurnSoon(() => join(password))));
+    if (!result) {
+      const joined = await shown(await inTurnSoon(() => join(password)));
+      // Whatever came of it, it is another question by now than whether to upload
+      if (!keyManager.isLocked()) await look();
+      return joined;
+    }
     if (result.state === 'joined' || result.isIn) await look();
     return result;
   });
+}
+
+/** Where the account's own page lists its devices. Undefined without a connection */
+export async function devicesPage(): Promise<string | undefined> {
+  const endpoint = await syncRepository.getMetadata().then(metadata => metadata?.syncEndpoint, () => undefined);
+  return endpoint && `${endpoint.replace(/\/+$/, '')}/user`;
+}
+
+/** How much an account from before the upgrade has, for the screen that offers it. Undefined if the server doesn't say */
+export async function countServerNotes(): Promise<number | undefined> {
+  try {
+    const { server } = await ownConnection();
+    const count = (await getServerStatus(server.endpoint, server.apiKey)).noteCount;
+    return Number.isSafeInteger(count) && count >= 0 ? count : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // ---------------------------------------------------------------- Answers that are remembered
