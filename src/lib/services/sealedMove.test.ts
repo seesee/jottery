@@ -1,0 +1,889 @@
+/**
+ * Moving an account to a new sealed copy: one of version 1, and a sealed one that gets another key.
+ * What the server has in the end is opened and held against what it had, worked out apart from the
+ * move. sealedMove.stops.test.ts stops it everywhere, and sealedMove.hostile.test.ts has servers
+ * that aren't honest.
+ */
+import 'fake-indexeddb/auto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { FakeRequest } from '../../test/fakeSealedServer';
+import {
+  bytesOf, expectedOf, oldNote, oldVersion, oldWorld, openAccount, plantBad, plantMuch, plantOld, quickPasswords, rowsLeft, sealedWorld, wrappedOld, type OldWorld,
+} from '../../test/movingVault';
+import { setPassword, USER, wrappedFor } from '../../test/oldVault';
+import { OTHER_PASSWORD, PASSWORD, SYNC_KEY, THIRD_PASSWORD } from '../../test/secrets';
+import { closeVault, ID, noteBody, sealed, sealedDeletion, searchBody, token, type JoinedVault } from '../../test/sealedVault';
+import { attachmentRepository } from './attachmentRepository';
+import { cryptoService } from './crypto';
+import { getDB, STORES, writeTogether } from './db';
+import { changePassword } from './initService';
+import { keyManager } from './keyManager';
+import { noteRepository } from './noteRepository';
+import { noteService } from './noteService';
+import { openItem, sealBlob } from './sealedFormat';
+import { join } from './sealedJoin';
+import { giveUpMove, runMove, type MoveOptions, type MoveOutcome, type MoveProgress } from './sealedMove';
+import { storeRows } from './sealedMoveRecord';
+import { syncSealed } from './sealedSync';
+import { alone } from './syncLock';
+import { moveItemKey, putMoveIn, syncRepository } from './syncRepository';
+
+let waits: number[];
+let now: number;
+beforeEach(() => { quickPasswords(); waits = []; now = 0; });
+afterEach(async () => { await closeVault(); vi.restoreAllMocks(); });
+
+const pace = { now: () => now, wait: async (ms: number) => { waits.push(ms); } };
+/** What ends a move without a name for it is a fault */
+const run = async (purpose: MoveOptions['purpose'], over: Partial<MoveOptions>) => {
+  const outcome = await runMove({ purpose, password: PASSWORD, pace, sync: async () => {}, ...over });
+  if ('error' in outcome) throw outcome.error;
+  return outcome;
+};
+const upgrade = (over: Partial<MoveOptions> = {}) => run('upgrade', over);
+const replaceKey = (over: Partial<MoveOptions> = {}) => run('replaceKey', over);
+
+const MOVE = '/api/v2/vault/next';
+const isStart = ({ method, path }: FakeRequest) => method === 'POST' && path === MOVE;
+const isItems = ({ path }: FakeRequest) => path === `${MOVE}/items`;
+const isFile = ({ path }: FakeRequest) => path.startsWith(`${MOVE}/blobs/`);
+const isCommit = ({ path }: FakeRequest) => path === `${MOVE}/commit`;
+const isEnd = ({ method }: FakeRequest) => method === 'DELETE';
+const isList = ({ method, path }: FakeRequest) => method === 'GET' && path === MOVE;
+const count = ({ server }: Pick<JoinedVault, 'server'>, is: (request: FakeRequest) => boolean) => server.requests.filter(is).length;
+const answer = (status: number, code?: string, more: object = {}) => new Response(JSON.stringify({ error: 'no', ...(code && { code }), ...more }), { status });
+const itemsIn = ({ body }: FakeRequest) => (body as { items: { kind: string; id: string; ancestors: string[] }[] }).items;
+
+/** Do something once, before or after a request */
+const onceBefore = ({ server }: Pick<JoinedVault, 'server'>, is: (request: FakeRequest) => boolean, act: () => unknown) => {
+  server.before = async request => {
+    if (!is(request)) return undefined;
+    server.before = undefined;
+    return await act() as Response | undefined;
+  };
+};
+
+const done = { state: 'done', join: { state: 'joined' } };
+const expectMoved = async (world: OldWorld, password = PASSWORD) => {
+  const moved = await openAccount(world.server, world.account, password);
+  const expected = await expectedOf(world.old, moved.keys);
+  expect([...moved.items].sort()).toEqual([...expected.items].sort());
+  expect(moved.files).toEqual(expected.files);
+  return moved;
+};
+const agreedTo = (outcome: MoveOutcome) => outcome.state === 'needsAgreement' ? outcome.items.map(({ name }) => name) : [];
+
+describe('an account of version 1', () => {
+  let world: OldWorld;
+  beforeEach(async () => { world = await oldWorld(); });
+
+  it('is moved whole, and this device is in it', async () => {
+    await plantMuch(world);
+    expect(await upgrade()).toMatchObject({ ...done, leftBehind: 0 });
+    const moved = await expectMoved(world);
+    expect([moved.items.size, [...moved.files]]).toEqual([11, [[ID(40), 'file 40'], [ID(41), 'file 41'], [ID(42), 'file 42'], [ID(44), 'file 44']]]);
+    expect(moved.items.get(`note ${ID(1)}`)).toMatchObject({ body: { content: '\uFEFF# Title\nbody', tags: ['Work', 'home'] }, blobs: [ID(40)] });
+    expect(world.old.isSealed).toBe(true);
+    expect(await syncRepository.getSealedDevice()).toMatchObject({ generation: 1, keyId: moved.keys.keyId });
+    expect(await rowsLeft()).toBe(0);
+    expect((await noteService.getNote(ID(1)))?.content).toBe('# Title\nbody'); // as `decryptText` shows every note
+    // What is asked of version 1 is asked as by a client that knows version 2
+    const old = world.server.requests.filter(({ path }) => path.startsWith('/api/v1/'));
+    expect(old.length).toBeGreaterThan(5);
+    expect(old.every(({ format }) => format === '2')).toBe(true);
+  });
+
+  it('with nothing in it is moved too', async () => {
+    expect(await upgrade()).toMatchObject(done);
+    expect((await expectMoved(world)).items.size).toBe(0);
+  });
+
+  it('goes in as many pages as it has', async () => {
+    await plantOld(world, { notes: await Promise.all(Array.from({ length: 230 }, (_, n) => oldNote(n + 100))) });
+    const told: MoveProgress[] = [];
+    expect(await upgrade({ onProgress: progress => { told.push(progress); now += 100; } })).toMatchObject(done);
+    expect((await expectMoved(world)).items.size).toBe(230);
+    expect(told.at(-1)).toMatchObject({ read: 230, sent: 230, files: 0 });
+  });
+
+  it('syncs this device first, and moves all the same if that fails', async () => {
+    const order: string[] = [];
+    world.server.after = async ({ method, path }) => { order.push(`${method} ${path}`); return undefined; };
+    expect(await upgrade({ sync: async () => { order.push('sync'); throw new Error('no'); } })).toMatchObject(done);
+    expect(order.indexOf('sync')).toBeGreaterThan(-1);
+    expect(order.indexOf('sync')).toBeLessThan(order.indexOf(`POST ${MOVE}`));
+  });
+
+  describe('is only moved by who can read it', () => {
+    beforeEach(async () => { await plantMuch(world); });
+    const nothingSent = async (outcome: Promise<MoveOutcome>, expected: object) => {
+      expect(await outcome).toEqual(expected);
+      expect(world.server.requests.filter(({ method, path }) => method !== 'GET' && path !== '/api/v1/sync/pull')).toEqual([]);
+      expect(await rowsLeft()).toBe(0);
+    };
+
+    it('not with a password that opens nothing', () => nothingSent(upgrade({ password: THIRD_PASSWORD }), { state: 'wrongPassword' }));
+
+    it('not with this vault\'s, if another device has changed the account\'s', async () => {
+      world.old.putKey(await wrappedOld(OTHER_PASSWORD));
+      await nothingSent(upgrade(), { state: 'needsPassword' });
+    });
+
+    it('but with the account\'s, which this vault\'s then differs from', async () => {
+      world.old.putKey(await wrappedOld(OTHER_PASSWORD));
+      expect(await upgrade({ password: OTHER_PASSWORD })).toMatchObject({ ...done, join: { passwordDiffers: true } });
+      await expectMoved(world, OTHER_PASSWORD);
+      expect(await syncRepository.getSealedDevice()).toMatchObject({ passwordChangedElsewhere: true });
+    });
+
+    it('without a key of the account by whoever has synced it', async () => {
+      world.old.wrappedKey = null;
+      await nothingSent(upgrade({ password: OTHER_PASSWORD }), { state: 'wrongPassword' });
+      expect(await upgrade()).toMatchObject(done);
+      await expectMoved(world);
+      expect(world.server.requests.find(isCommit)!.body).toMatchObject({ keyUpdatedAt: null });
+    });
+
+    it('without one, not by a device that never has', async () => {
+      world.old.wrappedKey = null;
+      await syncRepository.updateMetadata({ lastSyncAt: undefined });
+      await nothingSent(upgrade(), { state: 'stopped', reason: 'noKey' });
+    });
+
+    it('not with a key that opens nothing of it', async () => {
+      const other = await crypto.subtle.importKey('raw', new Uint8Array(32).fill(9), 'AES-GCM', true, ['encrypt', 'decrypt']);
+      const text = JSON.stringify(await cryptoService.encryptText('another\'s', other));
+      for (const note of world.old.notes.values()) note.content = text;
+      for (const version of world.old.versions.values()) version.content = text;
+      for (const search of world.old.searches.values()) search.name = text;
+      await nothingSent(upgrade(), { state: 'stopped', reason: 'foreignKey' });
+    });
+
+    it('not with a key that is wrapped in a way that isn\'t known', async () => {
+      world.old.putKey({ ...await wrappedOld(PASSWORD), kdfVersion: 2 });
+      await nothingSent(upgrade(), { state: 'stopped', reason: 'unreadableKey' });
+    });
+
+    it('not if the connection doesn\'t say whose it is', async () => {
+      await syncRepository.updateMetadata({ userId: undefined });
+      await nothingSent(upgrade(), { state: 'stopped', reason: 'unknownUser' });
+    });
+
+    it('with what either key opens, if this vault has another than the account says', async () => {
+      const key = new Uint8Array(32).fill(9);
+      world.old.putKey(await wrappedOld(OTHER_PASSWORD, key));
+      const other = await crypto.subtle.importKey('raw', key, 'AES-GCM', true, ['encrypt', 'decrypt']);
+      await plantOld(world, { notes: [await oldNote(8, { content: JSON.stringify(await cryptoService.encryptText('under the other', other)) })] });
+      expect(await upgrade({ password: OTHER_PASSWORD })).toMatchObject({ ...done, leftBehind: 0 });
+      const { items } = await openAccount(world.server, world.account, OTHER_PASSWORD);
+      expect(items.get(`note ${ID(8)}`)?.body).toMatchObject({ content: 'under the other' });
+      expect(items.size).toBe(12);
+    });
+  });
+
+  describe('that has things which can\'t be converted', () => {
+    beforeEach(async () => { await plantMuch(world); await plantBad(world); });
+
+    it('is left alone until the person has seen exactly those', async () => {
+      const first = await upgrade();
+      expect(first).toMatchObject({ state: 'needsAgreement' });
+      const items = first.state === 'needsAgreement' ? [...first.items].sort((a, b) => a.name < b.name ? -1 : 1) : [];
+      expect(items).toEqual([
+        { name: `file:${ID(62)}`, kind: 'file', id: ID(62), reason: 'unreadable', isHeldHere: false },
+        { name: `note:${ID(60)}`, kind: 'note', id: ID(60), reason: 'unreadable', field: 'content', date: expect.any(String), isHeldHere: false },
+        { name: `note:${ID(61)}`, kind: 'note', id: ID(61), reason: 'badDate', field: 'modifiedAt', title: 'undated', isHeldHere: false },
+        { name: 'note:my-note', kind: 'note', id: 'my-note', reason: 'badId', field: 'id', title: 'Kept', date: expect.any(String), isHeldHere: false, canCopy: true },
+        { name: 'version:my-note:1', kind: 'version', id: 'my-note:1', reason: 'badId', field: 'noteId', title: 'text my-note at 1', date: expect.any(String), noteId: 'my-note', isHeldHere: false },
+      ].filter(({ id }) => id !== ID(62)));
+      expect(count(world, isCommit)).toBe(0);
+      // A title is the person's own text
+      const rows = JSON.stringify(await getDB().getAll(STORES.SEALED_MOVE));
+      for (const text of ['Kept', 'undated', 'Title']) expect(rows).not.toContain(text);
+
+      const names = agreedTo(first);
+      expect(await upgrade({ agreed: names.slice(1) })).toMatchObject({ state: 'needsAgreement' });
+      // A file that no note names shows only as the server compares the two
+      const second = await upgrade({ agreed: names });
+      expect(agreedTo(second).sort()).toEqual([...names, `file:${ID(62)}`].sort());
+      expect(world.server.vaultOf(world.account).state).toBe('legacy');
+
+      const all = agreedTo(second);
+      expect(await upgrade({ agreed: all })).toMatchObject({ ...done, leftBehind: 5 });
+      const sent = world.server.requests.filter(isCommit).at(-1)!.body as { leftBehind: { items: unknown[]; blobs: string[] } };
+      expect([sent.leftBehind.items.length, sent.leftBehind.blobs]).toEqual([4, [ID(62)]]);
+      const { items: moved, files } = await openAccount(world.server, world.account);
+      expect([...moved.keys()].filter(name => !name.includes('my-note'))).toHaveLength(12); // the version of the note that doesn't open too
+      expect(moved.has(`version ${ID(60)}:1`)).toBe(true);
+      expect(files.get('my-file')).toBe('mine');
+    });
+
+    it('asks again if there are more by then', async () => {
+      const names = [...agreedTo(await upgrade()), `file:${ID(62)}`];
+      await plantOld(world, { notes: [await oldNote('another')] });
+      expect(agreedTo(await upgrade({ agreed: names })).sort()).toEqual([...names.slice(0, -1), 'note:another'].sort());
+      expect(count(world, isCommit)).toBe(0);
+    });
+
+    it('says what this device has a good one of, which then goes up', async () => {
+      const held = await noteService.createNote('good here', []);
+      await plantOld(world, { notes: [await oldNote(0, { id: held.id, content: '{}' })] });
+      const first = await upgrade();
+      expect(first.state === 'needsAgreement' && first.items.find(({ id }) => id === held.id)).toMatchObject({ isHeldHere: true, reason: 'unreadable' });
+      expect(await upgrade({ agreed: [...agreedTo(first), `file:${ID(62)}`] })).toMatchObject(done);
+      expect((await openAccount(world.server, world.account)).items.get(`note ${held.id}`)?.body).toMatchObject({ content: 'good here' });
+    });
+
+    it('doesn\'t ask for versions of a note that is deleted by then', async () => {
+      const first = await upgrade();
+      await plantOld(world, { versions: [await oldVersion(4, 9, { content: '{}' })] });
+      expect(agreedTo(await upgrade())).toContain(`version:${ID(4)}:9`);
+      world.old.notes.delete(ID(4));
+      for (const key of [...world.old.versions.keys()]) if (key.startsWith(ID(4))) world.old.versions.delete(key);
+      world.old.versions.delete(ID(51));
+      await plantOld(world, { gone: [4] });
+      expect(agreedTo(await upgrade()).sort()).toEqual(agreedTo(first).sort());
+    });
+
+    it('keeps a note as a copy under another id, with its history and files, if the person wants it', async () => {
+      const agreed = [...agreedTo(await upgrade()), `file:${ID(62)}`];
+      expect(await noteRepository.getAll()).toEqual([]);
+      const outcome = await upgrade({ agreed, copyNotes: true });
+      expect(outcome).toMatchObject({ ...done, copiedNoteIds: [expect.any(String)] });
+      const [id] = outcome.copiedNoteIds!;
+      const { items, files } = await openAccount(world.server, world.account);
+      const { body, blobs } = items.get(`note ${id}`)!;
+      const [file] = blobs.filter(each => each !== ID(40));
+      expect(blobs.sort()).toEqual([file, ID(40)].sort());
+      expect(body).toMatchObject({ content: `# Kept\n![f](attachment:${file}) ![g](attachment:${ID(40)})` });
+      expect(files.get(file)).toBe('mine');
+      expect(items.get(`version ${id}:1`)?.body).toMatchObject({ content: 'text my-note at 1', noteId: id });
+      expect((await noteRepository.getAll()).filter(note => note.id === id)).toHaveLength(1);
+    });
+
+    it('makes a copy once, whatever becomes of the move, and never again over what the person did to it', async () => {
+      const agreed = [...agreedTo(await upgrade()), `file:${ID(62)}`];
+      onceBefore(world, isCommit, () => answer(403));
+      const first = await upgrade({ agreed, copyNotes: true });
+      expect(first).toMatchObject({ state: 'stopped', reason: 'disabled', copiedNoteIds: [expect.any(String)] });
+      const [id] = first.copiedNoteIds!;
+      await noteService.updateNote(id, { content: 'changed since' });
+      expect(await syncRepository.getMove().then(move => giveUpMove(move!.moveId!, pace))).toEqual({ state: 'gaveUp' });
+      const second = await upgrade({ agreed: [...agreed, 'note:another'], copyNotes: true });
+      expect(second).toMatchObject(done);
+      const all = await noteRepository.getAll();
+      expect(all.filter(note => note.id === id)).toHaveLength(1);
+      expect((await openAccount(world.server, world.account)).items.get(`note ${id}`)?.body).toMatchObject({ content: 'changed since' });
+    });
+  });
+
+  describe('is used meanwhile', () => {
+    beforeEach(async () => { await plantMuch(world); });
+
+    it('by another device: what it adds, changes and deletes is moved as well', async () => {
+      let round = 0;
+      world.server.before = async request => {
+        if (!isCommit(request) || ++round > 3) return undefined;
+        if (round === 1) await plantOld(world, { notes: [await oldNote(1, { text: 'changed' }), await oldNote(7)], files: [43] });
+        if (round === 2) { world.old.notes.delete(ID(2)); await plantOld(world, { gone: [2] }); }
+        if (round === 3) await plantOld(world, { searches: [], versions: [await oldVersion(7, 1)] });
+        return undefined;
+      };
+      expect(await upgrade()).toMatchObject(done);
+      const { items, files } = await expectMoved(world);
+      expect(items.get(`note ${ID(1)}`)?.body).toMatchObject({ content: 'changed' });
+      expect(items.get(`note ${ID(2)}`)?.body).toMatchObject({ type: 'deletion' });
+      expect(files.has(ID(43))).toBe(true);
+      expect(count(world, isCommit)).toBe(5); // the first was missing a file that no note names, in an answer of its own
+    });
+
+    it('by another that never stops: ten times, and it is kept for later', async () => {
+      world.server.before = async request => { if (isCommit(request)) world.old.touch(world.old.notes.get(ID(1))!); return undefined; };
+      expect(await upgrade()).toEqual({ state: 'stopped', reason: 'keepsChanging' });
+      expect(count(world, isCommit)).toBe(10);
+      world.server.before = undefined;
+      world.server.requests = [];
+      expect(await upgrade()).toMatchObject(done);
+      expect(count(world, isItems)).toBe(1); // only what changed
+    });
+
+    it('by another that changes the password: only whoever knows it goes on, with what was sent', async () => {
+      world.old.blobs.delete(ID(44));
+      onceBefore(world, isCommit, async () => { world.old.putKey(await wrappedOld(OTHER_PASSWORD)); });
+      expect(await upgrade()).toEqual({ state: 'needsPassword' });
+      const { keyId } = (await syncRepository.getMove())!;
+      world.server.requests = [];
+      expect(await upgrade({ password: OTHER_PASSWORD })).toMatchObject({ ...done, join: { passwordDiffers: true } });
+      expect(count(world, isItems) + count(world, isFile)).toBe(0);
+      expect((await expectMoved(world, OTHER_PASSWORD)).keys.keyId).toBe(keyId);
+    });
+
+    it('by another that gives the key anew under the same password: nobody is asked', async () => {
+      onceBefore(world, isCommit, async () => { world.old.putKey(await wrappedOld(PASSWORD)); });
+      expect(await upgrade()).toMatchObject(done);
+      await expectMoved(world);
+    });
+
+    it('by this one, which can write: that goes up once it has joined', async () => {
+      let id = '';
+      onceBefore(world, isItems, async () => { ({ id } = await noteService.createNote('written meanwhile', [])); });
+      expect(await upgrade()).toMatchObject(done);
+      expect((await openAccount(world.server, world.account)).items.get(`note ${id}`)?.body).toMatchObject({ content: 'written meanwhile' });
+    });
+
+    it('by this one, which changes its password: the account gets the new one', async () => {
+      onceBefore(world, isList, async () => { await changePassword(PASSWORD, OTHER_PASSWORD); });
+      const outcome = await upgrade();
+      // The old key was given that password too, and only it says so
+      if (outcome.state === 'needsPassword') expect(await upgrade({ password: OTHER_PASSWORD })).toMatchObject(done);
+      else expect(outcome).toMatchObject(done);
+      await expectMoved(world, OTHER_PASSWORD);
+      await syncSealed(world.account);
+      expect(await syncRepository.getSealedDevice()).not.toHaveProperty('passwordChangedElsewhere');
+      expect(await syncRepository.getSealedDevice()).not.toHaveProperty('owedKey');
+    });
+
+    it('by no sync of this device', async () => {
+      let others: unknown;
+      onceBefore(world, isItems, async () => { others = [await syncSealed(world.account), await upgrade(), await giveUpMove('x', pace)]; });
+      expect(await upgrade()).toMatchObject(done);
+      expect(others).toMatchObject([{ stopped: 'alreadySyncing' }, { state: 'syncIsRunning' }, { state: 'syncIsRunning' }]);
+    });
+  });
+
+  it('isn\'t moved while a sync runs', async () => {
+    expect(await alone(() => upgrade())).toEqual({ state: 'syncIsRunning' });
+    expect(count(world, isStart)).toBe(0);
+  });
+
+  it('is read again from the start if the server has something that no page named', async () => {
+    await plantMuch(world);
+    onceBefore(world, isCommit, () => answer(409, 'copy_incomplete', { absent: { items: [{ kind: 'note', id: ID(1) }], blobs: [] } }));
+    expect(await upgrade()).toMatchObject(done);
+    await expectMoved(world);
+    const cursors = world.server.requests.filter(({ path }) => path === '/api/v1/sync/pull').map(({ body }) => (body as { cursor: string }).cursor);
+    expect(cursors.filter(cursor => cursor === '')).toHaveLength(3); // to see that the key opens it, then, and again
+  });
+
+  it('asks for its files one at a time, and never for what a page could bring', async () => {
+    await plantMuch(world);
+    await plantOld(world, { files: [70, 71, 72] });
+    const before = world.server.fetch;
+    let inFlight = 0;
+    let most = 0;
+    vi.stubGlobal('fetch', async (...args: Parameters<typeof before>) => {
+      const isOfFile = /attachments|blobs/.test(String(args[0]));
+      if (isOfFile) most = Math.max(most, ++inFlight);
+      try { return await before(...args); } finally { if (isOfFile) inFlight--; }
+    });
+    await attachmentRepository.storeBlob(ID(40), new ArrayBuffer(4));
+    expect(await upgrade()).toMatchObject(done);
+    expect(most).toBe(1);
+    expect(world.server.requests.find(({ path }) => path === '/api/v1/sync/pull')!.body).toMatchObject({ cursor: '', knownNoteIds: [], knownAttachmentIds: [ID(40)] });
+  });
+});
+
+describe('a sealed account', () => {
+  let world: JoinedVault;
+  beforeEach(async () => { world = await sealedWorld(); });
+
+  it('gets another key, and nothing opens with the one before', async () => {
+    const before = await openAccount(world.server, world.account);
+    expect(await replaceKey({ newPassword: PASSWORD })).toMatchObject({ ...done, leftBehind: 0 });
+    const after = await openAccount(world.server, world.account);
+    expect(world.server.vaultOf(world.account)).toMatchObject({ generation: 2, keyId: after.keys.keyId });
+    expect(after.keys.keyId).not.toBe(before.keys.keyId);
+    expect([...after.items].map(([name, { body, blobs, noteId }]) => [name, body, blobs, noteId]).sort())
+      .toEqual([...before.items].map(([name, { body, blobs, noteId }]) => [name, body, blobs, noteId]).sort());
+    for (const [name, { rev, ancestors }] of after.items) {
+      expect(ancestors).toHaveLength(before.items.get(name)!.ancestors.length);
+      expect([rev, ...ancestors].some(each => [before.items.get(name)!.rev, ...before.items.get(name)!.ancestors].includes(each))).toBe(false);
+    }
+    expect(after.files).toEqual(before.files);
+    for (const { item: { kind, id, rev, data } } of world.server.vaultOf(world.account).items.values()) {
+      await expect(openItem(before.keys, { kind, id, rev }, Uint8Array.from(atob(data), char => char.charCodeAt(0)))).rejects.toThrow();
+    }
+    expect(await syncRepository.getSealedDevice()).toMatchObject({ generation: 2 });
+    expect((await noteService.getNote(ID(1)))?.content).toBe('first');
+  });
+
+  it('is given the password that was chosen, which needn\'t be this vault\'s', async () => {
+    expect(await replaceKey({ newPassword: OTHER_PASSWORD })).toMatchObject({ ...done, join: { passwordDiffers: true } });
+    await openAccount(world.server, world.account, OTHER_PASSWORD);
+    await expect(openAccount(world.server, world.account)).rejects.toThrow();
+  });
+
+  it('takes the password that it has now, and no other', async () => {
+    expect(await replaceKey({ password: THIRD_PASSWORD, newPassword: PASSWORD })).toEqual({ state: 'wrongPassword' });
+    world.server.vaultOf(world.account).wrappedKey = await wrappedFor(OTHER_PASSWORD);
+    expect(await replaceKey()).toEqual({ state: 'needsPassword' });
+    expect(count(world, isStart)).toBe(0);
+    expect(await replaceKey({ password: OTHER_PASSWORD, newPassword: PASSWORD })).toMatchObject(done);
+    await openAccount(world.server, world.account);
+  });
+
+  it('keeps the password that was chosen, when another device changes the one before', async () => {
+    onceBefore(world, isCommit, async () => Object.assign(world.server.vaultOf(world.account), { wrappedKey: await wrappedFor(THIRD_PASSWORD), keyUpdatedAt: 'second' }) && undefined);
+    expect(await replaceKey({ newPassword: PASSWORD })).toEqual({ state: 'needsPassword' });
+    expect(await replaceKey({ password: THIRD_PASSWORD, newPassword: PASSWORD })).toMatchObject(done);
+    await openAccount(world.server, world.account);
+  });
+
+  it('is moved by nobody who isn\'t in it, or for whom it is moved already', async () => {
+    expect(await upgrade()).toEqual({ state: 'stopped', reason: 'alreadyMoved' });
+    await syncRepository.leave();
+    expect(await replaceKey()).toEqual({ state: 'stopped', reason: 'needsKey' });
+    expect(count(world, isStart)).toBe(0);
+  });
+
+  it('is moved with what others push meanwhile, a deletion and a late file too', async () => {
+    const { server, account, keys } = world;
+    let round = 0;
+    server.before = async request => {
+      if (!isCommit(request)) return undefined;
+      round++;
+      if (round === 1) {
+        server.plant(account, await sealed(keys, noteBody({ content: 'second', hashChain: [token('later'), token('now')] })));
+        server.vaultOf(account).blobs.set(ID(43), await sealBlob(keys, ID(43), bytesOf('late')));
+      }
+      if (round === 2) server.plant(account, await sealedDeletion(keys, ID(2), [token('gone'), token('theirs')]));
+      return undefined;
+    };
+    expect(await replaceKey()).toMatchObject(done);
+    const { items, files } = await openAccount(server, account);
+    expect(items.get(`note ${ID(1)}`)?.body).toMatchObject({ content: 'second' });
+    expect(items.get(`note ${ID(2)}`)?.body).toMatchObject({ type: 'deletion' });
+    expect(files.get(ID(43))).toBe('late');
+  });
+
+  it('is asked for what its server finds missing, by name', async () => {
+    const { server, account, keys } = world;
+    const note = await sealed(keys, noteBody({ id: ID(9), content: 'hidden from the pull' }));
+    const pulled = server.after = async ({ path }: FakeRequest, response: Response) => {
+      if (path !== '/api/v2/sync/pull') return undefined;
+      const page = await response.json() as { items: { id: string }[] };
+      return new Response(JSON.stringify({ ...page, items: page.items.filter(({ id }) => id !== ID(9)) }), { status: 200 });
+    };
+    server.plant(account, note);
+    await server.vaultOf(account).blobs.set(ID(80), await sealBlob(keys, ID(80), bytesOf('nobody\'s')));
+    const outcome = await replaceKey();
+    expect(pulled).toBeDefined();
+    expect(outcome.state).toBe('done');
+    const { items, files } = await openAccount(server, account);
+    expect(items.get(`note ${ID(9)}`)?.body).toMatchObject({ content: 'hidden from the pull' });
+    expect(files.get(ID(80))).toBe('nobody\'s');
+  });
+
+  it('with thousands of files that nothing names gets them all', async () => {
+    const { server, account, keys } = world;
+    const sealedFile = await sealBlob(keys, ID(5000), bytesOf('x'));
+    for (let n = 5000; n < 5000 + 12_500; n += 1250) for (let m = 0; m < 250; m++) server.vaultOf(account).blobs.set(ID(n + m), n + m === 5000 ? sealedFile : new Uint8Array(29));
+    const first = await replaceKey();
+    expect(first.state).toBe('needsAgreement');
+  });
+
+  it('of which one can\'t be read says so, and that this device has it', async () => {
+    const { server, account } = world;
+    await syncSealed(account);
+    const held = server.vaultOf(account).items.get(`note ${ID(1)}`)!;
+    held.item = { ...held.item, data: btoa('x'.repeat(60)) };
+    const first = await replaceKey();
+    expect(first).toMatchObject({ state: 'needsAgreement', items: [{ name: `note:${ID(1)}`, reason: 'unreadable', isHeldHere: true }] });
+    expect(await replaceKey({ agreed: agreedTo(first) })).toMatchObject({ ...done, leftBehind: 1 });
+    expect((await openAccount(server, account)).items.get(`note ${ID(1)}`)?.body).toMatchObject({ content: 'first' });
+  });
+
+  it('with a kind that isn\'t known isn\'t moved by this version, and nothing of a move is left', async () => {
+    const { server, account } = world;
+    server.plant(account, { ...await sealed(world.keys, searchBody({ id: ID(70) })), kind: 'later' });
+    expect(await replaceKey()).toEqual({ state: 'updateApp' });
+    expect(server.vaultOf(account).move).toBeNull();
+    expect(await rowsLeft()).toBe(0);
+  });
+});
+
+describe('a server that refuses', () => {
+  let world: OldWorld;
+  beforeEach(async () => { world = await oldWorld(); await plantMuch(world); });
+
+  it.each<[string, () => Response, object]>([
+    ['as another device moves it', () => answer(409, 'move_in_progress', { device: 'My\u202e\n phone', lastActivity: '2026-12-01T09:00:00+00:00' }), { state: 'inProgress', device: 'My phone', lastActivity: '2026-12-01T09:00:00.000Z' }],
+    ['as one without a name does', () => answer(409, 'move_in_progress', { device: null, lastActivity: 'lately' }), { state: 'inProgress', device: null }],
+    ['as its operator hasn\'t let accounts move', () => answer(403, 'sealed_sync_off'), { state: 'switchedOff' }],
+    ['as no generation is left', () => answer(400), { state: 'stopped', reason: 'noGenerationLeft' }],
+    ['as the device was deleted', () => answer(401), { state: 'stopped', reason: 'oldServer' }],
+    ['as the account is closed', () => answer(403), { state: 'stopped', reason: 'disabled' }],
+  ])('to start, %s', async (_why, refusal, outcome) => {
+    onceBefore(world, isStart, refusal);
+    expect(await upgrade()).toEqual(outcome);
+    expect(await rowsLeft()).toBe(0);
+  });
+
+  it('for want of room: it can go on once there is some', async () => {
+    onceBefore(world, isFile, () => answer(507, 'storage_quota_exceeded'));
+    const full = await upgrade();
+    expect(full).toEqual({ state: 'overQuota', copyBytes: expect.any(Number) });
+    expect(await rowsLeft()).toBeGreaterThan(1);
+    expect(await upgrade()).toMatchObject(done);
+    await expectMoved(world);
+  });
+
+  it('to take an item because of its size: without its ancestors first, and then it is left behind', async () => {
+    await plantOld(world, { notes: [await oldNote(1, { hashChain: [(await oldNote(1)).contentHash!, 'an-earlier-hash-of-this'] })] });
+    let isStrict = false;
+    world.server.before = async request => isItems(request) && itemsIn(request).some(({ id, ancestors }) => id === ID(1) && (isStrict || ancestors.length > 0)) ? answer(413) : undefined;
+    isStrict = true;
+    const first = await upgrade();
+    expect(first).toMatchObject({ state: 'needsAgreement', items: [{ name: `note:${ID(1)}`, reason: 'tooLarge', size: expect.any(Number), title: 'text 1', isHeldHere: false }] });
+    isStrict = false;
+    expect(await syncRepository.getMove().then(move => giveUpMove(move!.moveId!, pace))).toEqual({ state: 'gaveUp' });
+    expect(await upgrade()).toMatchObject({ ...done, leftBehind: 0 });
+    expect((await openAccount(world.server, world.account)).items.get(`note ${ID(1)}`)).toMatchObject({ ancestors: [] });
+  });
+
+  it('a file because of its size: it is left behind if the person agrees, and tried again each time', async () => {
+    const isIt = (request: FakeRequest) => isFile(request) && request.path.endsWith(ID(40));
+    world.server.before = async request => isIt(request) ? answer(413) : undefined;
+    const first = await upgrade();
+    expect(first).toMatchObject({ state: 'needsAgreement', items: [{ name: `file:${ID(40)}`, reason: 'tooLarge', noteId: ID(1), size: expect.any(Number) }] });
+    world.server.before = undefined;
+    expect(await upgrade()).toMatchObject({ ...done, leftBehind: 0 });
+    await expectMoved(world);
+  });
+
+  it('whatever it is sent: nothing is left behind for that', async () => {
+    world.server.before = async request => isItems(request) || isFile(request) ? answer(400) : undefined;
+    expect(await upgrade()).toEqual({ state: 'stopped', reason: 'unreadableReply' });
+  });
+
+  it('so much that is left behind', async () => {
+    await plantOld(world, { notes: [await oldNote('odd')] });
+    world.server.before = async request => isCommit(request) ? answer(413) : undefined;
+    expect(await upgrade({ agreed: ['note:odd'] })).toEqual({ state: 'stopped', reason: 'tooMuchLeft' });
+    expect(await rowsLeft()).toBeGreaterThan(1);
+  });
+
+  it('the commit, as its numbers are wrong: after ten it is no use', async () => {
+    world.server.before = async request => isCommit(request) ? answer(409, 'copy_incomplete') : undefined;
+    expect(await upgrade()).toEqual({ state: 'stopped', reason: 'copyIncomplete' });
+    expect(count(world, isCommit)).toBe(10);
+    expect(await rowsLeft()).toBeGreaterThan(1);
+  });
+});
+
+describe('a server that can\'t be had', () => {
+  let world: OldWorld;
+  beforeEach(async () => { world = await oldWorld(); await plantMuch(world); });
+
+  it.each<[string, () => Response, number]>([
+    ['is busy', () => answer(503), 60_000], ['says how long it is', () => new Response('{}', { status: 429, headers: { 'Retry-After': '7' } }), 7_000],
+    ['takes too long', () => answer(408), 15_000], ['has a fault', () => answer(500), 60_000],
+    ['is out of reach', () => { throw new TypeError('offline'); }, 60_000],
+  ])('is asked again after a wait, as it %s', async (_why, refusal, ms) => {
+    const failed = new Set<string>();
+    world.server.before = async ({ method, path }) => {
+      if (failed.has(method + path) || world.old.isSealed) return undefined;
+      failed.add(method + path);
+      return refusal();
+    };
+    expect(await upgrade()).toMatchObject(done);
+    expect(new Set(waits)).toEqual(new Set([ms]));
+    world.server.before = undefined;
+    await expectMoved(world);
+  });
+
+  it('ten times in a row ends it, with what it asked for', async () => {
+    world.server.before = async request => isItems(request) ? new Response('{}', { status: 503, headers: { 'Retry-After': '30' } }) : undefined;
+    expect(await upgrade()).toEqual({ state: 'stopped', reason: 'busy', retryAfterSeconds: 30 });
+    expect([count(world, isItems), waits.length]).toEqual([10, 9]);
+    world.server.before = undefined;
+    expect(await upgrade()).toMatchObject(done);
+  });
+
+  it('for the answer to the commit is asked again, and it was made', async () => {
+    let commits = 0;
+    world.server.after = async (request, response) => isCommit(request) && response.ok && ++commits === 1 ? answer(500) : undefined;
+    expect(await upgrade()).toMatchObject(done);
+    expect(commits).toBe(2);
+    await expectMoved(world);
+  });
+
+  it('is told every ten minutes that the move goes on', async () => {
+    const sealedOne = world.server;
+    sealedOne.before = async request => { if (request.path.startsWith('/api/v1/sync/attachments')) now += 11 * 60_000; return undefined; };
+    expect(await upgrade()).toMatchObject(done);
+    expect(count(world, isStart)).toBeGreaterThan(3);
+  });
+});
+
+describe('a move that isn\'t this device\'s any more', () => {
+  let world: OldWorld;
+  beforeEach(async () => { world = await oldWorld(); await plantMuch(world); });
+  const stopHalfway = async () => {
+    onceBefore(world, isCommit, () => answer(403));
+    expect(await upgrade()).toMatchObject({ state: 'stopped' });
+    expect(await rowsLeft()).toBeGreaterThan(1);
+  };
+  const other = () => world.server.account(world.account);
+
+  it('is told to be another\'s, and nothing of it is kept', async () => {
+    await stopHalfway();
+    world.server.forgetActivity(world.account);
+    world.server.beginMove(other(), true);
+    expect(await upgrade()).toMatchObject({ state: 'takenOver', device: expect.stringContaining('Device'), lastActivity: expect.any(String) });
+    expect(await rowsLeft()).toBe(0);
+    expect(await upgrade()).toMatchObject({ state: 'inProgress', device: expect.stringContaining('Device') });
+    // And back
+    expect(await upgrade({ takeOver: true })).toMatchObject({ state: 'inProgress' });
+    world.server.forgetActivity(world.account);
+    expect(await upgrade({ takeOver: true })).toMatchObject(done);
+    await expectMoved(world);
+  });
+
+  it('can be taken from it in the middle', async () => {
+    onceBefore(world, isFile, () => { world.server.forgetActivity(world.account); world.server.beginMove(other(), true); });
+    expect(await upgrade()).toMatchObject({ state: 'takenOver' });
+    expect(await rowsLeft()).toBe(0);
+  });
+
+  it('can have been finished by the other, whose account it joins', async () => {
+    await stopHalfway();
+    const { server, account, old } = world;
+    Object.assign(server.vaultOf(account), { state: 'ready', generation: 4, keyId: world.keys.keyId, wrappedKey: await wrappedFor(PASSWORD, SYNC_KEY, 4), move: null });
+    old.isSealed = true;
+    expect(await upgrade()).toEqual({ state: 'stopped', reason: 'needsKey' });
+    expect(await rowsLeft()).toBe(0);
+    expect(await join(PASSWORD)).toMatchObject({ state: 'joined' });
+  });
+
+  it.each([['between two calls', false], ['in the middle', true]])('is over as the account is emptied %s', async (_when, isMiddle) => {
+    const empty = () => { world.server.empty(world.account); };
+    if (isMiddle) {
+      onceBefore(world, isFile, empty);
+    } else {
+      await stopHalfway();
+      empty();
+    }
+    expect(await upgrade()).toEqual({ state: 'stopped', reason: 'serverEmpty' });
+    expect(await rowsLeft()).toBe(0);
+  });
+
+  it('is begun afresh after a week without a sign of it', async () => {
+    await stopHalfway();
+    const { keyId } = (await syncRepository.getMove())!;
+    world.server.vaultOf(world.account).move = null;
+    expect(await upgrade()).toMatchObject(done);
+    expect((await expectMoved(world)).keys.keyId).not.toBe(keyId);
+  });
+
+  it('keeps its key as long as the server is behind, or of another version', async () => {
+    await stopHalfway();
+    const before = await rowsLeft();
+    await writeTogether([STORES.SEEN_ACCOUNTS], async tx => { await tx.objectStore(STORES.SEEN_ACCOUNTS).put({ generation: 9 }, USER); });
+    expect(await upgrade()).toEqual({ state: 'stopped', reason: 'lowerGeneration' });
+    expect(await rowsLeft()).toBe(before);
+  });
+});
+
+describe('what is stored of a move', () => {
+  let world: OldWorld;
+  beforeEach(async () => { world = await oldWorld(); await plantMuch(world); });
+  const stopHalfway = async () => {
+    onceBefore(world, isCommit, () => answer(403));
+    expect(await upgrade()).toMatchObject({ state: 'stopped' });
+  };
+  const keyOfMove = async () => (await syncRepository.getMove())!.wrappedPendingKey;
+
+  it('is lost: what was sent opens with nothing, so it is given up and begun again', async () => {
+    await stopHalfway();
+    await getDB().clear(STORES.SEALED_MOVE);
+    expect(await upgrade()).toMatchObject(done);
+    expect(count(world, isEnd)).toBe(1);
+    await expectMoved(world);
+  });
+
+  it('has a key that doesn\'t open: the same', async () => {
+    await stopHalfway();
+    await storeRows(await keyOfMove(), async (tx, record) => { await putMoveIn(tx, { ...record, wrappedPendingKey: JSON.stringify({ ciphertext: btoa('x'), iv: btoa('y') }) }); });
+    expect(await upgrade()).toMatchObject(done);
+    expect(count(world, isEnd)).toBe(1);
+    await expectMoved(world);
+  });
+
+  it('lacks some rows: everything is read again', async () => {
+    await stopHalfway();
+    for (const key of [moveItemKey('note', ID(1)), moveItemKey('file', ID(41))]) await getDB().delete(STORES.SEALED_MOVE, key);
+    world.server.requests = [];
+    expect(await upgrade()).toMatchObject(done);
+    expect(count(world, isItems)).toBe(1);
+    expect(count(world, isEnd)).toBe(0);
+    await expectMoved(world);
+  });
+
+  it('has an item that the server lost: it is sent again', async () => {
+    await stopHalfway();
+    const { move } = world.server.vaultOf(world.account);
+    move!.items.delete(`note ${ID(1)}`);
+    move!.blobs.delete(ID(41));
+    expect(await upgrade()).toMatchObject(done);
+    await expectMoved(world);
+  });
+
+  it('has an item that the server has another state of: the same', async () => {
+    await stopHalfway();
+    const { move } = world.server.vaultOf(world.account);
+    const held = move!.items.get(`note ${ID(1)}`)!;
+    move!.items.set(`note ${ID(1)}`, { ...held, rev: 'x'.repeat(22) });
+    expect(await upgrade()).toMatchObject(done);
+    await expectMoved(world);
+  });
+
+  it('is enough to go on with: nothing that was taken is sent twice', async () => {
+    world.old.blobs.delete(ID(44));
+    await stopHalfway();
+    world.server.requests = [];
+    expect(await upgrade()).toMatchObject(done);
+    expect(count(world, isItems) + count(world, isFile)).toBe(0);
+    await expectMoved(world);
+  });
+
+  it('goes with the account, and a move of it ends', async () => {
+    onceBefore(world, isFile, async () => { await syncRepository.clearAll(); });
+    expect(await upgrade()).toEqual({ state: 'stopped', reason: 'left' });
+    expect(await rowsLeft()).toBe(0);
+  });
+});
+
+describe('the person', () => {
+  let world: OldWorld;
+  beforeEach(async () => { world = await oldWorld(); await plantMuch(world); });
+
+  it('can stop it, and go on later', async () => {
+    const person = new AbortController();
+    onceBefore(world, isFile, () => { person.abort(); });
+    expect(await upgrade({ signal: person.signal })).toEqual({ state: 'stopped', reason: 'cancelled' });
+    expect(await upgrade({ signal: person.signal })).toEqual({ state: 'stopped', reason: 'cancelled' });
+    expect(await rowsLeft()).toBeGreaterThan(1);
+    expect(await upgrade()).toMatchObject(done);
+    await expectMoved(world);
+  });
+
+  it('can\'t stop a commit that is on its way: what came of it is found out', async () => {
+    const person = new AbortController();
+    world.old.blobs.delete(ID(44)); // nothing names it, so the first commit would be refused
+    onceBefore(world, isCommit, () => { person.abort(); });
+    expect(await upgrade({ signal: person.signal })).toMatchObject(done);
+  });
+
+  it('can lock the app, which ends it', async () => {
+    onceBefore(world, isFile, () => { keyManager.clearMasterKey(); });
+    expect(await upgrade()).toEqual({ state: 'stopped', reason: 'locked' });
+  });
+
+  it('is told four times a second at most, and at the end', async () => {
+    await plantOld(world, { notes: await Promise.all(Array.from({ length: 300 }, (_, n) => oldNote(n + 100))) });
+    const told: number[] = [];
+    world.server.before = async () => { now += 20; return undefined; };
+    expect(await upgrade({ onProgress: () => told.push(now) })).toMatchObject(done);
+    expect(told.length).toBeGreaterThan(1);
+    expect(told.slice(1, -1).every((at, index) => at - told[index] >= 250)).toBe(true);
+  });
+
+  describe('gives it up', () => {
+    const stopHalfway = async () => {
+      onceBefore(world, isCommit, () => answer(403));
+      await upgrade();
+      return (await syncRepository.getMove())!.moveId!;
+    };
+
+    it('and the account is as it was', async () => {
+      const moveId = await stopHalfway();
+      expect(await giveUpMove(moveId, pace)).toEqual({ state: 'gaveUp' });
+      expect(world.server.vaultOf(world.account)).toMatchObject({ state: 'legacy', move: null });
+      expect(await rowsLeft()).toBe(0);
+      expect(await giveUpMove(moveId, pace)).toEqual({ state: 'gaveUp' });
+      expect(await upgrade()).toMatchObject(done);
+    });
+
+    it('and the answer is lost', async () => {
+      const moveId = await stopHalfway();
+      let ends = 0;
+      world.server.after = async request => isEnd(request) && ++ends === 1 ? answer(500) : undefined;
+      expect(await giveUpMove(moveId, pace)).toEqual({ state: 'gaveUp' });
+      expect(await rowsLeft()).toBe(0);
+    });
+
+    it('but it had gone through: nothing is deleted, and it is finished', async () => {
+      world.server.after = async (request, response) => {
+        if (!isCommit(request) || !response.ok) return undefined;
+        world.server.before = async () => { throw new TypeError('offline'); };
+        return answer(500);
+      };
+      expect(await upgrade()).toMatchObject({ state: 'stopped', reason: 'offline' });
+      world.server.before = world.server.after = undefined;
+      const record = (await syncRepository.getMove())!;
+      expect(await giveUpMove(record.moveId!, pace)).toEqual({ state: 'committed' });
+      expect(count(world, isEnd)).toBe(0);
+      expect(await syncRepository.getMove()).toMatchObject({ keyId: record.keyId });
+      expect(await upgrade()).toMatchObject(done);
+      await expectMoved(world);
+    });
+
+    it('but the server can\'t be had: everything is kept', async () => {
+      const moveId = await stopHalfway();
+      const before = await rowsLeft();
+      for (const is of [() => true, isEnd]) {
+        world.server.before = async request => is(request) ? answer(503) : undefined;
+        expect(await giveUpMove(moveId, pace)).toMatchObject({ state: 'stopped', reason: 'busy' });
+        expect(await rowsLeft()).toBe(before);
+      }
+    });
+  });
+});
+
+describe('a move that went through without this device hearing of it', () => {
+  let world: JoinedVault;
+  beforeEach(async () => {
+    world = await sealedWorld();
+    world.server.after = async (request, response) => {
+      if (!isCommit(request) || !response.ok) return undefined;
+      world.server.before = async () => { throw new TypeError('offline'); };
+      return answer(500);
+    };
+    expect(await replaceKey({ newPassword: OTHER_PASSWORD })).toMatchObject({ state: 'stopped', reason: 'offline' });
+    world.server.before = world.server.after = undefined;
+    world.server.requests = [];
+  });
+
+  it('is finished, and the server asked to finish deleting', async () => {
+    expect(await replaceKey({ newPassword: OTHER_PASSWORD })).toMatchObject({ ...done, join: { passwordDiffers: true } });
+    expect([count(world, isCommit), count(world, isStart), count(world, isEnd)]).toEqual([1, 0, 0]);
+    expect(await rowsLeft()).toBe(0);
+    await openAccount(world.server, world.account, OTHER_PASSWORD);
+  });
+
+  it('is finished though that isn\'t to be had, and it says so', async () => {
+    world.server.before = async request => isCommit(request) ? answer(500) : undefined;
+    expect(await replaceKey({ newPassword: OTHER_PASSWORD })).toMatchObject({ ...done, mayHoldOldCopies: true });
+  });
+
+  it('gets the password of now, where the text there is this device\'s own', async () => {
+    await setPassword(THIRD_PASSWORD);
+    expect(await replaceKey({ password: THIRD_PASSWORD })).toMatchObject(done);
+    await openAccount(world.server, world.account, THIRD_PASSWORD);
+    expect(await syncRepository.getSealedDevice()).not.toHaveProperty('passwordChangedElsewhere');
+  });
+
+  it('is joined with this device\'s own key, where another has joined it and changed the password', async () => {
+    const { server, account } = world;
+    const { syncKey, record } = (await syncRepository.openMove())!;
+    const { wrapSyncKey } = await import('./sealedFormat');
+    Object.assign(server.vaultOf(account), { wrappedKey: await wrapSyncKey(syncKey, THIRD_PASSWORD, USER, record.generation), keyUpdatedAt: 'theirs' });
+    expect(await replaceKey()).toMatchObject({ ...done, join: { passwordDiffers: true } });
+    await openAccount(server, account, THIRD_PASSWORD);
+  });
+
+  it('is joined by the password, where the key that is stored here is damaged', async () => {
+    await storeRows((await syncRepository.getMove())!.wrappedPendingKey, async (tx, record) => { await putMoveIn(tx, { ...record, wrappedPendingKey: JSON.stringify({ ciphertext: btoa('x'), iv: btoa('y') }) }); });
+    expect(await replaceKey({ newPassword: OTHER_PASSWORD })).toMatchObject({ state: 'done', join: { state: 'joined' } });
+  });
+});

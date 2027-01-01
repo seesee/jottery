@@ -143,7 +143,7 @@ export class FakeOldServer {
       const { body } = result;
       server.plant(account, wire(body.type === 'deletion' ? await sealDeletion(deletionFrom({ kind: 'note', id }, body), keys) : await sealBody(body, keys)));
     };
-    const attachments = (all: AttachmentRef[] | undefined) => Promise.all((all ?? []).map(async ({ id, filename, mimeType, size }) => ({ id, filename: await open(filename), mimeType, size })));
+    const attachments = (all: AttachmentRef[] | undefined) => Promise.all((all ?? []).map(async ({ id, filename, mimeType, size }) => ({ id, filename: filename.startsWith('{') ? await open(filename) : filename, mimeType, size })));
     for (const note of this.notes.values()) {
       await plant(convertNote({ ...note, content: await open(note.content), tags: await openTags(note.tags), attachments: await attachments(note.attachments) }, keys), note.id);
     }
@@ -159,7 +159,8 @@ export class FakeOldServer {
   }
 }
 
-const open = (text: string) => cryptoService.decryptText(JSON.parse(text), requireMasterKey());
+/** To the last byte: `decryptText` leaves out a byte order mark at the start */
+const open = async (text: string) => new TextDecoder('utf-8', { ignoreBOM: true }).decode(await cryptoService.decryptBinary(JSON.parse(text), requireMasterKey()));
 const openTags = async (tags: string[]) => (await Promise.all(tags.map(tag => decryptJSON<string | string[]>(JSON.parse(tag), requireMasterKey())))).flat();
 
 function isBuiltOn(note: SyncNote, held: SyncNote): boolean {

@@ -1,0 +1,1009 @@
+/**
+ * Moving an account to a new sealed copy (docs/sync-protocol.md, "Moving an account"): one from
+ * before sealed sync, or a sealed one that gets another key. This device reads the whole account
+ * from the server, sends it sealed under a new key beside the copy in use, and then has the server
+ * switch. What is deleted after that is gone for good, so the order of the steps is the protocol's:
+ * nothing is forgotten before the server has the new one, and nothing is left behind unasked.
+ *
+ * It has the turn of a sync from its start to its end, so this device's own syncs don't change what
+ * it reads. Writing goes on meanwhile, and goes up once the device has joined. Until the commit
+ * nothing of the vault is changed, but for the copies of notes that the person asks for.
+ *
+ * It can be stopped anywhere, and called again: what is stored says where it was.
+ *
+ * Nothing calls this until sealed sync is switched on
+ * (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
+ */
+
+import { CryptoError } from '../errors';
+import type { MoveItem, MoveRecord, MoveTrouble, SealedItem, SealedKind } from '../types';
+import { cryptoService } from './crypto';
+import { getDB, STORES, writeTogether } from './db';
+import { serverWrappingIterations, unwrapServerBlob } from './initService';
+import { keyManager, requireMasterKey } from './keyManager';
+import type { NoteBody, VersionBody } from './sealedBody';
+import {
+  commitMove, countedSize, endMove, getOldWrappedKey, listMove, putMoveBlob, putMoveItems, SealedSyncError, startMove,
+  type HeldName, type MoveCommit, type SealedServer, type StartedMove, type Vault,
+} from './sealedClient';
+import { deriveSyncKeys, generateSyncKey, wrapSyncKey, type SyncKeys } from './sealedFormat';
+import { bodyOfNote, bodyOfSearch, bodyOfVersion, noteFrom, sealBody, sealFile, versionFrom } from './sealedItems';
+import { inThisTurn, join, joinWith, joinWithOwnKey, type JoinResult, type JoinStop } from './sealedJoin';
+import {
+  legacySource, opensAnything, readySource, UnknownKind, UnmovableFile,
+  type ItemCopy, type MoveSource, type Patiently, type SourceItem, type Trouble,
+} from './sealedMoveSource';
+import {
+  aboutRow, discardMove, nameRows, openAbout, partsOf, putRow, readAllRows, readRows, rowName, settleRows, type RowName,
+} from './sealedMoveRecord';
+import { stopFor, SyncStopped, type StopReason } from './sealedRun';
+import {
+  isOwnText, keepCommitText, opensWith, ownConnection, readSituation, settleOwnKey, STOPS, storeFor, type AccountSituation, type Asker, type CommitText,
+} from './sealedVault';
+import { alone } from './syncLock';
+import { moveItemKey, startMoveIn, storedKeyOf, syncRepository } from './syncRepository';
+import { syncService } from './syncService';
+import { envelopeOpenedBy } from './vaultPassword';
+
+// ---------------------------------------------------------------- What is asked, and what comes of it
+
+export type MovePurpose = 'upgrade' | 'replaceKey';
+
+export interface MoveProgress {
+  /** Of what the server counts: items, or only the notes of an account from before sealed sync */
+  read: number;
+  /** Absent where the server doesn't say */
+  of?: number;
+  /** Items and files that the new copy has taken in this call */
+  sent: number;
+  files: number;
+}
+
+export interface MoveOptions {
+  purpose: MovePurpose;
+  /** The notes password that the account has now */
+  password: string;
+  /** For `replaceKey`: the one that the new key is for. Without it, the same */
+  newPassword?: string;
+  /** End another device's move, if nothing has been heard of it for a quarter of an hour */
+  takeOver?: boolean;
+  /** The names of everything that the person was shown and agreed to leave behind */
+  agreed?: Iterable<string>;
+  /** Keep the notes among those that could have another id, as copies under one */
+  copyNotes?: boolean;
+  /** At most four times a second */
+  onProgress?: (progress: MoveProgress) => void;
+  /** Stops it, and gives nothing up */
+  signal?: AbortSignal;
+  /** The sync that comes first, and the time. Only a test has its own */
+  sync?: () => Promise<unknown>;
+  pace?: Pace;
+}
+
+export interface Pace {
+  now(): number;
+  wait(ms: number, signal?: AbortSignal): Promise<void>;
+}
+
+/** Something that would be left behind */
+export interface LeftItem {
+  /** What `agreed` is to have */
+  name: string;
+  kind: SealedKind | 'file';
+  id: string;
+  reason: MoveTrouble;
+  field?: string;
+  title?: string;
+  /** When it was changed, made or deleted */
+  date?: string;
+  noteId?: string;
+  size?: number;
+  /** It is a deletion, so its note is gone already */
+  isGone?: true;
+  /** This device has one that can be read, and sends it once it has joined */
+  isHeldHere: boolean;
+  /** An earlier state of it goes along */
+  hasEarlier?: true;
+  /** `copyNotes` keeps it */
+  canCopy?: true;
+  copiedTo?: string;
+}
+
+export type MoveStop = JoinStop
+  | 'alreadyMoved' // an upgrade of an account that this device is in
+  | 'noKey' // the account has no wrapped key, and this device has never synced it, so nothing says that it can read it
+  | 'foreignKey' // the key opens nothing that the server has
+  | 'noGenerationLeft'
+  | 'keepsChanging' // another device does, ten times in a row
+  | 'copyIncomplete' // the server lacks something, whatever is sent to it
+  | 'tooMuchLeft' // to be named in one request
+  | 'notCommitted'; // the server said so, and then that it isn't
+
+/** What the server says to whoever moves an account, or that it can't be had */
+type Result =
+  /** The account has the new copy. `join` says whether this device is in it, and if not, to be called again */
+  | { state: 'done'; join: JoinResult; leftBehind: number; mayHoldOldCopies?: true }
+  | { state: 'needsAgreement'; items: LeftItem[] }
+  /** Another than was given, as another device has changed it. Everything is kept */
+  | { state: 'needsPassword' }
+  | { state: 'wrongPassword' }
+  | { state: 'inProgress'; device: string | null; lastActivity?: string }
+  | { state: 'takenOver'; device: string | null; lastActivity?: string }
+  /** The account has something that this version doesn't know */
+  | { state: 'updateApp' }
+  /** `copyBytes`: what the new copy takes so far */
+  | { state: 'overQuota'; copyBytes: number }
+  | { state: 'switchedOff' }
+  | { state: 'syncIsRunning' }
+  | { state: 'stopped'; reason: MoveStop; retryAfterSeconds?: number; error?: unknown };
+
+/** `copiedNoteIds`: notes that this call has made, which no list shows yet */
+export type MoveOutcome = Result & { copiedNoteIds?: string[] };
+
+// ---------------------------------------------------------------- Limits
+
+/** Requests that fail in a row for something that passes, before the move stops */
+const MAX_FAILURES = 10;
+/** Commits that are refused in a row, without the copy getting any further */
+const MAX_ROUNDS = 10;
+/** So often a move is begun again that was lost, or that nobody has the key of */
+const MAX_STARTS = 3;
+const MAX_TEXTS = 5;
+const RETRY_SECONDS = 60;
+const TIMED_OUT_RETRY_SECONDS = 15;
+/** The server lets another device take over after fifteen */
+const KEEP_ALIVE_MS = 10 * 60_000;
+const PROGRESS_MS = 250;
+
+const RETRIED: ReadonlySet<StopReason> = new Set<StopReason>(['busy', 'offline', 'timedOut', 'serverError']);
+
+const realPace: Pace = {
+  now: () => Date.now(),
+  wait: (ms, signal) => new Promise(resolve => {
+    const done = () => {
+      clearTimeout(timer);
+      unsubscribe();
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    const unsubscribe = keyManager.onLock(done);
+    signal?.addEventListener('abort', done);
+    if (signal?.aborted) done();
+  }),
+};
+
+/** Ends the move from wherever it is */
+class Ended extends Error {
+  constructor(readonly result: Result) {
+    super('The move has ended');
+  }
+}
+const stopped = (reason: MoveStop) => new Ended({ state: 'stopped', reason });
+
+// ---------------------------------------------------------------- Running
+
+/** The pending key, which everything that is sent is sealed under */
+interface Pending extends StartedMove {
+  wrappedPendingKey: string;
+  syncKey: Uint8Array;
+  keys: SyncKeys;
+}
+
+/** What the account is encrypted with now, and the time of its wrapped key */
+interface Present {
+  /** The text that it was found in, so that it takes long only once */
+  wrappedKey: string | null;
+  keyUpdatedAt: string | null;
+  /** Of an account from before sealed sync */
+  masterKey?: Uint8Array;
+}
+
+interface Run {
+  options: MoveOptions;
+  pace: Pace;
+  asker: Asker & { userId: string };
+  /** The same with the person's signal. A commit goes without: whether it was made has to be known */
+  server: SealedServer;
+  failures: number;
+  present: Present | undefined;
+  agreed: Set<RowName>;
+  progress: MoveProgress;
+  toldAt: number;
+  /** When the server last took something */
+  activeAt: number;
+  copiedNoteIds: string[];
+  /** Wrapped once for a call */
+  text: CommitText | undefined;
+}
+
+/** A run that has a move */
+interface Moving extends Run {
+  pending: Pending;
+  source: MoveSource;
+  cursor: string;
+  /** Named by the server as lacking in the copy, and not known to this device until then */
+  sought: RowName[];
+  hasReadAgain: boolean;
+}
+
+/**
+ * Move the account that this device is connected to, or go on with that. Call it again after
+ * whatever it says, with what it asks for.
+ */
+export async function runMove(options: MoveOptions): Promise<MoveOutcome> {
+  const copiedNoteIds: string[] = [];
+  const result = await resultOf(async () => {
+    const run = await startRun(options, copiedNoteIds);
+    const found = await readAccount(run);
+    if (found.situation !== 'committed' && !misfitOf(options.purpose, found)) {
+      await openPresent(run, found.vault);
+      // So that as little as possible of this device's own is still to go up. It is no reason to stop if that fails
+      await (options.sync ?? (() => syncService.syncNow()))().catch(() => {});
+    }
+    const moved = await alone(() => resultOf(() => move(run)));
+    return moved === 'taken' ? { state: 'syncIsRunning' } : moved;
+  });
+  return copiedNoteIds.length > 0 ? { ...result, copiedNoteIds } : result;
+}
+
+async function startRun(options: MoveOptions, copiedNoteIds: string[]): Promise<Run> {
+  if (options.signal?.aborted) throw new SealedSyncError('cancelled');
+  const { userId, ...asker } = await ownConnection();
+  if (!userId) throw stopped('unknownUser');
+  const pace = options.pace ?? realPace;
+  return {
+    options, pace, asker: { ...asker, userId }, server: { ...asker.server, ...(options.signal && { signal: options.signal }) }, failures: 0,
+    present: undefined, agreed: new Set(options.agreed), progress: { read: 0, sent: 0, files: 0 }, toldAt: -Infinity, activeAt: pace.now(),
+    copiedNoteIds, text: undefined,
+  };
+}
+
+/** Whatever ends a move, as what the person can be told */
+async function resultOf(step: () => Promise<Result>): Promise<Result> {
+  try {
+    return await step();
+  } catch (error) {
+    if (error instanceof Ended) return error.result;
+    if (error instanceof UnknownKind) return { state: 'updateApp' };
+    const stop = stopFor(error);
+    if (!stop) return { state: 'stopped', reason: 'failed', error };
+    switch (stop.reason) {
+      case 'overQuota': return { state: 'overQuota', copyBytes: await copyBytes().catch(() => 0) };
+      case 'switchedOff': return { state: 'switchedOff' };
+      default: return { state: 'stopped', reason: stop.reason, ...(stop.retryAfterSeconds !== undefined && { retryAfterSeconds: stop.retryAfterSeconds }) };
+    }
+  }
+}
+
+const copyBytes = async () => [...(await readAllRows()).values()].reduce((sum, { state, size = 0 }) => sum + (state === 'taken' ? size : 0), 0);
+
+/** Ask, and ask again after a wait for as long as it fails for something that passes. Every request of a move can be sent twice */
+async function patiently<Of>(run: Run, request: () => Promise<Of>): Promise<Of> {
+  for (;;) {
+    try {
+      const reply = await request();
+      run.failures = 0;
+      return reply;
+    } catch (error) {
+      const stop = error instanceof SealedSyncError ? stopFor(error) : undefined;
+      if (!stop || !RETRIED.has(stop.reason) || ++run.failures >= MAX_FAILURES) throw error;
+      const seconds = stop.retryAfterSeconds ?? (stop.reason === 'timedOut' ? TIMED_OUT_RETRY_SECONDS : RETRY_SECONDS);
+      await run.pace.wait(seconds * 1000, run.options.signal);
+      if (run.options.signal?.aborted) throw new SealedSyncError('cancelled');
+    }
+  }
+}
+
+function tell(run: Run, isLast = false): void {
+  const now = run.pace.now();
+  if (!run.options.onProgress || (!isLast && now - run.toldAt < PROGRESS_MS)) return;
+  run.toldAt = now;
+  run.options.onProgress({ ...run.progress });
+}
+
+// ---------------------------------------------------------------- Whether this device can
+
+const readAccount = (run: Run): Promise<AccountSituation> => patiently(run, () => readSituation(run.asker));
+
+/** What the account has to be to this device. Anything else ends the move before it starts */
+function misfitOf(purpose: MovePurpose, { situation }: AccountSituation): MoveStop | undefined {
+  if (situation === (purpose === 'upgrade' ? 'needsUpgrade' : 'current')) return undefined;
+  if (situation === 'current') return 'alreadyMoved';
+  return situation === 'newAccount' ? 'newAccount' : STOPS[situation];
+}
+
+/** See to it that the password opens what the account has now. Nothing is sent before that is known */
+async function openPresent(run: Run, vault: Vault | null): Promise<Present> {
+  const { options: { purpose, password }, asker: { userId } } = run;
+  /** The vault's own is no mistake: another device has changed the account's */
+  const refuse = async () => new Ended({ state: await envelopeOpenedBy(password) ? 'needsPassword' : 'wrongPassword' });
+  const before = run.present;
+
+  if (purpose === 'replaceKey') {
+    if (vault?.state !== 'ready') throw stopped('needsKey');
+    const { wrappedKey, keyUpdatedAt } = vault;
+    // One that this device has sent itself meanwhile, after a change of the password here
+    const isKnown = before && (before.wrappedKey === wrappedKey || await isOwnText(wrappedKey));
+    if (!isKnown && !await opensWith(vault, password, userId)) throw await refuse();
+    return run.present = { wrappedKey, keyUpdatedAt };
+  }
+
+  const wrapped = await patiently(run, () => getOldWrappedKey(run.server));
+  if (!wrapped) {
+    // The notes are then under the master key of whoever has synced them
+    if (!await envelopeOpenedBy(password)) throw new Ended({ state: 'wrongPassword' });
+    if (!(await syncRepository.getMetadata())?.lastSyncAt) throw stopped('noKey');
+    return run.present = { wrappedKey: null, keyUpdatedAt: null, masterKey: ownKey().slice() };
+  }
+  const { blob, updatedAt } = wrapped;
+  if (before?.wrappedKey === blob) return run.present = { ...before, keyUpdatedAt: updatedAt };
+  if (serverWrappingIterations(wrapped) === null) throw stopped('unreadableKey');
+  const masterKey = await unwrapServerBlob(wrapped, password, userId);
+  if (!masterKey) throw await refuse();
+  return run.present = { wrappedKey: blob, keyUpdatedAt: updatedAt, masterKey };
+}
+
+/** This vault's own master key */
+function ownKey(): Uint8Array {
+  requireMasterKey();
+  return keyManager.getMasterKey()!.keyBytes;
+}
+
+async function sourceOf(run: Run, vault: Vault, to: SyncKeys): Promise<MoveSource> {
+  const ask: Patiently = request => patiently(run, request);
+  if (vault.state === 'ready') {
+    const opened = await syncRepository.openDevice();
+    if (!opened || opened.device.keyId !== vault.keyId) throw new SyncStopped('left');
+    return readySource(run.server, { generation: vault.generation, keyId: vault.keyId }, { from: await deriveSyncKeys(opened.syncKey), to }, ask);
+  }
+  const { masterKey } = run.present!;
+  const bytes = [masterKey!, ownKey()];
+  const oldKeys = await Promise.all((isSame(bytes[0], bytes[1]) ? bytes.slice(1) : bytes).map(async each => ({
+    bytes: each, key: await crypto.subtle.importKey('raw', each as BufferSource, 'AES-GCM', false, ['decrypt']),
+  })));
+  const knownFiles = (await getDB().getAllKeys(STORES.ATTACHMENTS)).map(String);
+  return legacySource(run.server, { oldKeys, knownFiles }, to, ask);
+}
+
+const isSame = (one: Uint8Array, other: Uint8Array) => one.length === other.length && one.every((byte, index) => byte === other[index]);
+
+// ---------------------------------------------------------------- From the start to the commit
+
+/** All of it, in this device's turn */
+async function move(run: Run): Promise<Result> {
+  const { options: { purpose, takeOver = false } } = run;
+  let hasLost = false;
+  for (let tries = 1; tries <= MAX_STARTS; tries++) {
+    // Before anything is thrown away or started, also after a move that was lost
+    const found = await readAccount(run);
+    const { situation, vault } = found;
+    if (situation === 'committed') return finish(run, found);
+    const record = await ownRecord();
+    const misfit = misfitOf(purpose, found);
+    if (misfit || !vault) {
+      // Of a server that was put back, or is of another version, this says nothing for good
+      if (record && ['needsKey', 'serverEmpty', 'newAccount'].includes(situation)) await discardMove(record.wrappedPendingKey);
+      throw stopped(misfit ?? 'oldServer');
+    }
+    if (vault.move && !vault.move.mine && (record || hasLost) && !(takeOver && tries === 1)) {
+      if (record) await discardMove(record.wrappedPendingKey);
+      return { state: 'takenOver', ...mover(vault.move) };
+    }
+    await openPresent(run, vault);
+    try {
+      const { pending, cursor } = await begin(run, vault, takeOver && tries === 1);
+      return await carryOut({
+        ...run, pending, cursor, source: await sourceOf(run, vault, pending.keys), sought: [], hasReadAgain: false,
+      });
+    } catch (error) {
+      const left = error instanceof UnknownKind && await ownRecord();
+      if (left) {
+        // Another version of the app reads it differently, so it starts afresh
+        await endIt(run, left.moveId!);
+        await discardMove(left.wrappedPendingKey);
+      }
+      if (!(error instanceof SealedSyncError)) throw error;
+      if (error.reason === 'move_in_progress') return { state: 'inProgress', ...mover(error.details) };
+      if (!['move_lost', 'vault_changed', 'update_required'].includes(error.reason)) throw error;
+      hasLost = true;
+    }
+  }
+  throw stopped('keepsChanging');
+}
+
+/** A move's. A first key is none, and is for `putFirstKey` */
+async function ownRecord(): Promise<MoveRecord | undefined> {
+  const record = await syncRepository.getMove();
+  return record?.purpose === 'firstKey' ? undefined : record;
+}
+
+/** A name from the server, without what could make something else of the line that it is shown in */
+const shown = (text: string) => [...text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu, '')].slice(0, 100).join('');
+
+const mover = ({ device, lastActivity }: { device?: string | null; lastActivity?: string }) => ({
+  device: device ? shown(device) || null : null,
+  ...(lastActivity !== undefined && !Number.isNaN(Date.parse(lastActivity)) && { lastActivity: new Date(lastActivity).toISOString() }),
+});
+
+/** Step 1 to 3: a move of this device's, and the key that belongs to it */
+async function begin(run: Run, vault: Vault, takeOver: boolean): Promise<{ pending: Pending; cursor: string }> {
+  const { purpose } = run.options;
+  if (purpose === 'upgrade' && !await ownRecord()) {
+    const { keys } = await newKey();
+    if (!await opensAnything(await sourceOf(run, vault, keys))) throw stopped('foreignKey');
+  }
+  for (let tries = 1; ; tries++) {
+    const started = await patiently(run, () => startMove(run.server, takeOver && tries === 1)).catch((error: unknown) => {
+      if (error instanceof SealedSyncError && error.reason === 'bad_request') throw stopped('noGenerationLeft');
+      throw error;
+    });
+    if (started.generation <= vault.generation) throw new SealedSyncError('unreadable_reply');
+    run.activeAt = run.pace.now();
+
+    const held = await syncRepository.openMove().catch((error: unknown) => {
+      if (error instanceof CryptoError) return null; // damaged, and nothing that was sent opens without it
+      throw error;
+    });
+    if (held && held.record.purpose === purpose && held.record.moveId === started.moveId && held.record.generation === started.generation) {
+      const { record: { wrappedPendingKey, cursor = '' }, syncKey } = held;
+      return { cursor, pending: { ...started, wrappedPendingKey, syncKey, keys: await deriveSyncKeys(syncKey) } };
+    }
+
+    const list = await patiently(run, () => listMove(run.server));
+    if (list && list.moveId === started.moveId && list.items.length + list.blobs.length === 0) return { cursor: '', pending: await keepNewKey(run, started) };
+    if (tries === MAX_STARTS) throw new SealedSyncError('unreadable_reply');
+    // What is there was sealed under a key that nobody has any more
+    if (list) await endIt(run, started.moveId);
+  }
+}
+
+async function newKey() {
+  const syncKey = generateSyncKey();
+  return { syncKey, keys: await deriveSyncKeys(syncKey) };
+}
+
+/** Before anything is sent that only this key opens */
+async function keepNewKey(run: Run, started: StartedMove): Promise<Pending> {
+  const { syncKey, keys } = await newKey();
+  const wrappedPendingKey = await storedKeyOf(syncKey);
+  const { moveId, generation } = started;
+  await storeFor(run.asker, tx => startMoveIn(tx, {
+    wrappedPendingKey, generation, keyId: keys.keyId, purpose: run.options.purpose, moveId, cursor: '', keyUpdatedAt: run.present?.keyUpdatedAt ?? undefined,
+  }));
+  return { ...started, wrappedPendingKey, syncKey, keys };
+}
+
+/** One that is gone already is as good */
+async function endIt(run: Run, moveId: string): Promise<'ended' | 'lost'> {
+  try {
+    await patiently(run, () => endMove(run.server, moveId));
+    return 'ended';
+  } catch (error) {
+    if (error instanceof SealedSyncError && error.reason === 'move_lost') return 'lost';
+    throw error;
+  }
+}
+
+/** Step 4 to 6, until the server has switched, or only the person can go on */
+async function carryOut(run: Moving): Promise<Result> {
+  let refusals = 0;
+  const refusedAgain = (reason: MoveStop) => { if (++refusals >= MAX_ROUNDS) throw stopped(reason); };
+
+  for (let isFirst = true; ; isFirst = false) {
+    await readOn(run);
+    await askForFiles(run, isFirst);
+    if (await hasFoundSought(run)) refusals = 0;
+    const copy = await compareCopy(run);
+    if (!copy) {
+      refusedAgain('copyIncomplete');
+      continue;
+    }
+
+    const left = leftIn(copy.rows);
+    const isAgreed = left.every(([name]) => run.agreed.has(name));
+    if (!isAgreed) {
+      tell(run, true);
+      return { state: 'needsAgreement', items: await listLeft(run, left) };
+    }
+    if (run.options.copyNotes) await makeCopies(run, copy.rows);
+
+    const { wrappedKey } = await textFor(run);
+    const { moveId, keys: { keyId } } = run.pending;
+    if (run.options.signal?.aborted) throw new SealedSyncError('cancelled');
+    try {
+      await patiently(run, () => commitMove(run.asker.server, {
+        moveId, keyId, wrappedKey, keyUpdatedAt: run.present!.keyUpdatedAt, items: copy.items, blobs: copy.blobs, readUpTo: run.cursor,
+        leftBehind: namesIn(left.map(([name]) => name)),
+      }));
+    } catch (error) {
+      if (!(error instanceof SealedSyncError)) throw error;
+      switch (error.reason) {
+        case 'copy_changed':
+          refusedAgain('keepsChanging');
+          break;
+        case 'key_changed':
+          refusedAgain('keepsChanging');
+          await openChangedKey(run);
+          break;
+        case 'copy_incomplete':
+          refusedAgain('copyIncomplete');
+          if (error.details.absent) await sendAbsent(run, error.details.absent);
+          break;
+        case 'too_large':
+          throw left.length > 0 ? stopped('tooMuchLeft') : error;
+        default:
+          throw error;
+      }
+      continue;
+    }
+    // Only the vault says that it was made: to believe an answer would be to join with a key that the account doesn't have
+    const found = await readAccount(run);
+    if (found.situation !== 'committed') throw stopped('notCommitted');
+    tell(run, true);
+    return finish(run, found, { leftBehind: left.length, isConfirmed: true });
+  }
+}
+
+/** Another wrapping of the same key. Whoever wrote it, what was sent is still good */
+async function openChangedKey(run: Moving): Promise<void> {
+  const found = await readAccount(run);
+  if (misfitOf(run.options.purpose, found)) throw new SealedSyncError('move_lost'); // for the account to be looked at afresh
+  try {
+    await openPresent(run, found.vault);
+  } catch (error) {
+    // It was right when the move began
+    throw error instanceof Ended && error.result.state === 'wrongPassword' ? new Ended({ state: 'needsPassword' }) : error;
+  }
+}
+
+/** What the new copy's key is given to the account as, which this device knows again from here on */
+async function textFor(run: Moving): Promise<CommitText> {
+  const { asker, options: { purpose, password, newPassword }, pending: { syncKey, generation, wrappedPendingKey }, present } = run;
+  for (let tries = 1; tries <= MAX_TEXTS; tries++) {
+    const owed = (await syncRepository.getMove())?.owedWrappedKey;
+    let text: CommitText;
+    if (owed !== undefined) {
+      text = { wrappedKey: owed, isOwed: true, envelope: null }; // the password was changed here since the move began
+    } else {
+      const chosen = purpose === 'replaceKey' ? newPassword ?? password : password;
+      run.text ??= { envelope: await envelopeOpenedBy(chosen), isOwed: false, wrappedKey: await wrapSyncKey(syncKey, chosen, asker.userId, generation) };
+      text = run.text;
+    }
+    if (await keepCommitText(asker, wrappedPendingKey, text, present!.keyUpdatedAt)) return text;
+    if (owed === undefined && !(await syncRepository.getMove())?.owedWrappedKey) break;
+  }
+  throw new Ended({ state: 'needsPassword' });
+}
+
+// ---------------------------------------------------------------- Reading and sending
+
+async function readOn(run: Moving): Promise<void> {
+  if (run.cursor === '') Object.assign(run.progress, { read: 0, of: undefined });
+  for (let hasMore = true; hasMore;) {
+    await keepAlive(run);
+    const page = await run.source.page(run.cursor);
+    run.progress.read += page.counted;
+    if (page.remaining !== undefined) run.progress.of = run.progress.read + page.remaining;
+    if (page.items.length > 0 || page.nextCursor !== run.cursor) await takePage(run, page.items, page.nextCursor);
+    run.cursor = page.nextCursor;
+    ({ hasMore } = page);
+    tell(run);
+  }
+}
+
+/** The server takes a move for abandoned that it hears nothing of */
+async function keepAlive(run: Moving): Promise<void> {
+  if (run.pace.now() - run.activeAt < KEEP_ALIVE_MS) return;
+  const { moveId } = await patiently(run, () => startMove(run.server, false));
+  if (moveId !== run.pending.moveId) throw new SealedSyncError('move_lost');
+  run.activeAt = run.pace.now();
+}
+
+/**
+ * Send what a page has. All of it is named in the record before that, and the record says what became
+ * of each before the cursor goes past it.
+ * @param nextCursor - Where the next page starts. Without it, these were asked for by their names
+ */
+async function takePage(run: Moving, items: SourceItem[], nextCursor?: string): Promise<void> {
+  const { wrappedPendingKey } = run.pending;
+  const named = new Map<RowName, MoveItem>();
+  for (const { kind, id, noteId, files } of items) {
+    named.set(rowName(kind, id), { state: 'named', ...(noteId !== undefined && { noteId }) });
+    for (const file of files) named.set(rowName('file', file), { state: 'named', noteId: noteId ?? id });
+  }
+  const before = await readRows(named.keys());
+  const unknown = [...named].filter(([name]) => !before.has(name));
+  if (unknown.length > 0) await nameRows(wrappedPendingKey, new Map(unknown));
+
+  // Of two with one name the last counts
+  const settled = await sendItems(run, [...new Map(items.map(item => [rowName(item.kind, item.id), item])).values()], before);
+  for (const name of named.keys()) {
+    const [kind, id] = partsOf(name);
+    if (kind !== 'file' || before.get(name)?.state === 'taken') continue;
+    await settleFile(run, id, before.get(name) ?? named.get(name)!);
+  }
+  await settleRows(wrappedPendingKey, settled, nextCursor);
+}
+
+async function sendItems(run: Moving, items: SourceItem[], before: ReadonlyMap<RowName, MoveItem>): Promise<Map<RowName, MoveItem>> {
+  const settled = new Map<RowName, MoveItem>();
+  const sources = new Map(items.map(item => [rowName(item.kind, item.id), item]));
+  const cannot = async (name: RowName, { reason, field }: Trouble, more: Partial<MoveItem> = {}) => {
+    const { noteId, isGone, about } = sources.get(name)!;
+    const held = before.get(name);
+    const told = await aboutRow(await about());
+    settled.set(name, {
+      state: 'cannotConvert', reason, ...(field !== undefined && { field }), ...(noteId !== undefined && { noteId }), ...(isGone && { gone: true }),
+      ...((held?.state === 'taken' || held?.hasEarlier) && { hasEarlier: true }), ...(told && { about: told }),
+      ...(held?.copiedTo !== undefined && { copiedTo: held.copiedTo }), ...more,
+    });
+  };
+
+  const sealed = await Promise.all(items.map(async item => ({ name: rowName(item.kind, item.id), result: await item.seal() })));
+  const toSend: SealedItem[] = [];
+  for (const { name, result } of sealed) {
+    if (result.ok) toSend.push(result.item);
+    else await cannot(name, result.trouble, result.canCopy && { canCopy: true });
+  }
+
+  const taken = (sent: SealedItem[]) => {
+    run.activeAt = run.pace.now();
+    for (const { kind, id, noteId, rev, gone, ...rest } of sent) {
+      const name = rowName(kind, id);
+      if (!settled.has(name)) run.progress.sent++;
+      settled.set(name, {
+        state: 'taken', rev, size: countedSize({ kind, id, noteId, rev, gone, ...rest }), ...(noteId !== null && { noteId }), ...(gone && { gone }),
+      });
+    }
+    tell(run);
+  };
+  const send = async (some: SealedItem[]) => {
+    if (some.length === 0) return [];
+    await keepAlive(run);
+    return patiently(run, () => putMoveItems(run.server, run.pending.moveId, some, taken));
+  };
+  for (const { item, reason } of await send(toSend)) {
+    // The oldest revisions are the least loss
+    const [again] = reason === 'too_large' && item.ancestors.length > 0 ? await send([{ ...item, ancestors: [] }]) : [{ item, reason }];
+    if (again) await cannot(rowName(item.kind, item.id), { reason: again.reason === 'too_large' ? 'tooLarge' : 'refused' }, { size: countedSize(item) });
+  }
+  return settled;
+}
+
+/** Fetch a file and send it, and store what became of it at once: it is the longest that anything takes. One at a time, as they can be large */
+async function settleFile(run: Moving, id: string, before: MoveItem): Promise<void> {
+  const { noteId } = before;
+  const row = { ...await sendFile(run, id), ...(noteId !== undefined && { noteId }) };
+  if (row.state === before.state && row.reason === before.reason) return;
+  await settleRows(run.pending.wrappedPendingKey, new Map([[rowName('file', id), row]]));
+}
+
+async function sendFile(run: Moving, id: string): Promise<MoveItem> {
+  await keepAlive(run);
+  let size: number | undefined;
+  try {
+    const sealed = await run.source.file(id);
+    if (!sealed) return { state: 'absent' };
+    size = sealed.length;
+    await keepAlive(run);
+    await patiently(run, () => putMoveBlob(run.server, run.pending.moveId, id, sealed));
+  } catch (error) {
+    const trouble = troubleOf(error);
+    if (!trouble) throw error;
+    return { state: 'cannotConvert', ...trouble, ...(size !== undefined && { size }) };
+  }
+  run.activeAt = run.pace.now();
+  run.progress.files++;
+  tell(run);
+  return { state: 'taken', size };
+}
+
+/** What only says something of the file itself */
+function troubleOf(error: unknown): Trouble | undefined {
+  if (error instanceof UnmovableFile) return error.trouble;
+  if (!(error instanceof SealedSyncError)) return undefined;
+  switch (error.reason) {
+    case 'too_large': return { reason: 'tooLarge' };
+    case 'bad_request': return { reason: 'refused' };
+    case 'cannot_ask': return { reason: 'badId', field: 'id' };
+    default: return undefined;
+  }
+}
+
+/** Step 6.2: files that the server didn't have can have arrived. Once in a call also those that couldn't be moved */
+async function askForFiles(run: Moving, isFirst: boolean): Promise<void> {
+  for (const [name, row] of await readAllRows()) {
+    const [kind, id] = partsOf(name);
+    if (kind === 'file' && (row.state === 'absent' || row.state === 'named' || (isFirst && row.state === 'cannotConvert'))) await settleFile(run, id, row);
+  }
+}
+
+// ---------------------------------------------------------------- What the new copy has
+
+interface Copy {
+  /** How many it holds, by its own list */
+  items: number;
+  blobs: number;
+  rows: Map<RowName, MoveItem>;
+}
+
+/**
+ * Step 6.3: hold the list of the new copy against the record, and send what isn't there.
+ * @returns Nothing if anything was missing: it has to be looked at again
+ */
+async function compareCopy(run: Moving): Promise<Copy | undefined> {
+  const { moveId } = run.pending;
+  const listed = new Map<RowName, string | undefined>();
+  let after: string | undefined;
+  do {
+    const page = await patiently(run, () => listMove(run.server, after));
+    if (page?.moveId !== moveId) throw new SealedSyncError('move_lost');
+    for (const { kind, id, rev } of page.items) listed.set(rowName(kind, id), rev);
+    for (const id of page.blobs) listed.set(rowName('file', id), undefined);
+    after = page.after ?? undefined;
+  } while (after !== undefined);
+
+  const rows = await readAllRows();
+  // Named before it was sent, all of it. So a part of the record is lost, and what else it had can't be known
+  const isLost = !run.hasReadAgain && [...listed.keys()].some(name => !rows.has(name));
+  const missing = [...rows].filter(([name, { state, rev }]) => state === 'taken' && (!listed.has(name) || listed.get(name) !== rev)).map(([name]) => partsOf(name));
+  const files = missing.filter(([kind]) => kind === 'file');
+  const items = missing.filter(([kind]) => kind !== 'file').map(([kind, id]) => ({ kind, id }));
+  for (const [, id] of files) await settleFile(run, id, { ...rows.get(rowName('file', id)), state: 'named' });
+  if (isLost) run.hasReadAgain = true;
+  if (items.length > 0 || isLost) await sendAgain(run, isLost ? [] : items, isLost);
+  if (missing.length > 0 || isLost) return undefined;
+
+  // A server that refuses whatever it is sent says nothing of what it was sent
+  const states = [...rows.values()];
+  if (states.some(({ reason }) => reason === 'refused') && !states.some(({ state }) => state === 'taken')) throw new SealedSyncError('unreadable_reply');
+  const blobs = [...listed.keys()].filter(name => partsOf(name)[0] === 'file').length;
+  return { items: listed.size - blobs, blobs, rows };
+}
+
+/** Ask for items by their names, or read everything again where the server can't be asked that */
+async function sendAgain(run: Moving, names: HeldName[], isAll = false): Promise<void> {
+  const { item } = run.source;
+  if (isAll || !item) {
+    run.cursor = '';
+    await settleRows(run.pending.wrappedPendingKey, new Map(), '');
+    return;
+  }
+  for (let at = 0; at < names.length; at += 100) {
+    const found = await Promise.all(names.slice(at, at + 100).map(async ({ kind, id }) => ({ kind, id, held: await askFor(item, kind, id) })));
+    await takePage(run, found.flatMap(({ held }) => held ? [held] : []));
+    // The server has it no more, so the copy needn't
+    const gone = found.filter(({ held }) => !held).map(({ kind, id }) => rowName(kind, id));
+    const known = await readRows(gone);
+    await settleRows(run.pending.wrappedPendingKey, new Map([...known].map(([name, row]) => [name, { ...row, state: 'absent' as const }])));
+  }
+}
+
+/** A name that can't be asked for is as good as none */
+const askFor = (item: NonNullable<MoveSource['item']>, kind: string, id: string) => item(kind, id).catch((error: unknown) => {
+  if (error instanceof SealedSyncError && error.reason === 'cannot_ask') return null;
+  throw error;
+});
+
+/** Send what the server says that the vault has and the copy hasn't. This device's record was wrong then, or nothing names it */
+async function sendAbsent(run: Moving, { items, blobs }: { items: HeldName[]; blobs: string[] }): Promise<void> {
+  const names = [...items.map(({ kind, id }) => rowName(kind, id)), ...blobs.map(id => rowName('file', id))];
+  const before = await readRows(names);
+  run.sought = names.filter(name => before.get(name)?.state !== 'taken');
+  for (const id of blobs) await settleFile(run, id, { ...before.get(rowName('file', id)), state: 'named' });
+  if (items.length > 0) await sendAgain(run, items);
+}
+
+/** Whether any of it was there, so that the copy has got further */
+async function hasFoundSought(run: Moving): Promise<boolean> {
+  const rows = await readRows(run.sought);
+  run.sought = [];
+  return [...rows.values()].some(({ state }) => state === 'taken' || state === 'cannotConvert');
+}
+
+// ---------------------------------------------------------------- What is left behind
+
+/** Everything that couldn't be converted, but for the versions of a deleted note, which go with it */
+const leftIn = (rows: ReadonlyMap<RowName, MoveItem>): [RowName, MoveItem][] => [...rows].filter(([name, { state, noteId }]) =>
+  state === 'cannotConvert' && !(partsOf(name)[0] === 'version' && noteId !== undefined && rows.get(rowName('note', noteId))?.gone && rows.get(rowName('note', noteId))?.state === 'taken'));
+
+function namesIn(names: RowName[]): MoveCommit['leftBehind'] {
+  const parts = names.map(partsOf);
+  return {
+    items: parts.filter(([kind]) => kind !== 'file').map(([kind, id]) => ({ kind, id })),
+    blobs: parts.filter(([kind]) => kind === 'file').map(([, id]) => id),
+  };
+}
+
+async function listLeft(run: Moving, left: [RowName, MoveItem][]): Promise<LeftItem[]> {
+  const items: LeftItem[] = [];
+  for (const [name, row] of left) {
+    const [kind, id] = partsOf(name);
+    const { field, noteId, size, gone, hasEarlier, canCopy, copiedTo, reason = 'unreadable' } = row;
+    items.push({
+      name, kind, id, reason, ...await openAbout(row), isHeldHere: !gone && await isHeldHere(run, kind, id, reason),
+      ...(field !== undefined && { field }), ...(noteId !== undefined && { noteId }), ...(size !== undefined && { size }), ...(gone && { isGone: true }),
+      ...(hasEarlier && { hasEarlier }), ...(canCopy && { canCopy }), ...(copiedTo !== undefined && { copiedTo }),
+    });
+  }
+  return items;
+}
+
+/** Whether this vault has one that a sealed account could take */
+async function isHeldHere({ pending: { keys } }: Moving, kind: SealedKind | 'file', id: string, reason: MoveTrouble): Promise<boolean> {
+  if (reason === 'tooLarge' || reason === 'refused') return false; // as this one would be
+  const db = getDB();
+  try {
+    switch (kind) {
+      case 'note': {
+        const note = await db.get(STORES.NOTES, id);
+        return !!note && !!await sealBody(await bodyOfNote(note, keys), keys);
+      }
+      case 'version': {
+        const version = await db.get(STORES.NOTE_VERSIONS, id);
+        return !!version && !!await sealBody(await bodyOfVersion(version, keys), keys);
+      }
+      case 'search': {
+        const search = await db.get(STORES.SAVED_SEARCHES, id);
+        return !!search && !!await sealBody(await bodyOfSearch(search, keys), keys);
+      }
+      case 'file': {
+        const stored = await db.get(STORES.ATTACHMENTS, id);
+        return !!stored && !!await sealFile(id, stored, keys);
+      }
+    }
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------- Copies of notes that can't keep their id
+
+/**
+ * Keep a note that no sealed account can have under its id as another note of this vault, with its
+ * history and files, as the server has them. It goes up with everything else that is new here. Its
+ * ids follow from the old ones, so it is made once, whatever comes in between.
+ */
+async function makeCopies(run: Moving, rows: ReadonlyMap<RowName, MoveItem>): Promise<void> {
+  const wanted = new Set([...rows].filter(([, { canCopy, copiedTo }]) => canCopy && copiedTo === undefined).map(([name]) => partsOf(name)[1]));
+  if (wanted.size === 0) return;
+  const notes = new Map<string, SourceItem>();
+  const versions = new Map<string, SourceItem[]>();
+  for (let cursor = '', hasMore = true; hasMore;) {
+    await keepAlive(run);
+    const page = await run.source.page(cursor);
+    for (const item of page.items) {
+      if (item.kind === 'note' && !item.isGone && wanted.has(item.id)) notes.set(item.id, item);
+      if (item.kind === 'version' && wanted.has(item.noteId!)) versions.set(item.noteId!, [...versions.get(item.noteId!) ?? [], item]);
+    }
+    ({ nextCursor: cursor, hasMore } = page);
+  }
+  for (const [id, item] of notes) {
+    const copy = await item.copy?.();
+    if (!copy) continue;
+    const history = (await Promise.all((versions.get(id) ?? []).map(async version => ({ id: version.id, copy: await version.copy?.() }))))
+      .flatMap(({ id: of, copy: made }) => made ? [{ id: of, copy: made }] : []);
+    await keepCopy(run, id, copy, history);
+  }
+}
+
+async function keepCopy(run: Moving, id: string, copy: ItemCopy, history: { id: string; copy: ItemCopy }[]): Promise<void> {
+  const body = copy.body as NoteBody;
+  const files = new Map([copy, ...history.map(version => version.copy)].flatMap(made => made.files.map(({ from, to }) => [to, from])));
+  const note = { ...await noteFrom(body), needsSync: true };
+  const versions = await Promise.all(history.map(version => versionFrom(version.copy.body as VersionBody)));
+  const source = rowName('note', id);
+
+  for (let isKept = false; !isKept;) {
+    const fetched: string[] = [];
+    for (const [to, from] of files) if (await keepFile(run, from, to)) fetched.push(to);
+    isKept = await writeTogether([STORES.NOTES, STORES.NOTE_VERSIONS, STORES.DELETIONS, STORES.ATTACHMENTS, STORES.SEALED_MOVE], async tx => {
+      // Nothing names them until now, so they can have been cleared away
+      const held = await Promise.all(fetched.map(file => tx.objectStore(STORES.ATTACHMENTS).getKey(file)));
+      if (held.some(key => key === undefined)) return false;
+      const isMade = !!await tx.objectStore(STORES.NOTES).getKey(body.id) || !!await tx.objectStore(STORES.DELETIONS).getKey(body.id);
+      if (!isMade) {
+        await tx.objectStore(STORES.NOTES).put(note);
+        for (const version of versions) await tx.objectStore(STORES.NOTE_VERSIONS).put(version);
+      }
+      for (const name of [source, ...history.map(version => rowName('version', version.id))]) {
+        const row = await tx.objectStore(STORES.SEALED_MOVE).get(moveItemKey(...partsOf(name))) as MoveItem | undefined;
+        if (row) await putRow(tx, name, { ...row, copiedTo: body.id });
+      }
+      return true;
+    });
+  }
+  run.copiedNoteIds.push(body.id);
+}
+
+/** @returns Whether this vault has it now. The server can have lost it */
+async function keepFile(run: Moving, from: string, to: string): Promise<boolean> {
+  if (await getDB().getKey(STORES.ATTACHMENTS, to) !== undefined) return true;
+  await keepAlive(run);
+  const bytes = await run.source.openFile!(from).catch((error: unknown) => {
+    if (error instanceof UnmovableFile) return null;
+    throw error;
+  });
+  if (!bytes) return false;
+  const encrypted = await cryptoService.encryptBinary(bytes.buffer as ArrayBuffer, requireMasterKey());
+  await getDB().put(STORES.ATTACHMENTS, new TextEncoder().encode(JSON.stringify(encrypted)).buffer as ArrayBuffer, to);
+  return true;
+}
+
+// ---------------------------------------------------------------- Once it is committed
+
+/**
+ * The account has the key that this device made. Nothing is given up from here on: the key is tried
+ * with the password, and this device joins with it.
+ * @param isConfirmed - The server answered the commit, so the copies from before are deleted too
+ */
+async function finish(run: Run, found: AccountSituation, { leftBehind = 0, isConfirmed = false } = {}): Promise<Result> {
+  const { asker, options: { purpose, password, newPassword } } = run;
+  const record = await syncRepository.getMove();
+  const { vault } = found;
+  if (!record || vault?.state !== 'ready' || vault.generation !== record.generation) throw new SealedSyncError('unreadable_reply');
+  const mayHoldOldCopies = record.purpose === 'replaceKey' && !isConfirmed && !await commitAgain(run, record, vault.wrappedKey);
+  const chosen = purpose === 'replaceKey' ? newPassword ?? password : password;
+  const done = (joined: JoinResult): Result => ({ state: 'done', join: joined, leftBehind, ...(mayHoldOldCopies && { mayHoldOldCopies: true }) });
+
+  let made: Awaited<ReturnType<typeof settleOwnKey>>;
+  try {
+    made = await patiently(run, () => settleOwnKey(asker, chosen, found));
+  } catch (error) {
+    if (!(error instanceof CryptoError)) throw error;
+    return done(await join(chosen, inThisTurn)); // the key that is stored here is damaged, and the account's is the same
+  }
+  if (made.isStored) {
+    const joined = await joinWith(made, chosen, inThisTurn);
+    if (joined.state !== 'needsPassword') return done(joined);
+  } else if (!made.needsPassword) {
+    throw new SyncStopped('moving');
+  }
+  // Under a password that isn't this vault's. That stays, and this device remembers that they differ
+  return done(await joinWithOwnKey(inThisTurn));
+}
+
+/** The same commit once more, for the server to finish deleting. It knows it by its key */
+async function commitAgain({ asker }: Run, { moveId = '', keyId, generation }: MoveRecord, wrappedKey: string): Promise<boolean> {
+  try {
+    const said = await commitMove(asker.server, { moveId, keyId, wrappedKey, keyUpdatedAt: null, items: 0, blobs: 0, readUpTo: '', leftBehind: { items: [], blobs: [] } });
+    return said.generation === generation;
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------- Giving up
+
+export type GaveUp =
+  /** The account is as it was, and nothing of the move is left here */
+  | { state: 'gaveUp' }
+  /** It had gone through, so there is nothing to give up. `runMove` finishes it */
+  | { state: 'committed' }
+  | { state: 'syncIsRunning' }
+  | { state: 'stopped'; reason: MoveStop; retryAfterSeconds?: number; error?: unknown };
+
+/**
+ * End a move and delete its copy. A `runMove` that is under way has to be stopped first.
+ * @param moveId - As the record has it
+ */
+export async function giveUpMove(moveId: string, pace?: Pace): Promise<GaveUp> {
+  const result = await alone(async (): Promise<GaveUp> => {
+    try {
+      const run = await startRun({ purpose: 'upgrade', password: '', pace }, []);
+      // A commit can have been sent, and its reply lost
+      const isCommitted = async () => (await readAccount(run)).situation === 'committed';
+      if (await isCommitted()) return { state: 'committed' };
+      if (await endIt(run, moveId) === 'lost' && await isCommitted()) return { state: 'committed' };
+      const record = await ownRecord();
+      if (record?.moveId === moveId) await discardMove(record.wrappedPendingKey);
+      return { state: 'gaveUp' };
+    } catch (error) {
+      if (error instanceof Ended && error.result.state === 'stopped') return error.result;
+      const stop = stopFor(error);
+      return { state: 'stopped', reason: stop?.reason ?? 'failed', ...(stop?.retryAfterSeconds !== undefined && { retryAfterSeconds: stop.retryAfterSeconds }), ...(!stop && { error }) };
+    }
+  });
+  return result === 'taken' ? { state: 'syncIsRunning' } : result;
+}
