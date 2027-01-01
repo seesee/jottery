@@ -373,13 +373,15 @@ class SyncService {
 
   /**
    * Perform full bidirectional sync, and another one if the server told of a change meanwhile.
-   * It tells only once, and while it can, nothing else syncs by itself
+   * It tells only once, and while it can, nothing else syncs by itself. Another is an ordinary
+   * sync: it makes good an ordinary one that failed, but not a full one, and takes nothing from a good one
    */
   async syncNow(forceFullSync = false): Promise<{ success: boolean; error?: string }> {
     let result = await this.syncOnce(forceFullSync);
     while (this.hasNews && !this.isSyncing) {
       this.hasNews = false;
-      result = await this.syncOnce(false);
+      const next = await this.syncOnce(false);
+      if (!result.success && !forceFullSync) result = next;
     }
     return result;
   }

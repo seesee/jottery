@@ -243,6 +243,34 @@ describe('what another device sends while a sync runs', () => {
     expect(pulls()).toBe(3);
   });
 
+  it('is fetched at once while nothing runs, and doesn\'t wait for whatever syncs next', async () => {
+    vault.server.plant(vault.account, await sealed(vault.keys, noteBody()));
+    tell();
+    await vi.waitFor(() => expect(get(notes).map(({ content }) => content)).toEqual(['theirs']));
+    await vi.waitFor(() => expect(get(isSyncing)).toBe(false));
+    expect(pulls()).toBe(1);
+  });
+
+  /** The first sync ends in one way, and the one that follows it in another */
+  const ends = (...ways: boolean[]) => {
+    vi.spyOn(syncService as unknown as { syncOnce: (full: boolean) => Promise<{ success: boolean; error?: string }> }, 'syncOnce')
+      .mockImplementation(async () => {
+        const isGood = ways.shift()!;
+        if (ways.length > 0) (syncService as unknown as { hasNews: boolean }).hasNews = true;
+        return isGood ? { success: true } : { success: false, error: 'no' };
+      });
+  };
+  it.each([
+    ['a full one that failed isn\'t called good for the ordinary one after it', true, [false, true], false],
+    ['one that went well isn\'t called failed for the one after it', false, [true, false], true],
+    ['nor is a full one', true, [true, false], true],
+    ['an ordinary one that failed is made good by the one after it', false, [false, true], true],
+    ['and isn\'t if that fails too', false, [false, false], false],
+  ])('%s', async (_name, isFull, ways, success) => {
+    ends(...ways);
+    expect((await syncService.syncNow(isFull)).success).toBe(success);
+  });
+
   it('isn\'t asked for any more by a device that has been locked or disconnected since', async () => {
     comesAfterThePull(() => syncService.disconnectFromSyncEvents());
     await syncService.syncNow();
