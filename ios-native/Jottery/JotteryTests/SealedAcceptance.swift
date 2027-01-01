@@ -527,6 +527,63 @@ struct RealSealedServerTests {
         #expect(try await device.synced().pushed == 0)
     }
 
+    /// What version 1 left on three devices: the first brings it to an account that has nothing, and the other two
+    /// join that one at the same time.
+    @Test func devicesFromBeforeJoinAtOnce() async throws {
+        let name = "\(acceptanceCases.count + 5)"
+        func before(_ name: String) throws -> SealedDevice {
+            let device = try SealedDevice(as: account(name), joined: false, live: SealedClient.defaultConfiguration)
+            try device.isLocked(with: SealedDevice.password)
+            return device
+        }
+        let (first, device, other) = (try before(name), try before(name), try before("\(name)-b"))
+        struct Key: Encodable { let generation = 1, keyId = ChangeVault.syncKeys.keyId, wrappedKey: String, replace = true }
+        let key = try JSONEncoder().encode(Key(wrappedKey: first.wrapped(with: SealedDevice.password)))
+        #expect(try await TestDevice(first.account).ask("PUT", "v2/vault/key", key).status == 200)
+
+        func id() -> String { UUID().uuidString.lowercased() }
+        let (shared, edited, binned, deleted) = (id(), id(), id(), id())
+        let file = try first.file("a file")
+        for each in [first, device, other] {
+            try each.old("shared", id: shared) { $0.attachments = try SealedDevice.named([file]) }
+            try each.old("deleted", id: deleted)
+        }
+        let search = try first.search("mine")
+        try first.old("as it was", id: edited)
+        try device.old("as it was", id: edited, SealedDevice.types("typed here"))
+        try other.old("as it was", id: edited, SealedDevice.types("typed there", hash: "three"))
+        try first.old("to go", id: binned)
+        try other.old("to go", id: binned, SealedDevice.bins())
+        try other.write { try $0.execute(sql: "UPDATE notes SET needs_sync = 1 WHERE id = ?", arguments: [binned]) }
+        let alone = try [device.old("only here"), other.old("only there")]
+
+        #expect(try await first.joins().pushed >= 5)
+        try first.notes.softDelete(id: deleted, key: SealedDevice.key)
+        try first.notes.permanentlyDelete(id: deleted, key: SealedDevice.key)
+        try await first.synced()
+
+        async let here = device.joins()
+        async let there = other.joins()
+        _ = try await (here, there)
+        for _ in 0..<2 { for each in [device, other, first] { try await each.synced() } }
+
+        // One of the two came second, and has the other's text beside its own
+        let waiting = try [device, other].filter { try $0.conflict(edited) != nil }
+        #expect(waiting.count == 1)
+        for each in waiting { #expect(try await each.service.resolveConflict(noteId: edited, strategy: .keepLocal)) }
+        for _ in 0..<2 { for each in [device, other, first] { try await each.synced() } }
+        for each in [first, device, other] {
+            #expect(try each.text(shared) == "shared" && each.fileText(file) == "a file" && each.searchName(search) == "mine")
+            #expect(try each.text(binned) == "bin: to go")
+            #expect(try alone.map(each.text) == ["only here", "only there"])
+            #expect(try Set([each.text(edited) ?? ""] + each.historyTexts(edited)).isSuperset(of: ["typed here", "typed there"]))
+            #expect(try each.stored(edited)?.contentHash == first.stored(edited)?.contentHash)
+            let outcome = try await each.synced()
+            #expect(outcome.pushed == 0 && outcome.pulled == 0 && outcome.unverified.isEmpty && outcome.heldBack.isEmpty)
+        }
+        #expect(try device.text(deleted) == "bin: deleted" && other.text(deleted) == "bin: deleted" && first.stored(deleted) == nil)
+    }
+
     /// The account takes files of 5 MB, and no note above 11 MiB.
     @Test func whatIsTooLargeIsHeldBackAndTheRestGoesUp() async throws {
         let (device, other) = try pair(4)

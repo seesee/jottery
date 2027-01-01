@@ -7,27 +7,36 @@ import Testing
 /// at once, with syncs that lose their connection, are closed, or have somebody at work in the middle.
 /// In the end all have the same, and no text is lost.
 ///
+/// Half of the runs begin with version 1. The account moves at some point, and each device joins at another.
+///
 /// `RANDOM_SEEDS=from-to` runs others than the usual ones (`TEST_RUNNER_RANDOM_SEEDS` for
 /// xcodebuild). One that fails says what was done, in order.
 struct SealedSyncDevicesTests {
     private typealias Trouble = Household.Trouble
 
     /// Without the numbers in a note's history: each device counts for itself, a backup gives a number
-    /// that two versions share to one of them, and neither is a change.
-    private static func comparable(_ all: [String: SealedBody]) -> [String: SealedBody] {
+    /// that two versions share to one of them, and neither is a change. `isFromBefore`: under version 1, each
+    /// device also noted for itself when and why it made a version, and wrote one date in two ways.
+    private static func comparable(_ all: [String: SealedBody], isFromBefore: Bool) -> [String: SealedBody] {
         all.compactMapValues { body in
             switch body {
             case .note(var note):
                 note.version = 0
+                if isFromBefore { (note.createdAt, note.modifiedAt) = (asOne(note.createdAt), asOne(note.modifiedAt)) }
                 return .note(note)
             case .version(var version):
                 version.version = 0
+                if isFromBefore { (version.createdAt, version.syncedAt, version.reason) = ("", "", "") }
                 return .version(version)
-            case .search: return body
+            case .search(var search):
+                if isFromBefore { (search.createdAt, search.modifiedAt) = (asOne(search.createdAt), asOne(search.modifiedAt)) }
+                return .search(search)
             case .deletion: return nil
             }
         }
     }
+
+    private static func asOne(_ date: String) -> String { Date(iso8601: date)?.iso8601 ?? date }
 
     private static func check(_ isFine: Bool, _ what: @autoclosure () -> String) throws {
         if !isFine { throw Trouble(what()) }
@@ -50,7 +59,8 @@ struct SealedSyncDevicesTests {
         }
         var returned = 0
         for member in home.members {
-            let (here, there) = (comparable(try home.bodies(member)), comparable(try home.onServer()))
+            let (here, there) = (comparable(try home.bodies(member), isFromBefore: home.isFromBefore),
+                                 comparable(try home.onServer(), isFromBefore: home.isFromBefore))
             try check(lacking(here, there).isEmpty, "\(member.name) lacks at once: \(lacking(here, there))")
             returned += lacking(here, there, isStrict: true).count
         }
@@ -60,7 +70,7 @@ struct SealedSyncDevicesTests {
         }
 
         let everything = try home.onServer()
-        let server = comparable(everything)
+        let server = comparable(everything, isFromBefore: home.isFromBefore)
         for member in home.members {
             let name = member.name
             let all = try home.bodies(member)
@@ -68,7 +78,7 @@ struct SealedSyncDevicesTests {
                 guard case .deletion = body else { continue }
                 guard case .deletion? = everything[item] else { throw Trouble("\(name) holds \(item) for a deletion that isn't") }
             }
-            var here = comparable(all)
+            var here = comparable(all, isFromBefore: home.isFromBefore)
             try check(lacking(here, server, isStrict: true).isEmpty, "\(name) lacks \(lacking(here, server, isStrict: true))")
             try check(lacking(server, here).isEmpty, "only \(name) has \(lacking(server, here))")
             let onlyHere = lacking(server, here, isStrict: true)
@@ -95,7 +105,7 @@ struct SealedSyncDevicesTests {
             if !removed.isEmpty { Household.count("allowed: files that were removed as their note was being sent", removed.count) }
             let deleted = nowhere.intersection(home.deletedFiles)
             if !deleted.isEmpty { Household.count("allowed: files that were deleted with their note before they had gone up", deleted.count) }
-            let unnamed = files.stored.subtracting(files.inNotes.values).subtracting(files.inVersions.values)
+            let unnamed = files.stored.subtracting(files.inNotes.values).subtracting(files.inVersions.values).subtracting(member.strays)
             try check(unnamed.isEmpty, "\(name) keeps files for nothing: \(unnamed)")
 
             let before = try home.dump(member)
@@ -111,16 +121,18 @@ struct SealedSyncDevicesTests {
             let after = try home.dump(member)
             for (table, rows) in before where after[table] != rows { throw Trouble("\(name) has more to store in \(table)") }
         }
+        let back = try home.cameBackForNothing()
+        try check(back.isEmpty, "deleted for good, and back: \(back)")
         let lost = try home.lostTexts()
         try check(lost.isEmpty, "texts that are nowhere: \(lost)")
     }
 
     /// Nil if all is well.
-    private static func problem(ofSeed seed: UInt64) async -> String? {
+    private static func problem(ofSeed seed: UInt64, isFromBefore: Bool) async -> String? {
         var home: Household?
         defer { home?.close() }
         do {
-            let made = try Household(seed: seed, count: seed % 2 == 0 ? 3 : 2)
+            let made = try Household(seed: seed, count: seed % 2 == 0 ? 3 : 2, isFromBefore: isFromBefore)
             home = made
             try await run(seed, in: made)
             return nil
@@ -129,14 +141,14 @@ struct SealedSyncDevicesTests {
         }
     }
 
-    @Test func everyDeviceEndsWithTheSameAndNoTextIsLost() async throws {
+    @Test(arguments: [false, true]) func everyDeviceEndsWithTheSameAndNoTextIsLost(isFromBefore: Bool) async throws {
         let bounds = ProcessInfo.processInfo.environment["RANDOM_SEEDS"]?.split(separator: "-").compactMap { UInt64($0) }
         let seeds = bounds.map { $0[0]...$0[1] } ?? 1...200
         await withTaskGroup(of: Void.self) { group in
             for (index, seed) in seeds.enumerated() {
                 if index >= 8 { await group.next() }
                 group.addTask {
-                    if let problem = await Self.problem(ofSeed: seed) { Issue.record("seed \(seed): \(problem)") }
+                    if let problem = await Self.problem(ofSeed: seed, isFromBefore: isFromBefore) { Issue.record("seed \(seed): \(problem)") }
                 }
             }
         }
