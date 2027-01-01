@@ -33,10 +33,17 @@ afterEach(() => { home?.close(); home = undefined; });
  * Without the deletions, and the number that a note is at: each device counts for itself, which is no change
  */
 const comparable = (all: Map<string, Body>, isOld = false) => Object.fromEntries([...all].filter(([, { type }]) => type !== 'deletion')
-  .map(([name, body]) => [name, body.type === 'note' ? { ...body, version: 0 } : body.type === 'version' && isOld ? { ...body, ...UNSHARED } : body] as const)
+  .map(([name, body]) => [name, { ...body, ...(body.type === 'note' && { version: 0 }), ...(isOld && fromBefore(body)) } as Body] as const)
   .sort(([a], [b]) => a.localeCompare(b)));
-/** Of a version from before they joined, devices have different dates, and version 1 never sent its colour */
-const UNSHARED = { createdAt: '', syncedAt: '', color: undefined, version: 0 };
+
+/** What an item from before they joined has otherwise on each device, and no device can tell or needs to */
+function fromBefore(body: Body): Partial<Body> {
+  // Each dated it itself, and version 1 never sent its colour
+  if (body.type === 'version') return { createdAt: '', syncedAt: '', color: undefined, version: 0 };
+  // The same time can be written in two ways, with a zero for the milliseconds or without
+  const same = (date: string) => new Date(date).toISOString();
+  return body.type === 'search' ? { createdAt: same(body.createdAt), modifiedAt: same(body.modifiedAt) } : {};
+}
 
 async function run(seed: number, isOld = false): Promise<void> {
   home = new Household(seed, { isOld });

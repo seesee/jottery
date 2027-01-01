@@ -361,7 +361,11 @@ export class Household {
     lock: () => this.to(this.live, 'locks', id => noteService.lockNote(id)),
     unlock: () => this.to(() => this.one(({ locked }) => locked), 'unlocks', id => noteService.unlockNote(id)),
     bin: () => this.to(() => this.one(({ deleted, locked }) => !deleted && !locked), 'bins', id => noteService.deleteNote(id)),
-    restore: () => this.to(() => this.one(({ deleted }) => deleted), 'restores', id => noteService.restoreNote(id)),
+    restore: () => this.to(() => this.one(({ deleted }) => deleted), 'restores', async id => {
+      await noteService.restoreNote(id);
+      // With version 1, that doesn't show in its hash
+      if (!await this.isIn()) this.deletedAs.delete(id);
+    }),
     purge: () => this.to(() => this.one(({ deleted }) => deleted), 'deletes for good', id => this.purge([id], () => noteService.permanentlyDeleteNote(id))),
     duplicate: () => this.to(this.live, 'duplicates', async id => {
       // One that is still to come is fetched for it, or it isn't made at all
@@ -674,7 +678,10 @@ export class Household {
 
   /** @returns What came of it, for the caller to judge */
   async sync(): Promise<SealedOutcome> {
-    const outcome = this.old && !await syncRepository.isJoined() ? await this.syncToday() : await syncSealed(this.device.account);
+    const isIn = !this.old || await syncRepository.isJoined();
+    const isJoining = isIn && (await syncRepository.getSealedDevice())?.joinStage !== undefined;
+    const outcome = isIn ? await syncSealed(this.device.account) : await this.syncToday();
+    if (isJoining) await this.excuseStrays(); // As after the sync that it was stopped in
     if (!points.isClosed && !outcome.stopped) await this.lookForLeaks();
     await this.lookAtTexts();
     if (outcome.error && !points.isClosed) throw outcome.error;
