@@ -306,6 +306,46 @@ describe('upgrading', () => {
     expect(get(moveView)).toMatchObject({ step: 'gaveUp' });
   });
 
+  it('nor as this device can\'t read its own storage after the commit', async () => {
+    const world = await oldWorld();
+    world.server.after = async (request, response) => {
+      if (isCommit(request) && response.ok) vi.spyOn(syncRepository, 'getMove').mockRejectedValue(new Error('storage'));
+      return undefined;
+    };
+    await startMove('upgrade', PASSWORD);
+    expect(await until('stopped')).toEqual({ purpose: 'upgrade', step: 'stopped', reason: 'failed', mayBeDone: true });
+    await whenIdle();
+  });
+
+  it('is done if it is, though the notes can\'t be shown anew at that moment', async () => {
+    await oldWorld();
+    vi.spyOn(vaultReloads, 'update').mockImplementation(() => { throw new Error('storage'); });
+    await startMove('upgrade', PASSWORD);
+    await settled();
+    expect(get(moveView)).toMatchObject({ step: 'done' });
+  });
+
+  it('says what stayed behind, also if only the next unlock finds out that it is done', async () => {
+    const world = await oldWorld();
+    await plantMuch(world);
+    await plantBad(world);
+    await startMove('upgrade', PASSWORD);
+    await until('agree');
+    const view = await agreed(); // the server names a file that no note does
+    if (view.step !== 'agree') throw new Error(`it is at ${JSON.stringify(view)}`);
+    loseCommit(world, true);
+    agreeToLeave({ copyNotes: false });
+    await vi.waitFor(() => expect(get(moveView)).toMatchObject({ waiting: expect.anything() as object }));
+    forgetMove();
+    await whenIdle();
+    forgetAccount(); // the app was closed there, and starts again
+    world.server.before = undefined;
+    await followUp(PASSWORD);
+    await whenIdle();
+    expect(view.items.length).toBeGreaterThan(0);
+    expect(get(moveView)).toMatchObject({ step: 'done', leftBehind: view.items.length });
+  });
+
   it('isn\'t given up if the server had switched', async () => {
     const world = await oldWorld();
     loseCommit(world, true);

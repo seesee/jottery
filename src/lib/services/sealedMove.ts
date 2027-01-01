@@ -240,8 +240,8 @@ interface Run {
   copied: Map<string, string>;
   /** What the password that the new key is for opened of this vault as the call began. Null if it wasn't the vault's */
   envelope: Envelope | null;
-  /** Whether the answer to a commit of this call was lost */
-  commits: { isLost: boolean };
+  /** `isLost`: the answer to a commit of this call was. `isOpen`: one was sent, now or before, and no vault that was read since has said that it wasn't made */
+  commits: { isLost: boolean; isOpen?: boolean };
   /** Each key once in a call, with that password */
   wrapped: WrappedOnce;
 }
@@ -270,9 +270,10 @@ interface Moving extends Run {
 export async function runMove(options: MoveOptions): Promise<MoveOutcome> {
   const copiedNoteIds: string[] = [];
   const result = await resultOf(async () => {
-    const run = await startRun(options, copiedNoteIds);
+    const run = await startRun(options, copiedNoteIds, commits);
     run.envelope = await envelopeOpenedBy(chosenIn(options));
     requireMasterKey(); // locked, it would open nothing
+  const commits: Run['commits'] = { isLost: false };
     let found = await readAccount(run);
     if (found.situation !== 'committed' && !misfitOf(options.purpose, found)) {
       if (options.purpose === 'replaceKey' && await hasSentOwed(run)) found = await readAccount(run);
@@ -283,7 +284,8 @@ export async function runMove(options: MoveOptions): Promise<MoveOutcome> {
     const moved = await alone(() => resultOf(() => move(run)));
     return moved === 'taken' ? { state: 'syncIsRunning' } : moved;
   });
-  const mayBeDone = result.state !== 'done' && await isUncertain();
+  // The record says it too, but it can be that which can't be read
+  const mayBeDone = result.state !== 'done' && (commits.isLost || commits.isOpen || await isUncertain().catch(() => false));
   return { ...result, ...(mayBeDone && { mayBeDone: true }), ...(copiedNoteIds.length > 0 && { copiedNoteIds }) };
 }
 
@@ -299,7 +301,7 @@ async function hasSentOwed(run: Run): Promise<boolean> {
 
 const isUncertain = async (): Promise<boolean> => !!(await ownRecord())?.isCommitSent;
 
-async function startRun(options: MoveOptions, copiedNoteIds: string[]): Promise<Run> {
+async function startRun(options: MoveOptions, copiedNoteIds: string[], commits: Run['commits']): Promise<Run> {
   if (options.signal?.aborted) throw new SealedSyncError('cancelled');
   const { userId, ...asker } = await ownConnection();
   if (!userId) throw stopped('unknownUser');
@@ -307,7 +309,7 @@ async function startRun(options: MoveOptions, copiedNoteIds: string[]): Promise<
   return {
     options, pace, asker: { ...asker, userId }, server: { ...asker.server, ...(options.signal && { signal: options.signal }) }, failures: 0,
     present: undefined, agreed: new Set([...options.agreed ?? []].map(agreementOn)), progress: { read: 0, sent: 0, files: 0 }, toldAt: -Infinity, activeAt: pace.now(),
-    copiedNoteIds, copied: new Map(), envelope: null, commits: { isLost: false }, wrapped: new Map(),
+    copiedNoteIds, copied: new Map(), envelope: null, commits, wrapped: new Map(),
   };
 }
 
@@ -469,7 +471,11 @@ async function move(run: Run): Promise<Result> {
     const misfit = misfitOf(purpose, found);
     if (misfit || !vault) {
       // Of a server that was put back, or is of another version, this says nothing for good
-      if (record && ['needsKey', 'serverEmpty', 'newAccount'].includes(situation)) await discardMove(record.wrappedPendingKey);
+      if (record && ['needsKey', 'serverEmpty', 'newAccount'].includes(situation)) {
+        // It can have been made, and the account have been given another key or been emptied since
+        if (record.isCommitSent) run.commits.isOpen = true;
+        await discardMove(record.wrappedPendingKey);
+      }
       throw stopped(misfit ?? 'oldServer');
     }
     if (vault.move && !vault.move.mine && (record || hasLost) && !(takeOver && tries === 1)) {
@@ -582,6 +588,7 @@ async function keepNewKey(run: Run, started: StartedMove): Promise<Pending> {
 /** One that is gone already is as good */
 async function endIt(run: Run, moveId: string): Promise<'ended' | 'lost'> {
   try {
+  run.commits.isOpen = false;
     await patiently(run, () => endMove(run.server, moveId));
     return 'ended';
   } catch (error) {
@@ -644,6 +651,7 @@ async function carryOut(run: Moving): Promise<Result> {
         case 'copy_incomplete':
           refusedAgain('copyIncomplete');
           if (error.details.absent) await sendAbsent(run, error.details.absent);
+    run.commits.isOpen = true;
     await fetchLateFiles(run, copy.rows);
           break;
         case 'too_large':
@@ -1221,7 +1229,7 @@ async function keepFile(run: Moving, from: string, to: string): Promise<boolean>
  * @param isOwnCommit - It was this call's, so its password was right
  */
 async function finish(
-  run: Run, found: AccountSituation, { leftBehind = 0, isConfirmed = false, isOwnCommit = isConfirmed }: { leftBehind?: number; isConfirmed?: boolean; isOwnCommit?: boolean } = {}
+  run: Run, found: AccountSituation, { leftBehind: known, isConfirmed = false, isOwnCommit = isConfirmed }: { leftBehind?: number; isConfirmed?: boolean; isOwnCommit?: boolean } = {}
 ): Promise<Result> {
   const record = await syncRepository.getMove();
   const { vault } = found;
@@ -1248,6 +1256,8 @@ async function joinMoved(run: Run, found: AccountSituation, isOwnCommit: boolean
     made = await patiently(run, () => settleOwnKey(asker, chosen, found, wrapped));
   } catch (error) {
     if (!(error instanceof CryptoError)) throw error;
+  // Found again, after its answer was lost or the app was closed: the record still has what it left
+  const leftBehind = known ?? await countLeft();
     return join(chosen, inThisTurn); // the key that is stored here is damaged, and the account's is the same
   }
   if (made.isStored) {
@@ -1297,6 +1307,9 @@ export async function giveUpMove(moveId: string, options: Pick<MoveOptions, 'sig
       const run = await startRun({ purpose: 'upgrade', password: '', ...options }, []);
       run.asker = { ...run.asker, server: run.server };
       // A commit can have been sent, and its reply lost
+/** How much a move that is stored here leaves behind. As this device joins, that is forgotten */
+export const countLeft = async (): Promise<number> => leftIn(await readAllRows()).length;
+
       const isCommitted = async () => (await readAccount(run)).situation === 'committed';
       if (await isCommitted()) return { state: 'committed' };
       if (await endIt(run, moveId) === 'lost' && await isCommitted()) return { state: 'committed' };

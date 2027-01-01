@@ -12,7 +12,7 @@ import { reloadVault } from '../stores/storeHelpers';
 import { changePassword, verifyUnlockPassword } from './initService';
 import { keyManager } from './keyManager';
 import type { JoinResult } from './sealedJoin';
-import { giveUpMove, runMove, type LeftItem, type MoveOutcome, type MoveProgress, type MovePurpose } from './sealedMove';
+import { countLeft, giveUpMove, runMove, type LeftItem, type MoveOutcome, type MoveProgress, type MovePurpose } from './sealedMove';
 import { discardMove } from './sealedMoveRecord';
 import { stopFor } from './sealedRun';
 import { accountNeed, inTurnSoon, lookAtAccount, rememberJoined, rememberMoveStopped, showPassword, unfinished, type AccountNeed } from './syncAccount';
@@ -131,10 +131,11 @@ const NOT_OF_VERSION_1: AccountNeed['kind'][] = ['password', 'emptied', 'behind'
 /** See to the account with the password that has just unlocked the vault, and go on with a move that was under way */
 export async function followUp(password: string): Promise<boolean> {
   const before = await syncRepository.getMove();
+  const leftBehind = before ? await countLeft() : 0;
   const need = await lookAtAccount(password);
   // The app was closed as the server switched, and this device has just followed: that is the end of it
   if (before && before.purpose !== 'firstKey' && need.kind === 'none' && !current && !await syncRepository.getMove() && await syncRepository.isJoined()) {
-    moveView.set({ purpose: before.purpose, step: 'done', leftBehind: 0 });
+    moveView.set({ purpose: before.purpose, step: 'done', leftBehind });
   }
   if (need.kind === 'unfinished') await carryOnAfterUnlock(password);
   return NOT_OF_VERSION_1.includes(need.kind) || await syncRepository.isJoined();
@@ -178,7 +179,8 @@ async function run(move: Move, { takeOver, copyNotes }: Step = {}): Promise<void
       onProgress: now => { progress = now; waiting = undefined; tell(); },
       onWaiting: seconds => { waiting = { seconds }; tell(); },
     }), () => signal.aborted || keyManager.isLocked());
-    if (outcome.state !== 'syncIsRunning') await showWhatChanged(outcome);
+    // It has ended as it has, whatever becomes of showing that
+    if (outcome.state !== 'syncIsRunning') await showWhatChanged(outcome).catch(error => { console.error('[AccountMove] Could not show what changed:', error); });
   } catch (error) {
     const stop = stopFor(error);
     if (!stop) console.error('[AccountMove] Failed:', error);
@@ -203,13 +205,20 @@ const OVER: readonly AnyStop[] = ['alreadyMoved', 'committed', 'needsKey', 'serv
 /** Of a server that is behind nobody knows what it will have */
 const UNKNOWN: readonly AnyStop[] = ['lowerGeneration', 'oldServer'];
 
-/** What can be said of a move that ended early, which is only what is known */
-async function stoppedView({ purpose, isDone }: Pick<Move, 'purpose' | 'isDone'>, reason: AnyStop): Promise<Extract<MoveView, { step: 'stopped' }>> {
+/** What is stored of a move. Storage that can't be read says nothing, and is no reason to say nothing at all */
+const storedMove = async () => keyManager.isLocked() ? undefined : syncRepository.getMove().catch(error => { console.error('[AccountMove] Could not read the move:', error); return undefined; });
+
+/**
+ * What can be said of a move that ended early, which is only what is known
+ * @param isUncertain - As the move itself says, which also knows it where the record is gone or can't be read
+ */
+async function stoppedView({ purpose, isDone }: Pick<Move, 'purpose' | 'isDone'>, reason: AnyStop, isUncertain = false): Promise<Extract<MoveView, { step: 'stopped' }>> {
   const view = { purpose, step: 'stopped', reason } as const;
   if (isDone) return { ...view, isDone };
-  const record = keyManager.isLocked() || OVER.includes(reason) ? undefined : await syncRepository.getMove();
-  if (!record || record.purpose === 'firstKey') return view;
-  return record.isCommitSent ? { ...view, mayBeDone: true } : UNKNOWN.includes(reason) ? view : { ...view, isKept: true };
+  if (OVER.includes(reason)) return view;
+  const record = await storedMove();
+  if (isUncertain || (record?.purpose !== 'firstKey' && record?.isCommitSent)) return { ...view, mayBeDone: true };
+  return !record || record.purpose === 'firstKey' || UNKNOWN.includes(reason) ? view : { ...view, isKept: true };
 }
 
 async function settle(move: Move, outcome: MoveOutcome): Promise<void> {
@@ -220,7 +229,7 @@ async function settle(move: Move, outcome: MoveOutcome): Promise<void> {
     forget(move);
     if (!keyManager.isLocked()) await lookAtAccount();
   };
-  const stopped = async (reason: AnyStop, more: { copyBytes?: number } = {}) => end({ ...await stoppedView(move, reason), ...more });
+  const stopped = async (reason: AnyStop, more: { copyBytes?: number } = {}) => end({ ...await stoppedView(move, reason, outcome.mayBeDone), ...more });
   const ask = (whose: 'vault' | 'account', wasWrong = false) => show(move, { purpose, step: 'password', whose, wasWrong });
 
   switch (outcome.state) {
@@ -246,7 +255,7 @@ async function settle(move: Move, outcome: MoveOutcome): Promise<void> {
     case 'syncIsRunning': return stopped('alreadySyncing');
     case 'stopped': {
       // Stopped by the person, it doesn't go on by itself the next time
-      if (outcome.reason === 'cancelled' && current === move) await rememberMoveStopped(true);
+      if (outcome.reason === 'cancelled' && current === move) await rememberMoveStopped(true).catch(error => { console.error('[AccountMove] Could not note the stop:', error); });
       return stopped(outcome.reason);
     }
   }
@@ -254,7 +263,7 @@ async function settle(move: Move, outcome: MoveOutcome): Promise<void> {
 
 /** What is known without the server, or what was needed before would be offered until that has answered */
 async function showLeft(move: Move): Promise<void> {
-  const record = keyManager.isLocked() ? undefined : await syncRepository.getMove();
+  const record = await storedMove();
   if (current !== move) return;
   accountNeed.set(unfinished(record) ?? { kind: 'none' });
 }
@@ -348,7 +357,8 @@ async function drop(): Promise<void> {
   switch (result.state) {
     case 'gaveUp': view = { purpose, step: 'gaveUp' }; break;
     case 'committed': view = await stoppedView({ purpose, isDone: true }, 'committed'); break;
-    default: view = { ...await stoppedView(move, result.state === 'stopped' ? result.reason : 'alreadySyncing'), wasGivingUp: true };
+    case 'stopped': view = { ...await stoppedView(move, result.reason, result.mayBeDone), wasGivingUp: true }; break;
+    default: view = { ...await stoppedView(move, 'alreadySyncing'), wasGivingUp: true };
   }
   if (result.state === 'gaveUp' || result.state === 'committed') await rememberMoveStopped(false);
   await showLeft(move);

@@ -384,6 +384,12 @@ describe('an account of version 1', () => {
       });
     });
 
+    it('says how much stayed behind, also if the answer to the commit was lost', async () => {
+      const agreed = await allShown();
+      await loseReply(world, () => upgrade({ agreed }));
+      expect(await upgrade()).toMatchObject({ ...done, leftBehind: agreed.length });
+    });
+
     it('still shows what stays behind by its title after the notes password was changed', async () => {
       const before = shownBy(await upgrade());
       await changePassword(PASSWORD, OTHER_PASSWORD);
@@ -708,6 +714,31 @@ describe('a sealed account', () => {
     expect(await replaceKey({ password: OTHER_PASSWORD })).toMatchObject(done);
     await openAccount(world.server, world.account, OTHER_PASSWORD);
     expect(await syncRepository.getSealedDevice()).not.toHaveProperty('owedKey');
+  });
+
+  it('is moved, and then given another key by another device before this one hears of it: that it may have been is said', async () => {
+    const replaced = async () => {
+      // As another device does it: a new key, and a generation more
+      const vault = world.server.vaultOf(world.account);
+      Object.assign(vault, { keyId: 'e'.repeat(vault.keyId!.length), generation: vault.generation! + 1, wrappedKey: await wrappedFor(THIRD_PASSWORD), keyUpdatedAt: 'theirs' });
+    };
+    world.server.after = async (request, response) => {
+      if (!isCommit(request) || !response.ok) return undefined;
+      world.server.after = undefined;
+      await replaced();
+      return answer(500);
+    };
+    expect(await replaceKey()).toEqual({ state: 'stopped', reason: 'needsKey', mayBeDone: true });
+  });
+
+  it('is given another key after a move whose answer was lost: that it may have been is said after a restart too', async () => {
+    await loseReply(world, replaceKey);
+    const vault = world.server.vaultOf(world.account);
+    Object.assign(vault, { keyId: 'e'.repeat(vault.keyId!.length), generation: vault.generation! + 1, wrappedKey: await wrappedFor(THIRD_PASSWORD), keyUpdatedAt: 'theirs' });
+    expect(await replaceKey()).toEqual({ state: 'stopped', reason: 'needsKey', mayBeDone: true });
+    expect(await syncRepository.getMove()).toBeUndefined();
+    // And of a later one, which has sent nothing, it isn't
+    expect(await replaceKey()).toEqual({ state: 'stopped', reason: 'needsKey' });
   });
 
   it('isn\'t moved with the changed password if another device has changed the account\'s since', async () => {
@@ -1223,6 +1254,17 @@ describe('the person', () => {
     expect(await rowsLeft()).toBeGreaterThan(1);
     expect(await upgrade()).toMatchObject(done);
     await expectMoved(world);
+  });
+
+  it('isn\'t told that nothing came of it if this device can\'t read its own storage after the commit', async () => {
+    world.old.blobs.delete(ID(44));
+    world.server.after = async (request, response) => {
+      if (isCommit(request) && response.ok) vi.spyOn(syncRepository, 'getMove').mockRejectedValue(new Error('storage'));
+      return undefined;
+    };
+    expect(await runMove({ purpose: 'upgrade', password: PASSWORD, pace, sync: async () => {} })).toMatchObject({ state: 'stopped', reason: 'failed', mayBeDone: true });
+    vi.mocked(syncRepository.getMove).mockRestore();
+    expect(await upgrade()).toMatchObject(done);
   });
 
   it('stops it during the sync before it: nothing is begun, and it isn\'t said before that sync has ended', async () => {
