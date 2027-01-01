@@ -74,6 +74,12 @@ async function readBack<Own extends NoteBody | VersionBody>(make: () => Promise<
   }
 }
 
+/** Whether a note is the same as the server's to the person, whatever its dates */
+async function isSameNote(run: SealedRun, note: Note, body: NoteBody): Promise<boolean> {
+  const own = await ownBody(run, note);
+  return !!own && contentsOf(own) === contentsOf(body) && flagsOf(own) === flagsOf(body);
+}
+
 /** Whether a note's history holds the same as a body, however it is encrypted there */
 async function isInHistory(run: SealedRun, id: string, body: NoteBody): Promise<boolean> {
   const wanted = contentsOf(body);
@@ -110,7 +116,9 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
   await change(run, noteIn(id), async (held): Promise<Change | undefined> => {
     const local = await noteAsLocal(run.keys, held);
     const { note, state, deletion } = held;
-    const action = decidePull(local, remote, run);
+    const decided = decidePull(local, remote, run);
+    // Two devices can have made the same of a note, as with the copies of a move. There is nothing to choose between then
+    const action = decided === 'conflict' && note && body.type === 'note' && await isSameNote(run, note, body) ? 'take' : decided;
     const conflict = conflictOf(held);
     const isWaiting = isInConflict(state);
     const shown = () => { changedNoteIds.push(id); };

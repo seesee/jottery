@@ -192,7 +192,7 @@ describe.each(['upgrade', 'replaceKey'] as const)('%s', purpose => {
       const outcome = await runIt(purpose, PASSWORD, true);
       seen.add(outcome.state);
       if (outcome.state !== 'done') {
-        expect(outcome, label).toEqual({ state: 'stopped', reason: 'needsKey' });
+        expect(outcome, label).toMatchObject({ state: 'stopped', reason: 'needsKey' });
         expect(await join(PASSWORD), label).toMatchObject({ state: 'joined' });
       }
       await synced({ ...world, account: other });
@@ -201,7 +201,7 @@ describe.each(['upgrade', 'replaceKey'] as const)('%s', purpose => {
       if (!await isIn(purpose)) {
         const first = await runIt(purpose);
         if (first.state !== 'done') {
-          expect(first, label).toEqual({ state: 'stopped', reason: 'needsKey' });
+          expect(first, label).toMatchObject({ state: 'stopped', reason: 'needsKey' });
           expect(await join(PASSWORD), label).toMatchObject({ state: 'joined' });
         }
       }
@@ -316,6 +316,41 @@ describe.each(['upgrade', 'replaceKey'] as const)('%s', purpose => {
 
 const reasonOf = (outcome: MoveOutcome) =>
   outcome.state === 'stopped' ? outcome.reason : outcome.state === 'done' && outcome.join.state === 'stopped' ? outcome.join.reason : undefined;
+
+describe('a note that two devices have made the same copy of', () => {
+  it.each<[string, string | undefined, boolean]>([
+    ['with a hash', 'c'.repeat(64), false], ['without one', undefined, false], ['with a hash, and the first has synced it', 'c'.repeat(64), true], ['without one, and the first has synced it', undefined, true],
+  ])('is one note, and nobody is asked about it: %s', async (_what, contentHash, isSynced) => {
+    const world = await oldWorld();
+    const { server, account } = world;
+    await plantMuch(world);
+    await plantOld(world, { notes: [await oldNote('my-note', { text: '# Kept', contentHash })], versions: [await oldVersion('my-note', 1, { contentHash })] });
+    server.before = async ({ path }) => path.endsWith('/commit') ? new Response(JSON.stringify({ error: 'full', code: 'storage_quota_exceeded' }), { status: 507 }) : undefined;
+    const { state, copiedNoteIds: [copy] = [] } = await runIt('upgrade');
+    expect([state, typeof copy]).toEqual(['overQuota', 'string']);
+    server.before = undefined;
+    const note = (await getDB().get(STORES.NOTES, copy))!;
+    if (isSynced) await getDB().put(STORES.NOTES, { ...note, needsSync: false, serverHash: note.contentHash });
+
+    const first = globalThis.indexedDB;
+    await openVault(new IDBFactory());
+    const other = server.account(account);
+    await connectAs(other);
+    server.forgetActivity(account);
+    expect(await runIt('upgrade', PASSWORD, true)).toMatchObject({ state: 'done', join: { state: 'joined' } });
+    await synced({ ...world, account: other });
+
+    await openVault(first);
+    expect(await runIt('upgrade')).toMatchObject({ state: 'stopped', reason: 'needsKey' });
+    expect(await join(PASSWORD)).toMatchObject({ state: 'joined' });
+    await synced(world);
+    const states = await getDB().getAll(STORES.SYNC_METADATA) as { conflictData?: unknown }[];
+    expect(states.filter(({ conflictData }) => conflictData)).toEqual([]);
+    const kept = (await noteService.getAllNotes()).filter(({ content }) => content === '# Kept');
+    expect(kept.map(({ id }) => id)).toEqual([copy]);
+    expect((await getDB().getAll(STORES.NOTE_VERSIONS)).filter(({ noteId }) => noteId === copy)).toHaveLength(1);
+  });
+});
 
 /** Put another vault with the same key in this one's place */
 async function openVault(database: IDBFactory): Promise<void> {
