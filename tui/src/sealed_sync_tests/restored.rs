@@ -277,6 +277,21 @@ fn a_restored_later_state_of_a_note_keeps_its_token() {
     assert_eq!(other.count("notes WHERE needs_sync = 1"), 0);
 }
 
+/// What the server has of a note is known here, and a change that comes out of a backup takes nothing away from that
+#[test]
+fn a_restored_change_that_is_later_still_knows_what_the_server_has_accepted() {
+    let (account, device) = with_notes(1);
+    let other = account.device();
+    other.sync();
+    let accepted = other.token(&id(1));
+    device.edit(&id(1), "Later, and not sent");
+    restore(&other, &back_up(&device));
+    assert_eq!((other.text(&id(1)).as_str(), other.is_unsent(&id(1))), ("Later, and not sent", true));
+    assert_eq!(other.note(&id(1)).accepted_token, Some(accepted));
+    assert!(other.sync().conflicts.is_empty());
+    assert_eq!(account.note(&id(1)).unwrap().content, "Later, and not sent");
+}
+
 /// The server has gone on to the very state that the backup holds, so putting that over an edit
 /// made here is no conflict with it.
 #[test]

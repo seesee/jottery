@@ -1419,6 +1419,18 @@ fn upgrade_sync_leaves_nothing_behind_without_its_own_flag() {
     assert_eq!(texts_of(&world.account()), set(["note groceries"]));
 }
 
+/// A note whose file has an id that no account can have
+#[test]
+fn a_command_keeps_copies_of_what_it_leaves_behind_if_it_is_told_to_and_only_then() {
+    for keep_copies in [true, false] {
+        let world = old_world();
+        world.there("note", &id(2), "with a receipt", json!({ "attachments": [world.file("bad", "a receipt")] }));
+        let options = Options { leave_behind: true, keep_copies, ..YES };
+        assert!(run_command(&world.device, MovePurpose::Upgrade, options, &mut Typist::default()));
+        assert_eq!(texts_of(&world.account()).contains("note with a receipt"), keep_copies, "--keep-copies: {keep_copies}");
+    }
+}
+
 #[test]
 fn a_command_takes_over_from_another_device_only_with_its_own_flag() {
     let world = old_world();
@@ -1555,6 +1567,22 @@ fn jottery_sync_syncs_as_before_and_names_the_upgrade_or_says_what_keeps_it_from
     let world = old_world();
     world.server.store().is_switched_off = true;
     assert_eq!(sync_command(&world.device), (true, String::new()));
+}
+
+/// The server was emptied, and the person chose to keep this device's notes to themselves for now
+#[test]
+fn a_sync_that_was_to_stay_paused_does_so_after_a_restart_that_finds_nobody_to_ask() {
+    let world = new_world();
+    world.account.put_note(note_body(&id(1), "groceries", &[&token("one")]));
+    world.device.sync();
+    world.server.vault(&world.account.on_server, |vault| vault.empty(0));
+    AccountAnswers::new(world.device.conn()).set(&world.device.account.user_id, Answer::KeepPaused, true).unwrap();
+    // It's there again a moment later, so a sync that isn't held would reach it
+    let mut is_lost = false;
+    world.server.before(move |seen| (seen.is("GET vault") && !std::mem::replace(&mut is_lost, true)).then(Reply::lost));
+    lines(&world.server);
+    let synced = sync_command(&world.device);
+    assert_eq!((synced.0, lines(&world.server)), (false, vec!["GET vault".to_string()]));
 }
 
 #[test]
