@@ -331,12 +331,14 @@ describe('a first key', () => {
   });
 
   it('is found there later, if the app was closed before it heard', async () => {
+    theirs().generation = 4; // of an emptied account
     await sentUnheard();
     expect(await readSituation()).toMatchObject({ situation: 'committed' });
     const made = await putFirstKey(PASSWORD);
     expect(made).toMatchObject({ isStored: true, keyId: theirs().keyId, keyUpdatedAt: theirs().keyUpdatedAt });
     expect(await opensWith(PASSWORD)).toEqual((made as { syncKey: Uint8Array }).syncKey);
     expect(keyPuts()).toEqual([]);
+    expect(await seenGeneration(OTHER_USER)).toBe(4);
   });
 
   it('that is found there later opens with the password of now, if that was changed in between', async () => {
@@ -622,6 +624,7 @@ describe('a change of the password, once joined', () => {
 
   it.each<[string, (request: FakeRequest) => boolean, () => Promise<unknown>, string, string]>([
     ['a look at the vault from before it', ({ path }) => path === '/api/v2/vault', () => readSituation(), PASSWORD, OTHER_PASSWORD],
+    ['the first look at the vault', ({ path }) => path === '/api/v2/vault', async () => { await syncRepository.join(SYNC_KEY, 1, KEY_ID); return readSituation(); }, PASSWORD, OTHER_PASSWORD],
     ['the one before it', isKeyPut, () => changePassword(PASSWORD, OTHER_PASSWORD), OTHER_PASSWORD, THIRD_PASSWORD],
   ])('isn\'t taken for another device\'s by the next one, if the answer to %s comes late', async (_what, which, ask, from, to) => {
     const { arrived, release } = late(which);
