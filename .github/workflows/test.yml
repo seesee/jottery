@@ -148,7 +148,8 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Run the spec against the server
-        run: npx playwright test e2e/sealed-sync.spec.ts --project=chromium
+        # No second try: what fails here only sometimes is a race between two devices, and would pass as flaky
+        run: npx playwright test e2e/sealed-sync.spec.ts --project=chromium --retries=0
         env:
           E2E_SYNC_SERVER: server/target/debug/jottery-server
 
