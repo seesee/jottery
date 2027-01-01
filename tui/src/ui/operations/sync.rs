@@ -257,10 +257,13 @@ impl Gate {
     }
 
     fn take(&self) {
+        let holder = self.holder();
         #[cfg(test)]
-        self.is_waited_for.store(self.holder().is_some(), Ordering::SeqCst);
-        let mut holder = self.let_go.wait_while(self.holder(), |holder| holder.is_some())
+        self.is_waited_for.fetch_or(holder.is_some(), Ordering::SeqCst);
+        let mut holder = self.let_go.wait_while(holder, |holder| holder.is_some())
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        #[cfg(test)]
+        self.is_waited_for.store(false, Ordering::SeqCst);
         *holder = Some(thread::current().id());
     }
 
@@ -320,7 +323,7 @@ impl VaultGate {
         HeldGate { gate: &self.gate, _of_this_thread: PhantomData }
     }
 
-    /// Whether anybody had to wait for it, the last time it was taken
+    /// Whether anybody has come to wait for it since it was taken
     #[cfg(test)]
     pub fn is_waited_for(&self) -> bool {
         self.gate.is_waited_for.load(Ordering::SeqCst)

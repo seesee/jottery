@@ -889,6 +889,36 @@ fn a_password_changed_before_the_joining_reaches_the_server_after_it() {
     }
 }
 
+/// Nor does it go over what another device has changed by then.
+#[test]
+fn a_password_changed_before_the_joining_undoes_no_other_device_s() {
+    let server = FakeServer::new();
+    let (device, other) = { let account = server.empty_account(); (apart(account.clone()), apart(server.another(&account))) };
+    let (before, ours, theirs) = (made_up(), made_up(), made_up());
+    set_local_password(&device, &before);
+    let key = stored(vault_of(&device).put_first_key(&before).unwrap());
+    join(&other, &open(&other, &before).unwrap());
+    change_password(&device, &ours);
+    assert_eq!(change_password(&other, &theirs), None);
+
+    join(&device, &key);
+    device.sync();
+    assert!(opens_for(&device, &server, &theirs));
+    assert!(!is_owed(&device) && is_untold(&device), "its user is told");
+
+    // Nor if this device's user has given the other's password for the joining
+    device.sealed().leave().unwrap();
+    device.sealed().save_pending_key(&PendingKey {
+        user_id: device.account.user_id.clone(), purpose: KeyPurpose::First, sync_key: key.sync_key.clone(), generation: 1, move_id: None,
+    }, &device.key).unwrap();
+    change_password(&device, &ours);
+    let key = stored(vault_of(&device).put_first_key(&theirs).unwrap());
+    join(&device, &key);
+    device.sync();
+    assert!(opens_for(&device, &server, &theirs));
+    assert!(!is_owed(&device) && !is_untold(&device));
+}
+
 /// A server that is old or behind may be so for a while only, and hold the key all the same.
 #[test]
 fn a_first_key_is_only_forgotten_when_the_account_has_another_or_none() {
@@ -1036,6 +1066,43 @@ fn a_server_that_never_takes_the_key_is_not_asked_for_ever() {
     assert!((1..=5).contains(&key_writes(&account).len()));
     assert_eq!(account.note(&id(1)).unwrap().content, "One");
     assert!(is_owed(&device) && !is_untold(&device));
+}
+
+/// The same while this one is wrapping the key: what it has wrapped by then isn't sent.
+#[test]
+fn a_password_that_changes_while_the_key_is_wrapped_is_not_undone() {
+    let server = FakeServer::new();
+    let device = apart(server.empty_account());
+    let (first, before, now) = (made_up(), made_up(), made_up());
+    stored(vault_of(&device).put_first_key(&first).unwrap());
+    device.conn().execute("UPDATE pending_key SET generation = 3", []).unwrap();
+    server.vault(&device.account, |vault| vault.generation = 3);
+    let wrapped = wrap_sync_key(&device.sealed().pending_key(&device.account.user_id, &device.key).unwrap().unwrap().sync_key, &first, &device.account.user_id, 3).unwrap();
+    device.sealed().remember_wrapping(&wrapped).unwrap();
+    server.vault(&device.account, |vault| vault.wrap(&wrapped));
+    set_local_password(&device, &before);
+    device.conn().execute("UPDATE sealed_accounts SET generation = 1", []).unwrap();
+    server.seen();
+
+    let (path, local_key, link) = (device.vault.borrow().path(), device.key, device.link.clone());
+    let mut held = device.link.gate.hold();
+    let asking = std::thread::spawn(move || {
+        let db = crate::db::Database::open_another(&path, crate::test_support::database_password()).unwrap();
+        AccountVault::connected(db.connection(), &local_key, &link).unwrap().unwrap().put_first_key(&before).map(|first| stored(first).generation)
+    });
+    // It notes the generation, and has nothing more to store until the key is wrapped
+    while highest(&device) != 3 && !asking.is_finished() {
+        drop(held);
+        std::thread::yield_now();
+        held = device.link.gate.hold();
+    }
+    while !device.link.gate.is_waited_for() && !asking.is_finished() {
+        std::thread::yield_now();
+    }
+    set_local_password(&device, &now);
+    drop(held);
+    assert_eq!(asking.join().unwrap().unwrap(), 3);
+    assert!(server.seen().iter().all(|seen| !seen.is("PUT vault/key")));
 }
 
 // ---------------------------------------------------------------- What isn't to be told or asked

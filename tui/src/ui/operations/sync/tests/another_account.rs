@@ -143,6 +143,36 @@ fn a_device_can_join_while_a_sync_waits_for_an_open_editor() {
     }
 }
 
+/// It has the lock again for what comes after that, and stops if that can't be had.
+#[test]
+fn a_sync_that_has_waited_keeps_a_device_from_joining_again() {
+    let server = StubServer::start(vec![], vec![]);
+    let app = app_syncing_in_background(&server.endpoint);
+    for is_taken in [false, true] {
+        let link = SyncLink::default();
+        let lock = link.beside_others(conn(&app)).unwrap();
+        let alone = std::thread::scope(|scope| {
+            let editing = link.gate.hold();
+            let (path, password, waiting) = (app.db_path.clone(), app.unlock_password.clone().unwrap(), link.clone());
+            let waits = scope.spawn(move || {
+                let db = Database::open_another(&path, &password).unwrap();
+                waiting.hold_gate(db.connection()).map(|_| ()).map_err(|e| e.to_string())
+            });
+            while !link.gate.is_waited_for() {
+                std::thread::yield_now();
+            }
+            let alone = is_taken.then(|| crate::sealed_sync::lock::alone(conn(&app)).unwrap());
+            drop(editing);
+            assert_eq!(waits.join().unwrap().is_err(), is_taken);
+            alone
+        });
+        drop(alone);
+        assert_eq!(crate::sealed_sync::lock::alone(conn(&app)).is_some(), is_taken);
+        drop(lock);
+        assert!(crate::sealed_sync::lock::alone(conn(&app)).is_some());
+    }
+}
+
 /// Two of today's, in two copies of the program, never kept each other out.
 #[test]
 fn syncs_of_today_run_beside_each_other_and_not_while_a_device_joins() {
