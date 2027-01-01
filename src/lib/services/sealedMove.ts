@@ -976,7 +976,9 @@ async function finish(run: Run, found: AccountSituation, { leftBehind = 0, isCon
     throw new SyncStopped('moving');
   }
   // It was this vault's, and has been changed since. What the account has can be under the new one already, and only that says so
-  if (isVaults && !await envelopeOpenedBy(chosen) && !(await syncRepository.getMove())?.owedWrappedKey) return done({ state: 'needsPassword' });
+  if (isVaults && !await envelopeOpenedBy(chosen) && !(await syncRepository.getMove())?.owedWrappedKey) {
+    return done({ state: 'needsPassword', isIn: await syncRepository.isJoined(), hasOwnKey: true });
+  }
   // Under a password that isn't this vault's. That stays, and this device remembers that they differ
   return done(await joinWithOwnKey(inThisTurn));
 }

@@ -50,7 +50,7 @@ type Said = Pick<JoinResult, 'state'> & { reason?: JoinStop; retryAfterSeconds?:
 /** That it says so, and that nothing here is another than before */
 async function changesNothing(act: () => Promise<JoinResult>, result: Said): Promise<void> {
   const before = await rowsOf();
-  expect(await act()).toEqual(result.state === 'stopped' ? { ...result, isIn: false } : result);
+  expect(await act()).toEqual({ ...result, isIn: false });
   expect(await rowsOf()).toEqual(before);
   expect(vault.server.requests.filter(({ method }) => method !== 'GET')).toEqual([]);
 }
@@ -226,7 +226,7 @@ describe('with a key that this device made', () => {
     const first = await made();
     await changePassword(PASSWORD, OTHER_PASSWORD);
     vault.server.requests = [];
-    await changesNothing(() => joinWith(first, PASSWORD), { state: 'needsPassword' });
+    await changesNothing(() => joinWith(first, PASSWORD), { state: 'needsPassword', hasOwnKey: true });
     const again = await putFirstKey(OTHER_PASSWORD);
     expect(again).toMatchObject({ isStored: true, syncKey: first.syncKey });
     expect(await joinWith(again as typeof first, OTHER_PASSWORD)).not.toHaveProperty('passwordDiffers');
@@ -294,7 +294,7 @@ describe('with a key that this device made', () => {
       await changedOffline();
       const result = await join(OTHER_PASSWORD);
       if (isAnothers) {
-        expect(result).toEqual({ state: 'wrongPassword', hasOwnKey: true });
+        expect(result).toEqual({ state: 'wrongPassword', hasOwnKey: true, isIn: true });
         expect(keyPuts()).toEqual([]);
       } else {
         expect(result).toMatchObject({ state: 'joined' });
@@ -366,6 +366,17 @@ describe('with a key that this device made', () => {
     expect(await joinWith(first, PASSWORD)).toMatchObject({ state: 'joined', passwordDiffers: true });
   });
 
+  it.each<[string, () => Promise<string>]>([
+    ['can\'t be read', async () => 'opaque'],
+    ['opens, and is of another key', async () => wrappedFor(PASSWORD, OTHER_SYNC_KEY)],
+  ])('that the account has in a text that %s, would do all the same, and it says so', async (_, wrappedKey) => {
+    const first = await made();
+    theirs().wrappedKey = await wrappedKey();
+    await changesNothing(() => join(PASSWORD), { state: 'stopped', reason: 'unreadableKey', hasOwnKey: true });
+    expect(await joinWithOwnKey()).toMatchObject({ state: 'joined' });
+    expect(await syncRepository.getSyncKey()).toEqual(first.syncKey);
+  });
+
   it('one that isn\'t the account\'s any more joins nothing', async () => {
     const first = await made();
     Object.assign(theirs(), { generation: 2, keyId: OTHER_KEY_ID, wrappedKey: await wrappedFor(OTHER_PASSWORD, OTHER_SYNC_KEY, 2) });
@@ -406,7 +417,9 @@ describe('another key while it joins', () => {
 
   it('under another: that is asked for, and nothing goes up before', async () => {
     atThePull(() => rekeyed(OTHER_PASSWORD));
-    expect(await join(PASSWORD)).toEqual({ state: 'needsPassword' });
+    expect(await join(PASSWORD)).toEqual({ state: 'needsPassword', isIn: true });
+    expect(await join(THIRD_PASSWORD)).toEqual({ state: 'wrongPassword', isIn: true });
+    await alone(async () => expect(await join(PASSWORD)).toEqual({ state: 'syncIsRunning', isIn: true }));
     expect(theirs().items.size).toBe(0);
     expect(await device()).toMatchObject({ generation: 1, joinStage: expect.any(String) as string });
     expect((await syncSealed(vault.account)).stopped).toBe('needsKey');

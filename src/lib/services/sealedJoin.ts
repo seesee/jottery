@@ -26,24 +26,25 @@ export type JoinStop = StopReason
   | 'unknownUser' // the connection doesn't say whose it is, and no key opens without that. Connecting again does
   | 'unreadableKey'; // what the server has is no key that any password opens
 
-/** `hasOwnKey`: this device made the account's key itself, and can join with it, see `joinWithOwnKey` */
+/**
+ * `isIn`: whether this device is in the account all the same, by this try or an earlier one, and if
+ * only by a key that the account had before. Nothing of version 1 syncs then, and the next sync, or
+ * `join` if it needs the key, goes on with what is left.
+ * `hasOwnKey`: this device made the account's key itself, and can join with it, see `joinWithOwnKey`
+ */
 export type JoinResult =
   /** In the account, and everything from before is held against it. `sync` says what the sync did that did so */
   | { state: 'joined'; sync: SealedOutcome; passwordDiffers?: true }
   /** Of the account. It can have been given another key while this device joined */
-  | { state: 'needsPassword'; hasOwnKey?: true }
-  | { state: 'wrongPassword'; hasOwnKey?: true }
-  | { state: 'syncIsRunning' }
-  /**
-   * `isIn`: whether this device is in the account all the same, by this try or an earlier one, and if
-   * only by a key that the account had before. Nothing of version 1 syncs then, and the next sync, or
-   * `join` if it needs the key, goes on with what is left. `sync` says what the last one did, if one ran last
-   */
-  | { state: 'stopped'; reason: JoinStop; isIn: boolean; retryAfterSeconds?: number; error?: unknown; sync?: SealedOutcome };
+  | { state: 'needsPassword'; isIn: boolean; hasOwnKey?: true }
+  | { state: 'wrongPassword'; isIn: boolean; hasOwnKey?: true }
+  | { state: 'syncIsRunning'; isIn: boolean }
+  /** `sync` says what the last one did, if one ran last */
+  | { state: 'stopped'; reason: JoinStop; isIn: boolean; hasOwnKey?: true; retryAfterSeconds?: number; error?: unknown; sync?: SealedOutcome };
 
-type Stopped = Extract<JoinResult, { state: 'stopped' }>;
+type Unfinished<Of> = Of extends { isIn: boolean } ? Omit<Of, 'isIn'> : Of;
 /** The same before it is known whether this device is in */
-type Answer = Exclude<JoinResult, Stopped> | Omit<Stopped, 'isIn'>;
+type Answer = Unfinished<JoinResult>;
 
 /** An account's key, as `putFirstKey` or a move gives it */
 export interface AccountKey {
@@ -77,7 +78,7 @@ export const joinWith = (key: AccountKey, password?: string, turn: Turn = alone)
     if (vault.generation !== key.generation || vault.keyId !== key.keyId) return { state: 'stopped', reason: 'moving' };
     if (password === undefined) return enter(asker, key, vault, null);
     const envelope = await envelopeOpenedBy(password);
-    if (!envelope) return { state: 'needsPassword' };
+    if (!envelope) return { state: 'needsPassword', ...await ownAt(situation) };
     return enter(asker, key, vault, envelope, { isTheAccounts: await opensWith(vault, password, asker.userId), isNeeded: true });
   });
 
@@ -103,7 +104,7 @@ type Entering = (asker: Joiner, found: AccountSituation) => Promise<Answer | und
 async function untilJoined(turn: Turn, enterIt: Entering): Promise<JoinResult> {
   const answer = await tryToJoin(turn, enterIt);
   // The account can be given another key after this device entered it, and what comes then may fail
-  return answer.state === 'stopped' ? { ...answer, isIn: await syncRepository.isJoined() } : answer;
+  return answer.state === 'joined' ? answer : { ...answer, isIn: await syncRepository.isJoined() };
 }
 
 async function tryToJoin(turn: Turn, enterIt: Entering): Promise<Answer> {
@@ -152,10 +153,13 @@ async function openOwnKey(): Promise<AccountKey | null> {
   }
 }
 
+/** To be said wherever that key would do */
+const ownAt = async (situation: AccountSituation['situation']): Promise<{ hasOwnKey?: true }> =>
+  situation === 'committed' && await openOwnKey() ? { hasOwnKey: true } : {};
+
 async function enterWithPassword(asker: Joiner, { situation, vault }: AccountSituation, password?: string): Promise<Answer | undefined> {
   if (vault?.state !== 'ready' || !['needsKey', 'committed'].includes(situation)) return stoppedBy(situation);
-  const hasOwn = situation === 'committed' && !!await openOwnKey();
-  const own = hasOwn ? { hasOwnKey: true } as const : {};
+  const own = await ownAt(situation);
   if (password === undefined) return { state: 'needsPassword', ...own };
 
   const { generation, keyId } = vault;
@@ -164,17 +168,17 @@ async function enterWithPassword(asker: Joiner, { situation, vault }: AccountSit
     syncKey = await unwrapSyncKey(vault.wrappedKey, password, asker.userId, generation);
   } catch (error) {
     if (!(error instanceof SealedDataError)) throw error;
-    if (error.reason !== 'wrongPassword') return { state: 'stopped', reason: 'unreadableKey' };
+    if (error.reason !== 'wrongPassword') return { state: 'stopped', reason: 'unreadableKey', ...own };
   }
   const envelope = await envelopeOpenedBy(password);
   if (syncKey) {
     // Of another key than the vault says, nothing that it holds would open
-    if ((await deriveSyncKeys(syncKey)).keyId !== keyId) return { state: 'stopped', reason: 'unreadableKey' };
+    if ((await deriveSyncKeys(syncKey)).keyId !== keyId) return { state: 'stopped', reason: 'unreadableKey', ...own };
     return enter(asker, { syncKey, generation, keyId }, vault, envelope);
   }
   // This vault's password, changed since this device gave the account its key. It is given that
   // again under this one. Any other password mustn't get that far: the key would be wrapped with it
-  if (!hasOwn || !envelope) return { state: 'wrongPassword', ...own };
+  if (!own.hasOwnKey || !envelope) return { state: 'wrongPassword', ...own };
   const made = await putFirstKey(password);
   if (!made.isStored) return { state: 'wrongPassword', ...own };
   return enter(asker, made, made, envelope, { isNeeded: true });
@@ -210,5 +214,5 @@ async function enter(
     return true;
   });
   if (isIn === 'again') return enter(asker, { syncKey, generation, keyId }, found, envelope, { isTheAccounts, isNeeded });
-  return isIn ? undefined : { state: 'needsPassword' };
+  return isIn ? undefined : { state: 'needsPassword', hasOwnKey: true }; // only its own is given again like that
 }
