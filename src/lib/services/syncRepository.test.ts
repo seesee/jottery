@@ -3,8 +3,8 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { syncRepository } from './syncRepository';
-import type { SyncMetadata, NoteSyncMetadata, ConflictData } from '../types';
+import { isChanged, standingAlone, syncRepository } from './syncRepository';
+import type { SyncMetadata, Note, NoteSyncMetadata, ConflictData } from '../types';
 import { initTestDB, cleanupTestDB } from '../../test/db-utils';
 import { API_KEY, OTHER_SERVER, SERVER } from '../../test/secrets';
 
@@ -34,6 +34,12 @@ describe('syncRepository', () => {
     syncHash: 'test-hash-' + noteId,
     serverVersion: 1,
     lastSyncStatus: 'synced',
+  });
+
+  it('a note that stands alone without its conflict still counts as changed, also if the server merely lacked it before', () => {
+    const note = { id: 'a', contentHash: 'here', lackedToken: 'here', needsSync: false } as Note;
+    const state: NoteSyncMetadata = { ...createTestNoteSyncMetadata('a'), lastSyncStatus: 'conflict' };
+    expect([isChanged(note), isChanged(note, state), isChanged(standingAlone(note, state))]).toEqual([false, true, true]);
   });
 
   describe('Accepted inbox items', () => {

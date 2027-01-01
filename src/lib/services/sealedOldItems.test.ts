@@ -457,8 +457,17 @@ describe('what goes up only because the account lacks it', () => {
     expect(vault.server.held(vault.account, 'note', ID(1))).toMatchObject({ gone: true });
   });
 
+  it('counts as unchanged too if no token can be made from its date', async () => {
+    const undated = { contentHash: undefined, modifiedAt: `${EARLIER}\n` };
+    await marked({ notes: [await oldNote(1, undated), await oldNote(2, { ...undated, needsSync: true })] });
+    for (const n of [1, 2]) await goneThere(n, [token(`gone ${n}`)]);
+    await syncSealed(vault.account);
+    expect([(await note(1))!.deleted, (await note(2))!.deleted]).toEqual([true, false]);
+  });
+
   it('is replaced by what another device has made of it, and nobody is asked', async () => {
-    await marked({ notes: [await oldNote(1), await oldNote(2)], searches: [await oldSearch(5)] });
+    const state = (n: number): NoteSyncMetadata => ({ noteId: ID(n), syncedAt: EARLIER, syncHash: '', serverVersion: 1, lastSyncStatus: 'synced' });
+    await marked({ notes: [await oldNote(1), await oldNote(2)], searches: [await oldSearch(5)], states: [state(1), state(2)] });
     await there(1, [token('newer'), hash('note 1')]);
     await there(2, [token('another')]);
     plant(await sealed(vault.keys, searchBody({ id: ID(5), name: 'theirs 5', hashChain: [token('newer'), await legacySearch()] })));
@@ -494,14 +503,46 @@ describe('what goes up only because the account lacks it', () => {
     expect(await theirText(1)).toBe('text 1');
   });
 
+  it.each(['nothing', 'an older state'])('is told from an edit that was unsent before this device joined, which outlives the deletion, if the account has %s', async what => {
+    const edited = (kind: string) => ({ needsSync: true, contentHash: hash(`${kind} 2`), serverHash: hash(`${kind} 1`), hashChain: [2, 1, 0].map(n => hash(`${kind} ${n}`)) });
+    if (what !== 'nothing') {
+      await there(1, [hash('note 0')]);
+      plant(await sealed(vault.keys, searchBody({ id: ID(5), name: 'theirs 5', hashChain: [hash('search 0')] })));
+    }
+    await marked({ notes: [await oldNote(1, edited('note'))], searches: [await oldSearch(5, edited('search'))] });
+    // By somebody who had seen all but the edit
+    await deletedByAnother(hash('search 1'));
+    await synced();
+    expect([await theirText(1), (await serverBody<'search'>(vault, 'search', ID(5)))?.type]).toEqual(['text 1', 'search']);
+    expect([(await note(1))?.deleted, !!await search(5)]).toEqual([false, true]);
+  });
+
+  it('as the account has an older state, goes with a deletion that knows the newer one', async () => {
+    await there(1, [hash('note 0')]);
+    plant(await sealed(vault.keys, searchBody({ id: ID(5), name: 'theirs 5', hashChain: [token('search 0')] })));
+    await marked({
+      notes: [await oldNote(1, { hashChain: [hash('note 1'), hash('note 0')] })],
+      searches: [await oldSearch(5, { contentHash: token('search 1'), hashChain: [token('search 1'), token('search 0')] })],
+    });
+    expect([(await note(1))!.needsSync, (await search(5))!.needsSync]).toEqual([true, true]);
+    await deletedByAnother(token('search 1'));
+    await synced();
+    expect(await isGone()).toEqual(GONE);
+  });
+
   it('and was edited after this device left, outlives it when it joins again', async () => {
-    await marked();
+    // Under the hash that version 1 makes of it, which doesn't say whether it is in the bin
+    const row = await oldNote(1, { deleted: true, deletedAt: EARLIER });
+    const contentHash = await cryptoService.computeContentHash(row);
+    await marked({ notes: [{ ...row, contentHash }], searches: [await oldSearch(5)] });
     await syncRepository.leave();
-    await noteService.togglePin(ID(1)); // moves no hash of version 1's
+    await noteService.restoreNote(ID(1));
+    expect((await note(1))!.contentHash).toBe(contentHash);
     await savedSearchRepository.update(ID(5), { name: 'renamed' });
-    await deletedByAnother(await legacySearch());
+    await goneThere(1, [token('gone'), contentHash]);
+    await goneThere(5, [token('gone too'), await legacySearch()], 'search');
     await joined();
-    expect(await serverBody(vault, 'note', ID(1))).toMatchObject({ pinned: true });
+    expect(await serverBody(vault, 'note', ID(1))).toMatchObject({ content: 'text 1', deleted: false });
     expect((await serverBody<'search'>(vault, 'search', ID(5)))!.name).toBe('renamed');
   });
 

@@ -254,6 +254,36 @@ export class Household {
     await this.syncInPeace();
   }
 
+  /** Another device, which hasn't joined yet, deletes a note for good. Often somebody goes on writing in it at this one, before that or after */
+  private async deleteWithoutSyncing(): Promise<void> {
+    const { device } = this;
+    const here = (await this.allNotes()).filter(({ deleted, locked, archived }) => !deleted && !locked && !archived);
+    const open = new Set(await this.conflicts());
+    const write = async (id: string) => {
+      await this.use(device);
+      this.pass(1000 + this.below(100_000));
+      await this.openEditor(here.find(note => note.id === id));
+      await this.type(device.editor!, 1);
+      await this.leaveEditor();
+      await this.syncInPeace();
+    };
+    await this.use(this.pick(this.devices.filter(each => each !== device)));
+    const other = this.device;
+    await this.leaveEditor();
+    const note = await this.one(({ id, locked }) => !locked && !open.has(id) && here.some(each => each.id === id));
+    if (!note) return this.use(device);
+    const when = this.pick(['before', 'after', 'after', 'never']);
+    if (when === 'before') await write(note.id);
+    await this.use(other);
+    this.pass(1000 + this.below(100_000));
+    if (!note.deleted) await this.to(() => Promise.resolve(note), 'bins', id => noteService.deleteNote(id));
+    await this.to(() => Promise.resolve(note), 'deletes for good', id => this.purge([id], () => noteService.permanentlyDeleteNote(id)));
+    await this.lookAtTexts();
+    Household.count(`a deletion before joining, with a change elsewhere ${when}`);
+    if (when === 'after') await write(note.id);
+    await this.use(device);
+  }
+
   /** What is nowhere by now was lost in version 1, whose server takes a flag set on a note's first revision for newer than an edit that it never saw */
   private async excuseTexts(): Promise<void> {
     const { device } = this;
@@ -676,8 +706,8 @@ export class Household {
     editor.stop = registerPendingSave(async () => { await this.save(editor); });
   }
 
-  private async openEditor(): Promise<void> {
-    const note = await this.editable();
+  private async openEditor(chosen?: Note): Promise<void> {
+    const note = chosen ?? await this.editable();
     if (!note) return;
     const shown = (await noteService.getNote(note.id))!;
     const editor: Editor = {
@@ -944,7 +974,10 @@ export class Household {
       if (step === 0 || this.chance(0.35)) device = this.pick(this.devices);
       if (device === away && step > 2 && step < isBack) device = this.devices.find(each => each !== away)!;
       await this.use(device);
-      if (step === isMoved) await this.move();
+      if (step === isMoved) {
+        await this.move();
+        if (this.chance(0.4)) await this.deleteWithoutSyncing();
+      }
       if (this.chance(0.35)) await this.syncSomehow();
       else if (this.chance(0.03)) await this.restoreBackup();
       else if (this.chance(0.04)) await this.closeWhileTyping(this.devices.filter(each => each !== device && each !== away));
