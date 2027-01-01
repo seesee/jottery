@@ -20,16 +20,20 @@ struct TestDevice: Sendable {
     }
     struct Answer {
         let status: Int, body: Data
-        var code: String? { (try? JSONDecoder().decode([String: String].self, from: body))?["code"] }
+        var code: String? { if case .string(let code)? = fields["code"] { code } else { nil } }
+        var fields: [String: JSONValue] { (try? JSONDecoder().decode([String: JSONValue].self, from: body)) ?? [:] }
+        /// Such as `409 move_lost`.
+        var said: String { [String(status), code].compactMap(\.self).joined(separator: " ") }
     }
     private struct Push: Encodable { let generation: Int, keyId: String, items: [WireItem] }
     private struct Pull: Encodable { let generation: Int, keyId, cursor: String, limit: Int? }
 
     let account: TestAccount
+    let configuration: URLSessionConfiguration
     private let session: URLSession
 
     init(_ account: TestAccount, _ configuration: URLSessionConfiguration = .ephemeral) {
-        self.account = account
+        (self.account, self.configuration) = (account, configuration)
         session = URLSession(configuration: configuration)
     }
 
@@ -37,8 +41,9 @@ struct TestDevice: Sendable {
         var request = URLRequest(url: try #require(URL(string: "\(account.endpoint)/api/\(path)")))
         request.httpMethod = method
         request.setValue("Bearer \(account.apiKey)", forHTTPHeaderField: "Authorization")
-        request.setValue(path.hasPrefix("v2/blobs") ? "application/octet-stream" : "application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(path.contains("/blobs/") ? "application/octet-stream" : "application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(ifMatch, forHTTPHeaderField: "If-Match")
+        if path.hasPrefix("v1/") { request.setValue("2", forHTTPHeaderField: "Jottery-Format") }
         request.httpBody = body
         let (data, response) = try await session.data(for: request)
         return Answer(status: try #require(response as? HTTPURLResponse).statusCode, body: data)

@@ -492,7 +492,7 @@ struct SealedVaultTests {
         // A move that nobody ended
         let other = try emptyAccount()
         other.server.vault(of: other.account) { $0.isMoving = true }
-        await #expect(throws: SealedSyncError.moveInProgress) { _ = try await putFirstKey(other) }
+        await #expect(throws: SealedSyncError.moveInProgress(SealedMover(device: "Laptop", lastActivity: "2026-06-01T12:00:00Z"))) { _ = try await putFirstKey(other) }
     }
 
     @Test func theFirstKeyIsAboveEveryGenerationSeen() async throws {

@@ -12,6 +12,12 @@ struct OldAccount: Sendable {
     private var deletions: [String: Held<SyncDeletion>] = [:]
     private var versions: [String: Held<SyncNoteVersion>] = [:]
     private var searches: [String: Held<SyncSavedSearch>] = [:]
+    /// What no client of today would send, by its name.
+    private var planted: [String: Held<Planted>] = [:]
+    /// The account's key wrapped with a password, and how often it was written.
+    private(set) var key: PutWrappedKeyRequest?
+    private var keyWrites = 0
+    var keyUpdatedAt: String? { key.map { _ in "old write \(keyWrites)" } }
     /// As they came, in base64.
     private(set) var blobs: [String: String] = [:]
     private var seq = 0
@@ -29,12 +35,78 @@ struct OldAccount: Sendable {
 
     func has(_ noteId: String) -> Bool { notes[noteId] != nil }
 
+    mutating func write(_ blob: String, iterations: Int = 1_000_000) {
+        key = PutWrappedKeyRequest(blob: blob, kdfVersion: 1, kdfIterations: iterations)
+        keyWrites += 1
+    }
+
+    // MARK: - From older clients
+
+    /// One of the lists of a page.
+    enum List: String, Sendable {
+        case notes, versions, savedSearches, deletions
+
+        var kind: String {
+            switch self {
+            case .notes, .deletions: "note"
+            case .versions: "version"
+            case .savedSearches: "search"
+            }
+        }
+    }
+
+    private struct Planted: Sendable { let list: List, fields: [String: JSONValue] }
+
+    /// An entry as it stands, in place of the one with its name.
+    mutating func plant(_ fields: [String: JSONValue], in list: List) {
+        guard case .string(let id)? = fields[list == .versions ? "versionKey" : "id"] else { return }
+        lose("\(list.kind) \(id)", withHistory: false)
+        deletions[id] = list.kind == "note" ? nil : deletions[id]
+        planted["\(list.kind) \(id)"] = Held(value: Planted(list: list, fields: fields), seq: next())
+    }
+
+    mutating func plantFile(_ id: String, _ stored: Data) { blobs[id] = stored.base64EncodedString() }
+
+    /// Everything in it again, which is later than all there was.
+    mutating func touch(_ noteId: String) { announce(noteId) }
+
+    /// What a commit is held against.
+    struct Contents {
+        let items: [(kind: String, id: String, noteId: String?)], files: [String]
+        let seq: Int, bytes: Int, keyUpdatedAt: String?
+    }
+
+    var contents: Contents {
+        let rest = planted.map { name, held -> (kind: String, id: String, noteId: String?) in
+            let noteId: String? = if case .string(let id)? = held.value.fields["noteId"] { id } else { nil }
+            return (held.value.list.kind, String(name.dropFirst(held.value.list.kind.count + 1)), noteId)
+        }
+        let texts = notes.values.reduce(0) { $0 + $1.value.content.utf8.count } + versions.values.reduce(0) { $0 + $1.value.content.utf8.count }
+        return Contents(
+            items: (Array(notes.keys) + Array(deletions.keys)).map { ("note", $0, nil) }
+                + versions.values.map { ("version", $0.value.versionKey, $0.value.noteId) } + searches.keys.map { ("search", $0, nil) } + rest,
+            files: Array(blobs.keys), seq: seq, bytes: texts + blobs.values.reduce(0) { $0 + $1.utf8.count }, keyUpdatedAt: keyUpdatedAt
+        )
+    }
+
     // MARK: - Answering
 
     /// Nil for what it doesn't know.
     mutating func answer(_ request: FakeSealedServer.Request) -> FakeSealedServer.Reply? {
         let route = request.route
         switch (request.method, route.dropFirst().first, route.dropFirst(2).first) {
+        case ("GET", "auth", "wrapped-key"):
+            return key.map {
+                FakeSealedServer.json(WrappedKeyResponse(
+                    blob: $0.blob, kdfVersion: $0.kdfVersion, kdfIterations: $0.kdfIterations, updatedAt: keyUpdatedAt
+                ))
+            } ?? FakeSealedServer.refuse(404)
+        case ("PUT", "auth", "wrapped-key"):
+            guard let sent = try? JSONDecoder().decode(PutWrappedKeyRequest.self, from: request.body) else { return FakeSealedServer.refuse(400) }
+            let ifMatch = request.headers["If-Match"]?.trimmingCharacters(in: ["\""])
+            guard key == nil || (ifMatch.map { $0 == keyUpdatedAt } ?? (sent.replace != false)) else { return FakeSealedServer.refuse(409, "key_exists") }
+            write(sent.blob, iterations: sent.kdfIterations)
+            return FakeSealedServer.json(["updatedAt": keyUpdatedAt])
         case ("POST", "sync", "push"):
             return (try? JSONDecoder().decode(SyncPushRequest.self, from: request.body)).map { push($0) }
         case ("POST", "sync", "pull"):
@@ -67,6 +139,7 @@ struct OldAccount: Sendable {
                 continue
             }
             store(note, over: head, hasAllFiles: request.attachmentsAuthoritative == true)
+            planted["note \(note.id)"] = nil
             accepted.append(SyncAccepted(id: note.id, serverVersion: note.version, syncedAt: Date().iso8601))
         }
         let taken = Set(accepted.map(\.id))
@@ -141,22 +214,53 @@ struct OldAccount: Sendable {
         )
     }
 
-    /// Everything since the cursor, on one page.
+    private enum Entry: Encodable {
+        case note(SyncNote), version(SyncNoteVersion), search(SyncSavedSearch), deletion(SyncDeletion), planted(Planted)
+
+        var list: List {
+            switch self {
+            case .note: .notes
+            case .version: .versions
+            case .search: .savedSearches
+            case .deletion: .deletions
+            case .planted(let planted): planted.list
+            }
+        }
+
+        /// Only those of notes come along.
+        var files: [String] { if case .note(let note) = self { note.attachments.map(\.id) } else { [] } }
+
+        func encode(to encoder: Encoder) throws {
+            switch self {
+            case .note(let value): try value.encode(to: encoder)
+            case .version(let value): try value.encode(to: encoder)
+            case .search(let value): try value.encode(to: encoder)
+            case .deletion(let value): try value.encode(to: encoder)
+            case .planted(let value): try value.fields.encode(to: encoder)
+            }
+        }
+    }
+
+    /// What has changed since the cursor, in the order that it was stored, as far as one page goes.
     private func pull(_ request: SyncPullRequest) -> FakeSealedServer.Reply {
         let from = request.cursor.flatMap(Int.init) ?? 0
-        func since<Value>(_ all: [String: Held<Value>]) -> [Value] {
-            all.values.filter { $0.seq > from }.sorted { $0.seq < $1.seq }.map(\.value)
+        func since<Value>(_ all: [String: Held<Value>], _ made: (Value) -> Entry) -> [(seq: Int, entry: Entry)] {
+            all.values.compactMap { $0.seq > from ? ($0.seq, made($0.value)) : nil }
         }
-        let (changed, known) = (since(notes), Set(request.knownAttachmentIds))
-        let files = Set(changed.flatMap(\.attachments).map(\.id)).subtracting(known).sorted()
+        let waiting = (since(notes, Entry.note) + since(deletions, Entry.deletion) + since(versions, Entry.version)
+            + since(searches, Entry.search) + since(planted, Entry.planted)).sorted { $0.seq < $1.seq }
+        let page = waiting.prefix(max(request.limit ?? 100, 1))
+        func on(_ list: List) -> [Entry] { page.map(\.entry).filter { $0.list == list } }
+        let files = Set(page.flatMap(\.entry.files)).subtracting(request.knownAttachmentIds).sorted()
         struct Page: Encodable {
-            let notes: [SyncNote], deletions: [SyncDeletion], attachments: [SyncAttachment], versions: [SyncNoteVersion]
-            let savedSearches: [SyncSavedSearch], syncedAt: String, totalCount: Int, hasMore: Bool, nextCursor: String
+            let notes: [Entry], deletions: [Entry], attachments: [SyncAttachment], versions: [Entry]
+            let savedSearches: [Entry], syncedAt: String, totalCount: Int, hasMore: Bool, nextCursor: String
         }
+        let hasMore = page.count < waiting.count
         return FakeSealedServer.json(Page(
-            notes: changed, deletions: since(deletions), attachments: files.compactMap { id in blobs[id].map { SyncAttachment(id: id, data: $0) } },
-            versions: since(versions), savedSearches: since(searches), syncedAt: Date().iso8601, totalCount: changed.count, hasMore: false,
-            nextCursor: String(seq)
+            notes: on(.notes), deletions: on(.deletions), attachments: files.compactMap { id in blobs[id].map { SyncAttachment(id: id, data: $0) } },
+            versions: on(.versions), savedSearches: on(.savedSearches), syncedAt: Date().iso8601,
+            totalCount: waiting.count { $0.entry.list == .notes }, hasMore: hasMore, nextCursor: String(hasMore ? page.last!.seq : seq)
         ))
     }
 
@@ -167,12 +271,13 @@ struct OldAccount: Sendable {
     }
 
     /// Without a word about it: a server can lose something, and a move leave something behind.
-    mutating func lose(_ name: String) {
-        let id = String(name.split(separator: " ")[1])
+    mutating func lose(_ name: String, withHistory: Bool = true) {
+        let id = String(name.split(separator: " ", maxSplits: 1)[1])
+        planted[name] = nil
         switch name.split(separator: " ")[0] {
         case "note":
             notes[id] = nil
-            versions = versions.filter { $0.value.value.noteId != id }
+            if withHistory { versions = versions.filter { $0.value.value.noteId != id } }
         case "version": versions[id] = nil
         case "search": searches[id] = nil
         default: blobs[id] = nil

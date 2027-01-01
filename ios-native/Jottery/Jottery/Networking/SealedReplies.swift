@@ -12,8 +12,14 @@ enum SealedSyncError: Error, Equatable, Sendable {
     case vaultChanged
     /// 409: the wrapped key was written meanwhile.
     case keyChanged
-    /// 409: a device is moving the account.
-    case moveInProgress
+    /// 409: another device is moving the account.
+    case moveInProgress(SealedMover)
+    /// 409: this device holds that move no more. Read the vault before anything of it is forgotten.
+    case moveLost
+    /// 409, to a commit: something in the copy in use has changed since it was read.
+    case copyChanged
+    /// 409, to a commit: the new copy lacks something, and the server may say what.
+    case copyIncomplete(AbsentNames?)
     /// 507: nothing was stored. Deletions still go, in a push of their own.
     case storageQuotaExceeded
     /// 403: the operator lets no account in yet.
@@ -68,8 +74,33 @@ enum SealedSyncError: Error, Equatable, Sendable {
     }
 }
 
+/// The device that moves an account, as the server says it.
+struct SealedMover: Equatable, Sendable {
+    /// Fit to show. Nil if it has been removed.
+    let device: String?
+    let lastActivity: Date?
+
+    init(device: String?, lastActivity: String?) {
+        self.device = device.flatMap(SyncValidation.displayName)
+        self.lastActivity = lastActivity.flatMap { Date(iso8601: $0) }
+    }
+}
+
+/// What the vault holds and a new copy of it lacks, as the server says it. Printing one only counts them.
+struct AbsentNames: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    let items: [ItemKey]
+    let files: [String]
+
+    var description: String { "AbsentNames(\(items.count) items, \(files.count) files)" }
+    var debugDescription: String { description }
+    var customMirror: Mirror { Mirror(self, children: ["items": items.count, "files": files.count]) }
+}
+
 enum SealedRules {
     static let maxPushItems = 1_000
+    /// Of a page of what has arrived in a new copy, and of what a commit's refusal names.
+    static let maxListed = 2_000
+    static let maxAbsent = 1_000
     static let maxPageItems = 500
     static let maxMissingBlobs = 1_000
     static let minSealedBytes = 29
@@ -83,6 +114,9 @@ enum SealedRules {
     static func isShortText(_ text: String) -> Bool {
         (1...200).contains(text.utf8.count) && !text.unicodeScalars.contains { $0.properties.generalCategory == .control }
     }
+
+    /// A name or a place that only the server reads anything into.
+    static func isOpaque(_ text: String) -> Bool { !text.isEmpty && SyncValidation.opaqueToken(text) != nil }
 
     static func isKind(_ kind: String) -> Bool {
         (1...20).contains(kind.utf8.count)
@@ -498,13 +532,13 @@ enum ReplyShape {
 
 extension KeyedDecodingContainer {
     /// Never says what the value was.
-    fileprivate func require(_ key: Key, _ isAllowed: Bool) throws {
+    func require(_ key: Key, _ isAllowed: Bool) throws {
         guard isAllowed else {
             throw DecodingError.dataCorruptedError(forKey: key, in: self, debugDescription: "Not allowed")
         }
     }
 
-    fileprivate func text(_ key: Key, where isAllowed: (String) -> Bool) throws -> String {
+    func text(_ key: Key, where isAllowed: (String) -> Bool) throws -> String {
         let text = try decode(String.self, forKey: key)
         try require(key, isAllowed(text))
         return text

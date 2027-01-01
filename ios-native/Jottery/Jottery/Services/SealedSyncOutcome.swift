@@ -55,7 +55,7 @@ extension SealedSyncStop {
         }
         guard let error = error as? SealedSyncError else { return nil }
         self = switch error {
-        case .vaultChanged, .keyChanged, .moveInProgress: .moving
+        case .vaultChanged, .keyChanged, .moveInProgress, .moveLost, .copyChanged, .copyIncomplete: .moving
         case .storageQuotaExceeded: .overQuota
         case .sealedSyncOff: .switchedOff
         case .oldServer: .oldServer

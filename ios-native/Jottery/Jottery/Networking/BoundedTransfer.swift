@@ -11,7 +11,7 @@ final class BoundedTransfer: NSObject, URLSessionDataDelegate, Sendable {
     struct Reply: Sendable {
         let status: Int
         let retryAfter: String?
-        /// Of a refusal, at most the first `maxRefusalBytes`.
+        /// Of a refusal, at most the first so many bytes, `maxRefusalBytes` unless it's asked for more.
         let body: Data
     }
 
@@ -32,20 +32,21 @@ final class BoundedTransfer: NSObject, URLSessionDataDelegate, Sendable {
 
     private enum Stop { case tooLarge, enoughOfARefusal }
 
-    private let maxBytes: Int
+    private let maxBytes, maxRefusalBytes: Int
     private let state = OSAllocatedUnfairLock(initialState: State())
 
-    private init(maxBytes: Int) {
-        self.maxBytes = maxBytes
+    private init(maxBytes: Int, maxRefusalBytes: Int) {
+        (self.maxBytes, self.maxRefusalBytes) = (maxBytes, maxRefusalBytes)
     }
 
     /// Throws `SealedSyncError.replyTooLarge`, or what URLSession does. `makeTask` returns nil
     /// if no more requests may be made. The task is started as part of making it, so none
     /// can be left waiting in a session that has ended.
     static func reply(
-        maxBytes: Int, makeTask: @Sendable (_ start: @Sendable (URLSessionDataTask) -> Void) -> Bool
+        maxBytes: Int, maxRefusalBytes: Int = BoundedTransfer.maxRefusalBytes,
+        makeTask: @Sendable (_ start: @Sendable (URLSessionDataTask) -> Void) -> Bool
     ) async throws -> Reply {
-        let transfer = BoundedTransfer(maxBytes: maxBytes)
+        let transfer = BoundedTransfer(maxBytes: maxBytes, maxRefusalBytes: maxRefusalBytes)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 transfer.state.withLock { $0.continuation = continuation }
@@ -111,7 +112,7 @@ final class BoundedTransfer: NSObject, URLSessionDataDelegate, Sendable {
         let isEnough = state.withLock { state in
             guard state.stopped == nil else { return true }
             let isSuccess = state.status.map(Self.isSuccess) ?? false
-            let room = (isSuccess ? maxBytes : Self.maxRefusalBytes) - state.body.count
+            let room = (isSuccess ? maxBytes : maxRefusalBytes) - state.body.count
             if data.count <= room {
                 state.body.append(data)
                 return false
