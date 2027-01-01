@@ -302,6 +302,20 @@ struct SealedJoinItemsTests {
         #expect(try await Set(device.synced().heldBack.map(\.id)).isSuperset(of: [files, date]))
     }
 
+    /// The account has something of it, so what is here doesn't go up as if it hadn't.
+    @Test func whatCannotBeOpenedIsNotTakenForLacking() async throws {
+        let device = try SealedDevice.before()
+        try device.old("mine", id: Self.id)
+        let search = try device.search("mine")
+        try device.write { try $0.execute(sql: "UPDATE saved_searches SET needs_sync = 0, synced_at = modified_at") }
+        device.server.plant(WireItem(id: Self.id), in: device.account)
+        device.server.plant(WireItem(kind: "search", id: search), in: device.account)
+
+        #expect(try await device.pushed { try await device.joins() } == [])
+        #expect(try device.stored(Self.id)?.needsSync == false && device.storedSearch(search)?.needsSync == false)
+        #expect(try device.text(Self.id) == "mine" && device.searchName(search) == "mine")
+    }
+
     /// An account's copy that nobody can open isn't gone over before it's known what is here.
     @Test func nothingIsRepairedWhileJoining() async throws {
         let device = try SealedDevice.before()

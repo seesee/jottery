@@ -47,6 +47,9 @@ struct NoteRecord: Codable, FetchableRecord, PersistableRecord, Identifiable {
     var deletedElsewhere: Bool = false
     /// Fields of a sealed body this client doesn't know (`ExtraFields`), encrypted.
     var extra: String?
+    /// The token under which the note is unsent only because the account lacks that state. Nobody has
+    /// changed it since, but perhaps by putting it in the bin: see `isOnlyLacked`. In no body or backup.
+    var lackedToken: String?
 
     // MARK: - Column Mapping
 
@@ -80,6 +83,7 @@ struct NoteRecord: Codable, FetchableRecord, PersistableRecord, Identifiable {
         case onlyBinned = "only_binned"
         case deletedElsewhere = "deleted_elsewhere"
         case extra
+        case lackedToken = "lacked_token"
     }
 
     // MARK: - Coding Keys (snake_case ↔ camelCase)
@@ -114,6 +118,7 @@ struct NoteRecord: Codable, FetchableRecord, PersistableRecord, Identifiable {
         case onlyBinned = "only_binned"
         case deletedElsewhere = "deleted_elsewhere"
         case extra
+        case lackedToken = "lacked_token"
     }
 
     // MARK: - Factory

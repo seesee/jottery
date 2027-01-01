@@ -1,0 +1,240 @@
+import Foundation
+import GRDB
+import Testing
+
+@testable import Jottery
+
+/// What goes up only because the account lacks it, or has an older state of it. Nobody here has changed that,
+/// so what another device has done comes before it, as with an item that the account has.
+@Suite(.lettingGo)
+struct SealedLackingTests {
+    private static let (zero, one, gone) = (SealedDevice.hash("zero"), SealedDevice.hash("one"), SealedDevice.hash("gone"))
+    /// Two notes, and a search.
+    private static let (first, second) = ("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222")
+
+    /// Joined, but for what was to go up.
+    private static func lacking(
+        _ make: (SealedDevice) throws -> Void = { try $0.old("one", id: first); try $0.old("two", id: second) }
+    ) async throws -> (device: SealedDevice, search: String, token: String) {
+        let device = try SealedDevice.before()
+        try make(device)
+        let search = try device.search("search")
+        try device.write { try $0.execute(sql: "UPDATE saved_searches SET needs_sync = 0, synced_at = modified_at") }
+        try await joinsButForThePush(device)
+        return (device, search, try #require(try device.storedSearch(search)?.contentHash))
+    }
+
+    private static func joinsButForThePush(_ device: SealedDevice) async throws {
+        try await withoutPush(device) {
+            guard case .joined(let outcome, _) = await device.service.join(password: SealedDevice.password) else {
+                Issue.record("only the upload failed")
+                return
+            }
+            #expect(outcome.stop == .serverFault)
+        }
+        #expect(try !device.isComparing())
+    }
+
+    private static func withoutPush(_ device: SealedDevice, _ work: () async throws -> Void) async rethrows {
+        device.server.change { $0.before = { $0.name == "v2/sync/push" ? .status(500) : nil } }
+        try await work()
+        device.server.change { $0.before = { _ in nil } }
+    }
+
+    private static func rename(_ id: String, _ name: String, on device: SealedDevice) throws {
+        try device.searches.update(id: id, name: name, query: "#q", key: SealedDevice.key)
+    }
+
+    // MARK: - Another device's state
+
+    /// On top of this one's, or of another altogether.
+    @Test func anothersStateIsTakenAndNobodyIsAsked() async throws {
+        let (device, search, _) = try await Self.lacking()
+        try device.plant(Self.first, "their one", chain: [SyncKeys.newToken(), Self.one])
+        try device.plant(Self.second, "their two", chain: [SyncKeys.newToken()])
+        var theirs = try #require(try device.storedSearch(search))
+        let other = SyncKeys.newToken()
+        (theirs.name, theirs.contentHash) = (try ChangeVault.sealed("their search"), other)
+        // No later than this device's
+        theirs.hashChain = try NoteRecord.encoded([other])
+        device.server.plant(WireItem(try device.items.outgoing(theirs).item), in: device.account)
+
+        let outcome = try await device.synced()
+        #expect(outcome.conflictNoteIds.isEmpty && outcome.lostByServer.isEmpty)
+        #expect(try device.text(Self.first) == "their one" && device.text(Self.second) == "their two")
+        #expect(try device.searchName(search) == "their search")
+        // The first one's is from the upload that failed. Nothing had to be rescued there
+        #expect(try device.history(Self.first).map(\.reason) == ["sync"] && device.historyTexts(Self.second) == ["two"])
+    }
+
+    /// What was typed since is an edit as any other.
+    @Test func whatWasTypedSinceIsAskedAbout() async throws {
+        let (device, _, _) = try await Self.lacking()
+        try device.edit(Self.second, "typed")
+        try device.plant(Self.second, "theirs", chain: [SyncKeys.newToken()])
+        #expect(try await device.synced().conflictNoteIds == [Self.second])
+    }
+
+    // MARK: - Another device's deletion
+
+    enum Act: String, CaseIterable, Sendable { case pinned, tagged, outOfTheBin, typed }
+
+    @Test(arguments: Act.allCases)
+    func anyChangeOutlivesADeletion(_ act: Act) async throws {
+        let (device, _, _) = try await Self.lacking {
+            try $0.old("one", id: Self.first, act == .outOfTheBin ? SealedDevice.bins() : { _ in })
+        }
+        switch act {
+        case .pinned: try device.notes.togglePin(id: Self.first, key: SealedDevice.key)
+        case .tagged:
+            var note = try #require(try device.notes.get(id: Self.first, key: SealedDevice.key))
+            note.tags = ["new"]
+            try device.notes.update(note, key: SealedDevice.key)
+        case .outOfTheBin: try device.notes.restore(id: Self.first, key: SealedDevice.key)
+        case .typed: try device.edit(Self.first, "typed")
+        }
+        try device.plantDeletion(Self.first, chain: [Self.gone, Self.one])
+        try await device.synced()
+        let text = act == .typed ? "typed" : "one"
+        #expect(try device.text(Self.first) == text && device.textOnServer(Self.first) == text)
+    }
+
+    /// The server took it, but its answer got lost, and by then there was more.
+    @Test func whatIsTypedDuringTheUploadOutlivesADeletion() async throws {
+        let (device, search, token) = try await Self.lacking()
+        device.server.change { state in
+            state.after = { request, _ in
+                guard request.name == "v2/sync/push", !request.pushed.isEmpty else { return nil }
+                try? device.edit(Self.first, "typed")
+                try? Self.rename(search, "renamed", on: device)
+                return .status(500)
+            }
+        }
+        _ = try await device.syncing()
+        device.server.change { $0.after = { _, _ in nil } }
+        #expect(try device.text(Self.first) == "typed")
+        try device.plantDeletion(Self.first, chain: [Self.gone, Self.one])
+        try device.plantDeletion(search, kind: "search", chain: [Self.gone, token])
+        try await device.synced()
+        #expect(try device.textOnServer(Self.first) == "typed" && device.searchName(search) == "renamed")
+    }
+
+    // MARK: - A server that was put back
+
+    /// It has an older state. Once it's deleted there, it's deleted here too, though the deletion knew
+    /// another text: what is here stays in the bin.
+    @Test(arguments: [false, true])
+    func anOlderStateOnTheServerMakesNoEdit(knewIt: Bool) async throws {
+        let (device, search, token) = try await Self.lacking { device in
+            try device.old("one", id: Self.first)
+            try device.plant(Self.first, "zero", chain: [Self.zero])
+        }
+        #expect(try device.stored(Self.first)?.needsSync == true)
+        try device.plantDeletion(Self.first, chain: knewIt ? [Self.gone, Self.one, Self.zero] : [Self.gone, Self.zero])
+        try device.plantDeletion(search, kind: "search", chain: [Self.gone, token])
+        let outcome = try await device.synced()
+        #expect(try outcome.lostByServer.isEmpty && device.text(Self.first) == "bin: one")
+        #expect(try device.textOnServer(Self.first) == "deleted" && device.storedSearch(search) == nil)
+    }
+
+    /// The same in an account that this device has been in for long, for a search as well.
+    @Test func neitherDoesOneInStep() async throws {
+        let device = try SealedDevice()
+        let (note, search) = (try device.note("first"), try device.search("first"))
+        try await device.synced()
+        let backup = device.server.vault(of: device.account).items
+        let old = try #require(try device.stored(note)?.contentHash)
+        let oldSearch = try #require(try device.storedSearch(search)?.contentHash)
+        try device.edit(note, "second")
+        try Self.rename(search, "second", on: device)
+        try await device.synced()
+        for item in backup.values where !item.item.isVersion { device.server.plant(item.item, in: device.account) }
+        try await Self.withoutPush(device) { _ = try await device.syncing() }
+        #expect(try device.stored(note)?.needsSync == true && device.storedSearch(search)?.needsSync == true)
+        try device.plantDeletion(note, chain: [Self.gone, old])
+        try device.plantDeletion(search, kind: "search", chain: [Self.gone, oldSearch])
+        try await device.synced()
+        #expect(try device.text(note) == "bin: second" && device.storedSearch(search) == nil)
+        #expect(try device.textOnServer(note) == "deleted")
+    }
+
+    /// It was deleted here too, or only put in the bin: as with a note in step.
+    @Test func aNoteThatIsPutInTheBinIsNoMoreThanThat() async throws {
+        let (device, _, _) = try await Self.lacking { device in
+            try device.old("one", id: Self.first)
+            try device.plant(Self.first, "zero", chain: [Self.zero])
+            try device.old("two", id: Self.second)
+        }
+        for id in [Self.first, Self.second] { try device.notes.softDelete(id: id, key: SealedDevice.key) }
+        for id in [Self.first, Self.second] { try device.plantDeletion(id, chain: [Self.gone, Self.zero]) }
+        #expect(try await device.synced().lostByServer.isEmpty)
+        #expect(try device.text(Self.first) == "bin: one" && device.text(Self.second) == "bin: two")
+        #expect(try [Self.first, Self.second].map { try device.textOnServer($0) } == ["deleted", "deleted"])
+    }
+
+    /// A server that lost a note, by its own word, and another device's deletion before it has it again.
+    @Test func aNoteThatTheServerLostGoesWithADeletion() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("text")
+        try await device.synced()
+        try device.edit(id, "more")
+        try await device.synced()
+        try device.write { try $0.execute(sql: "UPDATE note_versions SET sent = 0") }
+        #expect(try !device.history(id).isEmpty)
+        device.server.vault(of: device.account) { $0.items = [:] }
+        device.server.change { $0.before = { $0.pushed.contains { $0.kind == "note" } ? .status(500) : nil } }
+        _ = try await device.syncing()
+        device.server.change { $0.before = { _ in nil } }
+        #expect(try device.stored(id)?.needsSync == true)
+        try device.plantDeletion(id, chain: [Self.gone])
+        try await device.synced()
+        #expect(try device.text(id) == "bin: more" && device.textOnServer(id) == "deleted")
+    }
+
+    // MARK: - After the account was left
+
+    /// Version 1 moves no hash for a pin, so the hash alone doesn't tell.
+    @Test(arguments: [false, true])
+    func onlyWhatWasTouchedSinceTheAccountWasLeftOutlivesADeletion(isTouched: Bool) async throws {
+        let (device, search, token) = try await Self.lacking()
+        try device.sync.leave()
+        if isTouched {
+            try device.notes.togglePin(id: Self.first, key: SealedDevice.key)
+            try Self.rename(search, "renamed", on: device)
+        }
+        try device.plantDeletion(Self.first, chain: [Self.gone, Self.one])
+        try device.plantDeletion(search, kind: "search", chain: [Self.gone, token])
+        try await device.joins()
+        #expect(try device.textOnServer(Self.first) == (isTouched ? "one" : "deleted"))
+        #expect(try device.searchName(search) == (isTouched ? "renamed" : nil))
+        #expect(try device.textOnServer(Self.second) == "two")
+    }
+
+    /// A conflict that version 1 made of it says that there is something to choose, so it's an edit.
+    @Test func whatWaitsInAConflictSinceThenIsAnEdit() async throws {
+        let (device, _, _) = try await Self.lacking()
+        try device.sync.leave()
+        try device.oldConflict(Self.first, with: "theirs")
+        try device.plantDeletion(Self.first, chain: [Self.gone, Self.one])
+        try await device.joins()
+        #expect(try device.text(Self.first) == "one" && device.textOnServer(Self.first) == "one")
+    }
+
+    // MARK: - In a backup
+
+    /// It's no change there either, and a backup says nothing else of it.
+    @Test func aBackupDoesNotCallItUnsent() async throws {
+        let (device, search, _) = try await Self.lacking()
+        func says(_ id: String) throws -> [String: Any] {
+            let record = try device.stored(id).map { try JSONEncoder().encode(BackupService.BackupNote(record: $0)) }
+            let data = try #require(record)
+            return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+        #expect(try says(Self.first)["needsSync"] as? Bool == false)
+        #expect(try Set(says(Self.first).keys).isDisjoint(with: ["lackedToken", "lacked_token", "onlyBinned"]))
+        let stored = try #require(try device.storedSearch(search))
+        #expect(BackupService.BackupSavedSearch(record: stored).needsSync == false)
+        try device.edit(Self.first, "typed")
+        #expect(try says(Self.first)["needsSync"] as? Bool == true)
+    }
+}

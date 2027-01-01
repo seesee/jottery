@@ -14,7 +14,7 @@ extension SealedArrivals {
         let conflict = isWaiting ? try ConflictRepository.stored(noteId: id, key: key, in: db) : nil
         let local = try items.local(
             note, isUnsent: note != nil && NoteRepository.isUnsent(id: id, in: db), isWaiting: isWaiting, deletion: deletion
-        ).beside(remote, wasAccepted: note?.syncHash != nil)
+        )
 
         // The server has taken this side of a conflict, so the other one is over
         if isWaiting, let note, local.token == remote.token, case .live = remote {
@@ -54,11 +54,7 @@ extension SealedArrivals {
                 }
             }
             // What is chosen in a conflict goes up on top of the side that it was with
-            guard !isWaiting, var note else { return }
-            guard try push(note, local, over: remote) else { return }
-            note = try NoteRecord.fetchOne(db, key: id) ?? note
-            note.onlyBinned = false
-            try note.update(db)
+            guard !isWaiting, let note, try push(note, local, over: remote) else { return }
             try markVersionsUnsent(of: id)
         case .conflict:
             guard let note, case .note(let theirs) = body else { return }
@@ -104,7 +100,7 @@ extension SealedArrivals {
         held.parentHash = remote.chain.dropFirst().first
         held.hashChain = try NoteRecord.encoded(remote.chain)
         (held.syncHash, held.syncedAt, held.needsSync) = (remote.token, now, false)
-        (held.onlyBinned, held.deletedElsewhere) = (false, true)
+        (held.onlyBinned, held.lackedToken, held.deletedElsewhere) = (false, nil, true)
         if !held.deleted {
             (held.deleted, held.deletedAt, held.localDeletedAt) = (true, now, now)
             effects.changes.removedByServerIds.insert(note.id)
@@ -173,7 +169,8 @@ extension SealedArrivals {
     /// for its last, which can be far older: `Chain.cut` keeps the token there that a device had
     /// accepted when it settled a conflict.
     private func fate(of note: NoteRecord, _ local: LocalItem, _ remote: RemoteItem) -> Fate {
-        guard let accepted = note.isMarkedUnsent ? note.syncHash?.nonEmpty ?? local.token : local.token,
+        // Of one that the server lacked, what this device had of it is what counts, not what the server had before
+        guard let accepted = note.isMarkedUnsent ? note.lackedToken ?? note.syncHash?.nonEmpty ?? local.token : local.token,
               !remote.chain.contains(accepted), local.token.map(remote.chain.contains) != true else { return .known }
         let isCut = remote.chain.count >= Chain.maxLength && Set(remote.chain.dropLast()).isDisjoint(with: local.chain)
         return isCut ? .tooFarBack : .lost
@@ -207,9 +204,9 @@ extension SealedArrivals {
     }
 
     /// Only what a server is known to have accepted. That isn't known of a state from a backup, and
-    /// what is here as this device joins was for another server.
+    /// what is here as this device joins was for another server. Of what the server lacks it was told before.
     private mutating func nameAsLost(_ note: NoteRecord) {
-        if isJoining { return }
+        if isJoining || note.lackedToken != nil { return }
         if !note.isMarkedUnsent || note.syncHash?.nonEmpty != nil { effects.lostByServer.insert(note.id) }
     }
 
@@ -258,7 +255,7 @@ extension SealedArrivals {
 
         var waiting = note
         waiting.syncHash = try note.isMarkedUnsent ? note.syncHash : note.ownToken(keys: items.keys)
-        (waiting.contentHash, waiting.needsSync, waiting.onlyBinned) = (local.token, true, false)
+        (waiting.contentHash, waiting.needsSync, waiting.onlyBinned, waiting.lackedToken) = (local.token, true, false, nil)
         try waiting.update(db)
         try save(asked, from: remote, parent: body.parentHash)
     }
@@ -366,7 +363,7 @@ extension NoteRecord {
     /// A server has this very state.
     mutating func accept(token: String?, chain: [String], at now: String) throws {
         (contentHash, syncHash, syncedAt, needsSync) = (token, token, now, false)
-        (onlyBinned, deletedElsewhere) = (false, false)
+        (onlyBinned, lackedToken, deletedElsewhere) = (false, nil, false)
         hashChain = try Self.encoded(chain)
     }
 }

@@ -29,8 +29,8 @@ struct SavedSearchRepository: Sendable {
         var hashChain: String?
         var syncHash: String?
         var extra: String?
-        /// It's only unsent because the account lacks it, so a deletion on another device still wins.
-        var onlyLacking = false
+        /// As on a note.
+        var lackedToken: String?
 
         enum CodingKeys: String, CodingKey {
             case id
@@ -49,7 +49,7 @@ struct SavedSearchRepository: Sendable {
             case hashChain = "hash_chain"
             case syncHash = "sync_hash"
             case extra
-            case onlyLacking = "only_lacking"
+            case lackedToken = "lacked_token"
         }
     }
 

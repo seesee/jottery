@@ -1846,7 +1846,7 @@ actor SyncService {
             updated.hashChain = String(data: (try? JSONEncoder().encode(chain)) ?? Data("[]".utf8), encoding: .utf8)
         }
         updated.needsSync = false
-        updated.onlyBinned = false
+        (updated.onlyBinned, updated.lackedToken) = (false, nil)
         updated.deletedElsewhere = false
         updated.extra = try ExtraFields.seal(conflict.serverExtra ?? [:], key: key)
         updated.syncedAt = syncedAt

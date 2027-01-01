@@ -362,7 +362,7 @@ extension SyncRepository {
                 try !ConflictRepository.isWaiting(noteId: item.id, in: db)
                     && Self.reviseOwn(NoteRecord.self, id: item.id, key: key, in: db) { $0.onlyBinned = false }
             case SavedSearchRepository.SavedSearchRecord.kind:
-                try Self.reviseOwn(SavedSearchRepository.SavedSearchRecord.self, id: item.id, key: key, in: db) { $0.onlyLacking = false }
+                try Self.reviseOwn(SavedSearchRepository.SavedSearchRecord.self, id: item.id, key: key, in: db) { _ in }
             default: false
             }
             guard hasOwn else { return false }

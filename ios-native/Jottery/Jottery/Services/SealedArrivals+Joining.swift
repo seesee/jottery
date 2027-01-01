@@ -79,34 +79,37 @@ extension SealedArrivals {
         for id in try String.fetchAll(db, sql: "SELECT id FROM notes WHERE is_brought = 0") {
             try endOldConflict(id, chain: [])
             guard let row = try Row.fetchOne(db, sql: """
-                SELECT \(NoteRepository.isUnsentSQL) AS is_unsent, only_binned, deleted_elsewhere FROM notes WHERE id = ?
+                SELECT \(NoteRepository.isChangedSQL) AS is_changed, \(NoteRepository.isUnsentSQL) AS is_unsent,
+                    only_binned, deleted_elsewhere
+                FROM notes WHERE id = ?
                 """, arguments: [id]) else { continue }
-            let isUnsent: Bool = row["is_unsent"]
+            let (isChanged, isUnsent): (Bool, Bool) = (row["is_changed"], row["is_unsent"])
             let old = SealedJoinRules.PulledOver(
-                unsent: isUnsent, onlyBinned: row["only_binned"], deletedElsewhere: row["deleted_elsewhere"], brought: false
+                unsent: isChanged, onlyBinned: row["only_binned"], deletedElsewhere: row["deleted_elsewhere"], brought: false
             )
             switch SealedJoinRules.afterFullPull(old) {
             case .leave where isUnsent:
                 // It was put in the bin here too, which is all that the other device's deletion asks for
                 try db.execute(
-                    sql: "UPDATE notes SET needs_sync = 0, only_binned = 0, sync_hash = content_hash, synced_at = ? WHERE id = ?",
+                    sql: """
+                        UPDATE notes SET needs_sync = 0, only_binned = 0, lacked_token = NULL, sync_hash = content_hash, synced_at = ?
+                        WHERE id = ?
+                        """,
                     arguments: [now, id]
                 )
             case .leave: break
             case .upload:
-                // Nobody here has changed one that isn't unsent, so a deletion that comes before it's sent wins
-                try db.execute(
-                    sql: "UPDATE notes SET needs_sync = 1, sync_hash = NULL, only_binned = iif(?, only_binned, 1) WHERE id = ?",
-                    arguments: [isUnsent, id]
-                )
+                guard var note = try NoteRecord.fetchOne(db, key: id), let token = note.contentHash else { continue }
+                note.isLacked(as: token, over: nil, hasChange: isChanged, isBinning: note.onlyBinned)
+                try note.update(db)
                 try markVersionsUnsent(of: id)
             }
         }
-        try db.execute(sql: """
-            UPDATE saved_searches SET needs_sync = 1, sync_hash = NULL,
-                only_lacking = iif(needs_sync = 1 OR (sync_hash IS NULL AND synced_at IS NULL), only_lacking, 1)
-            WHERE is_brought = 0
-            """)
+        for var search in try SavedSearchRepository.SavedSearchRecord.fetchAll(db, sql: "SELECT * FROM saved_searches WHERE is_brought = 0") {
+            guard let token = search.contentHash else { continue }
+            search.isLacked(as: token, over: nil, hasChange: search.isMarkedUnsent && !search.isOnlyLacked)
+            try search.update(db)
+        }
         for deletion in try DeletionRecord.filter(Column("token") == nil && Column("sent") == false).fetchAll(db) {
             try settleOldDeletion(kind: deletion.kind, id: deletion.id, .absent)
         }

@@ -591,7 +591,7 @@ struct NoteRepository: Sendable {
             if needsSync && !isOnlyBinned { return .keptLocalEdit }
             if isDeleted {
                 try db.execute(sql: """
-                    UPDATE notes SET needs_sync = 0, only_binned = 0, deleted_elsewhere = 1 WHERE id = ?
+                    UPDATE notes SET needs_sync = 0, only_binned = 0, lacked_token = NULL, deleted_elsewhere = 1 WHERE id = ?
                 """, arguments: [id])
                 return .nothingToDo
             }
@@ -694,12 +694,12 @@ struct NoteRepository: Sendable {
             }
             if let ifModifiedAt {
                 try db.execute(sql: """
-                    UPDATE notes SET needs_sync = 0, only_binned = 0, deleted_elsewhere = 0
+                    UPDATE notes SET needs_sync = 0, only_binned = 0, lacked_token = NULL, deleted_elsewhere = 0
                     WHERE id = ? AND modified_at = ?
                 """, arguments: [id, ifModifiedAt])
             } else {
                 try db.execute(sql: """
-                    UPDATE notes SET needs_sync = 0, only_binned = 0, deleted_elsewhere = 0 WHERE id = ?
+                    UPDATE notes SET needs_sync = 0, only_binned = 0, lacked_token = NULL, deleted_elsewhere = 0 WHERE id = ?
                 """, arguments: [id])
             }
         }
@@ -715,6 +715,19 @@ struct NoteRepository: Sendable {
         OR EXISTS (SELECT 1 FROM note_sync_metadata
                    WHERE note_id = notes.id AND conflict_data IS NOT NULL))
         """
+
+    /// Whether that is a change which was made here. What is unsent only because the account lacks it isn't,
+    /// unless it's in a conflict. `NoteRecord.isOnlyLacked`
+    static let isChangedSQL = """
+        (((notes.needs_sync = 1 OR (notes.sync_hash IS NULL AND notes.synced_at IS NULL))
+            AND NOT (notes.lacked_token IS NOT NULL AND notes.lacked_token IS notes.content_hash))
+        OR EXISTS (SELECT 1 FROM note_sync_metadata
+                   WHERE note_id = notes.id AND conflict_data IS NOT NULL))
+        """
+
+    static func isChanged(id: String, in db: Database) throws -> Bool {
+        try Bool.fetchOne(db, sql: "SELECT \(isChangedSQL) FROM notes WHERE id = ?", arguments: [id]) ?? true
+    }
 
     /// Goes by the note as it's stored now. One that isn't stored is unsent.
     static func isUnsent(id: String, in db: Database) throws -> Bool {

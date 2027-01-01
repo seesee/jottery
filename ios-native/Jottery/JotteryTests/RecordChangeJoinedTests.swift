@@ -233,7 +233,7 @@ struct JoinedChangeTests {
             "deleted_at": "-", "version": "0", "word_wrap": "1", "syntax_language": "markdown", "show_preview": "0",
             "color": "-", "content_hash": "token", "parent_hash": "-", "hash_chain": "token", "needs_sync": "1",
             "sync_hash": "-", "local_deleted_at": "-", "from_inbox": "0", "only_binned": "0", "deleted_elsewhere": "0",
-            "extra": "-", "is_brought": "0",
+            "extra": "-", "is_brought": "0", "lacked_token": "-",
         ].merging(fields) { $1 }
     }
 
@@ -1058,11 +1058,11 @@ struct ChangeSitesTests {
             "nil).insert(db", "pushed.update(db", "rebased.update(db",
         ],
         "SealedArrivals+Notes.swift": [
-            ".cancelDeletion(", "arrived.save(db", "held.update(db", "note.update(db", "settled.update(db", "waiting.update(db",
+            ".cancelDeletion(", "arrived.save(db", "held.update(db", "settled.update(db", "waiting.update(db",
         ],
         // Joining: what the account lacks is to go up, and what it has under the same token is settled
         "SealedArrivals+Joining.swift": [
-            "UPDATE notes", "UPDATE notes", "UPDATE saved_searches", "deletion.delete(db", "deletion.update(db",
+            "UPDATE notes", "deletion.delete(db", "deletion.update(db", "note.update(db", "search.update(db",
         ],
         // Before it, every item gets the token that it goes by, and in it a mark for what the account has
         "SyncRepository+Joining.swift": [

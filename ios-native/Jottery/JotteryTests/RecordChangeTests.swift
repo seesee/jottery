@@ -126,7 +126,7 @@ struct UnjoinedChangeTests {
             "deleted_at": "-", "version": "0", "word_wrap": "1", "syntax_language": "markdown", "show_preview": "0",
             "color": "-", "content_hash": "new", "parent_hash": "-", "hash_chain": "new", "needs_sync": "1", "sync_hash": "-",
             "local_deleted_at": "-", "from_inbox": "0", "only_binned": "0", "deleted_elsewhere": "0", "extra": "-",
-            "is_brought": "0",
+            "is_brought": "0", "lacked_token": "-",
         ].merging(fields) { $1 }
     }
 
@@ -351,7 +351,7 @@ struct UnjoinedChangeTests {
         #expect(try vault.storedSearch(id) == [
             "id": id, "name": "new one", "query": "dog", "display_order": "3", "created_at": "new", "modified_at": "new",
             "synced_at": "-", "deleted": "0", "deleted_at": "-", "version": "1", "needs_sync": "1", "content_hash": "-",
-            "parent_hash": "-", "hash_chain": "-", "sync_hash": "-", "extra": "-", "is_brought": "0", "only_lacking": "0",
+            "parent_hash": "-", "hash_chain": "-", "sync_hash": "-", "extra": "-", "is_brought": "0", "lacked_token": "-",
         ])
     }
 

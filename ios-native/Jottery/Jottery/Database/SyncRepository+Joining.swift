@@ -20,15 +20,16 @@ extension SyncRepository {
     /// An item from before, without its text.
     private struct OldRow {
         let item: SealedJoinRules.OldItem
-        let isUnsent: Bool
-        /// Of an unsent one, whether nobody would mind if a deletion took it along.
-        let isNoEdit: Bool
+        /// That it's unsent only because another account lacked it is no change.
+        let isChanged: Bool
+        /// The same, but of a note that was put in the bin and nothing else.
+        let isOnlyBinned: Bool
         let parentHash, hashChain, acceptedToken: String?
 
         init(_ row: Row, kind: BodyItem.Kind) {
             let hash: String? = row["content_hash"], syncHash: String? = row["sync_hash"]
             item = SealedJoinRules.OldItem(kind: kind, id: row["id"], date: row["modified_at"], contentHash: hash)
-            (isUnsent, isNoEdit) = (row["is_unsent"], row["is_no_edit"])
+            (isChanged, isOnlyBinned) = (row["is_changed"], row["is_only_binned"])
             (parentHash, hashChain) = (row["parent_hash"], row["hash_chain"])
             // With nothing marked, a server has this very state, conflict or not
             let isMarked = row["needs_sync"] || (syncHash == nil && row["synced_at"] == nil)
@@ -50,19 +51,21 @@ extension SyncRepository {
         // That a note was only put in the bin is told by its hashes, of which one is another after this
         let notes = try Row.fetchAll(db, sql: """
             SELECT id, modified_at, synced_at, content_hash, parent_hash, hash_chain, sync_hash, needs_sync,
-                \(NoteRepository.isUnsentSQL) AS is_unsent,
+                \(NoteRepository.isChangedSQL) AS is_changed,
                 needs_sync = 1 AND (only_binned = 1 OR (deleted = 1 AND content_hash IS sync_hash AND sync_hash IS NOT NULL))
                     AND NOT EXISTS (SELECT 1 FROM note_sync_metadata WHERE note_id = notes.id AND conflict_data IS NOT NULL)
-                    AS is_no_edit
+                    AS is_only_binned
             FROM notes
             """)
-        for row in notes { try prepare(OldRow(row, kind: .note), in: "notes", noEdit: "only_binned", keys: keys, db) }
+        for row in notes { try prepare(OldRow(row, kind: .note), in: "notes", keys: keys, db) }
         let searches = try Row.fetchAll(db, sql: """
             SELECT id, modified_at, synced_at, content_hash, parent_hash, hash_chain, sync_hash, needs_sync,
-                needs_sync = 1 OR (sync_hash IS NULL AND synced_at IS NULL) AS is_unsent, only_lacking AS is_no_edit
+                (needs_sync = 1 OR (sync_hash IS NULL AND synced_at IS NULL))
+                    AND NOT (lacked_token IS NOT NULL AND lacked_token IS content_hash) AS is_changed,
+                0 AS is_only_binned
             FROM saved_searches
             """)
-        for row in searches { try prepare(OldRow(row, kind: .search), in: "saved_searches", noEdit: "only_lacking", keys: keys, db) }
+        for row in searches { try prepare(OldRow(row, kind: .search), in: "saved_searches", keys: keys, db) }
 
         // What no body can have for a token, this one's reader would refuse
         for row in try Row.fetchAll(db, sql: """
@@ -78,10 +81,8 @@ extension SyncRepository {
         }
     }
 
-    private static func prepare(
-        _ old: OldRow, in table: String, noEdit: String, keys: SyncKeys, _ db: Database
-    ) throws {
-        if !old.isUnsent {
+    private static func prepare(_ old: OldRow, in table: String, keys: SyncKeys, _ db: Database) throws {
+        if !old.isChanged {
             let parent = SealedJoinRules.realToken(old.parentHash)
             if let token = SealedJoinRules.tokenBeforeJoining(old.item, keys: keys) ?? SealedJoinRules.realToken(old.item.contentHash) {
                 guard token != old.item.contentHash || parent != old.parentHash else { return }
@@ -99,12 +100,14 @@ extension SyncRepository {
         ) else { return }
         try db.execute(
             sql: """
-                UPDATE \(table) SET content_hash = ?, parent_hash = ?, hash_chain = ?, sync_hash = ?, needs_sync = 1, \(noEdit) = ?
+                UPDATE \(table) SET content_hash = ?, parent_hash = ?, hash_chain = ?, sync_hash = ?, needs_sync = 1,
+                    \(table == "notes" ? "only_binned = \(old.isOnlyBinned ? 1 : 0)," : "")
+                    lacked_token = CASE WHEN ? THEN ? WHEN ? THEN lacked_token END
                 WHERE id = ?
                 """,
             arguments: [
                 revision.contentHash, revision.parentHash, try NoteRecord.encoded(revision.hashChain),
-                old.isUnsent ? old.acceptedToken : nil, old.isUnsent ? old.isNoEdit : true, old.item.id,
+                old.isChanged ? old.acceptedToken : nil, !old.isChanged, revision.contentHash, old.isOnlyBinned, old.item.id,
             ]
         )
     }

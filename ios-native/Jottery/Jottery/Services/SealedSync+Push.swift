@@ -211,7 +211,10 @@ extension SealedSync {
             try store.write { db in
                 guard try cleanToken(of: id, in: db) == token else { return }
                 guard let found else {
-                    try db.execute(sql: "UPDATE notes SET needs_sync = 1, sync_hash = NULL WHERE id = ?", arguments: [id])
+                    try db.execute(
+                        sql: "UPDATE notes SET needs_sync = 1, sync_hash = NULL, content_hash = ?, lacked_token = ? WHERE id = ?",
+                        arguments: [token, token, id]
+                    )
                     try db.execute(sql: "UPDATE note_versions SET sent = 0 WHERE note_id = ?", arguments: [id])
                     effects.hasMoreToPush = true
                     return
@@ -338,7 +341,7 @@ extension SealedArrivals {
             // As it went up. Worked out again, it could lack what the server took before this
             try note.accept(token: token, chain: sent.state.chain, at: now)
         } else if note.isMarkedUnsent {
-            (note.syncHash, note.syncedAt, note.needsSync) = (sent.token, now, true)
+            (note.syncHash, note.syncedAt, note.needsSync, note.lackedToken) = (sent.token, now, true, nil)
             // Another device's deletion may take it along only if that is all that was done to it since
             note.onlyBinned = pushed.map { BodyComparison(key: key).difference(from: $0, to: note) == .binned } ?? false
         } else {
@@ -356,9 +359,9 @@ extension SealedArrivals {
         if token == sent.token {
             search.syncHash = token
             search.hashChain = try NoteRecord.encoded(sent.state.chain)
-            (search.contentHash, search.syncedAt, search.needsSync, search.onlyLacking) = (token, now, false, false)
+            (search.contentHash, search.syncedAt, search.needsSync, search.lackedToken) = (token, now, false, nil)
         } else if search.isMarkedUnsent {
-            (search.syncHash, search.syncedAt, search.needsSync) = (sent.token, now, true)
+            (search.syncHash, search.syncedAt, search.needsSync, search.lackedToken) = (sent.token, now, true, nil)
         } else {
             return
         }

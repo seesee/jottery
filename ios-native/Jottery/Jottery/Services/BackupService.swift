@@ -176,7 +176,7 @@ enum BackupService {
             contentHash = record.contentHash
             parentHash = record.parentHash
             hashChain = record.hashChain.flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }
-            needsSync = record.needsSync
+            needsSync = record.needsSync && !record.isOnlyLacked
             onlyBinned = record.onlyBinned ? true : nil
             deletionHeld = record.deletedElsewhere ? true : nil
             serverHash = record.syncHash
@@ -315,7 +315,7 @@ enum BackupService {
             deleted = record.deleted
             deletedAt = record.deletedAt
             version = record.version
-            needsSync = record.needsSync
+            needsSync = record.needsSync && !record.isOnlyLacked
             serverHash = record.syncHash
             contentHash = record.contentHash
             parentHash = record.parentHash

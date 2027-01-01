@@ -199,8 +199,6 @@ struct TodaysSyncRecordingTests {
         "note_versions.sent 0",
         // What a deletion is to other devices of a sealed account, and whether joining has brought the item
         "notes.deleted_elsewhere 0", "notes.only_binned 0", "notes.is_brought 0", "saved_searches.is_brought 0",
-        // Whether a search goes up only because the account lacks it
-        "saved_searches.only_lacking 0",
     ]
 
     @Test(.timeLimit(.minutes(5))) func aDeviceThatHasNotJoinedSendsAndStoresWhatItAlwaysHas() async throws {
