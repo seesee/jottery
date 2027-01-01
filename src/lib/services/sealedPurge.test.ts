@@ -9,6 +9,7 @@ import type { UserSettings } from '../types';
 import { noteRepository } from './noteRepository';
 import { noteService } from './noteService';
 import { join } from './sealedJoin';
+import { syncRepository } from './syncRepository';
 import { syncService } from './syncService';
 
 const LONG_AGO = '2026-10-01T10:00:00.000Z';
@@ -31,7 +32,7 @@ describe('a note that has been in this bin for more than a month, and that anoth
     const token = note.contentHash!;
     world.server.plant(world.account, await sealed(world.keys, noteBody({ content: 'kept', modifiedAt: NOW, contentHash: token, hashChain: [token] })));
   });
-  afterEach(closeVault);
+  afterEach(async () => { await closeVault(); vi.restoreAllMocks(); });
 
   it.each([
     ['before this device joins', async () => { await unlocks(); await joins(); }],
@@ -41,6 +42,18 @@ describe('a note that has been in this bin for more than a month, and that anoth
     await act();
     await synced(world);
     expect(world.server.vaultOf(world.account).items.get(`note ${ID(1)}`)!.item.gone).toBe(false);
+    expect(await noteService.getNote(ID(1))).toMatchObject({ content: 'kept', deleted: false });
+  });
+
+  it('is still there if the joining begins just as it is purged', async () => {
+    const { isJoined } = syncRepository;
+    vi.spyOn(syncRepository, 'isJoined').mockImplementationOnce(async () => {
+      const answer = await isJoined.call(syncRepository);
+      await stopsHalfway();
+      return answer;
+    });
+    expect(await unlocks()).toBe(0);
+    await joins();
     expect(await noteService.getNote(ID(1))).toMatchObject({ content: 'kept', deleted: false });
   });
 
@@ -69,7 +82,7 @@ describe('the bin of a device that hasn\'t joined, emptied at an unlock before i
     world = await oldWorld();
     settings.set({ syncEnabled: true } as UserSettings);
   });
-  afterEach(closeVault);
+  afterEach(async () => { await closeVault(); vi.restoreAllMocks(); });
 
   it('leaves a note that another device has taken out of it, on both', async () => {
     await isBinned(BINNED);
