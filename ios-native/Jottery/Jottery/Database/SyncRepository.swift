@@ -199,6 +199,13 @@ struct SyncRepository: Sendable {
         }
     }
 
+    /// As part of the change of the password that it's for. Nothing is kept for an account that has been left
+    /// since, or joined.
+    func savePendingWrappedKey(_ waiting: WaitingAccountKey, in db: Database) throws {
+        guard self.db.syncTurns.connection == waiting.connection, try !Self.isJoined(in: db) else { return }
+        try db.execute(sql: "UPDATE sync_metadata SET pending_wrapped_key = ? WHERE id = 1", arguments: [waiting.blob])
+    }
+
     /// It's on the server. One saved since then, by another password change, still waits.
     func forgetPendingWrappedKey(_ blob: String, ifStill connection: Int) throws {
         try write(ifStill: connection) { db in

@@ -1183,20 +1183,14 @@ final class AppState {
     /// The user agreed to move this vault onto the account's key.
     func mergeOntoAccountKey(_ pending: PendingAccountKeyMerge) async {
         pendingAccountKeyMerge = nil
-        let connection = db?.syncTurns.connection
         do {
-            try await switchVaultToMasterKey(pending.accountKey, notesPassword: pending.notesPassword)
+            // The server has it wrapped with the password that opened it
+            try await switchVaultToMasterKey(
+                pending.accountKey, notesPassword: pending.notesPassword, isNewToServer: pending.hasNewPassword
+            )
         } catch {
             Log.debug("[Envelope] Merging onto the account key failed: \(error)")
             reportError(L.syncMergeFailedOnUnlock)
-            return
-        }
-        // The server has it wrapped with the password that opened it
-        if pending.hasNewPassword {
-            sendKey(
-                pending.accountKey, wrappedWith: pending.notesPassword, vault: try? encryptionRepo?.get(),
-                over: connection
-            )
         }
     }
 
@@ -1208,23 +1202,21 @@ final class AppState {
     /// The last of these, for tests to wait for.
     @ObservationIgnored private(set) var keySending: Task<Void, Never>?
 
-    /// After a password change. A failure is kept and retried at the next unlock or sync, so the user only
-    /// needs telling. `vault` is the vault with that password: if it has another by the time the key is
-    /// wrapped, that change sends its own. `connection` is the one to the account whose key it is.
-    private func sendKey(
-        _ masterKey: Data, wrappedWith newPassword: String, vault: EncryptionMetadata?, over connection: Int?
-    ) {
-        guard settings.syncEnabled, let syncRepo, let encryptionRepo else { return }
+    /// The account's key under a new notes password, to be stored with that. Nil if no server has one.
+    private func accountKey(_ masterKey: Data, under newPassword: String) async throws -> WaitingAccountKey? {
+        guard settings.syncEnabled, let syncRepo else { return nil }
+        return try await EnvelopeService.waitingKey(syncRepo: syncRepo, newPassword: newPassword, masterKeyData: masterKey)
+    }
+
+    /// After a password change, which has stored `waiting`. If this fails, it's retried at the next unlock or
+    /// sync, so the user only needs telling.
+    private func send(_ waiting: WaitingAccountKey) {
+        guard let syncRepo else { return }
         keySending = Task { [syncClient] in
-            let uploaded = await EnvelopeService.changePasswordServer(
-                syncRepo: syncRepo,
-                syncClient: syncClient,
-                newPassword: newPassword,
-                masterKeyData: masterKey,
-                over: connection,
-                isCurrent: { vault.flatMap { (try? encryptionRepo.get())?.hasSameLock(as: $0) } != false }
+            let isSent = await EnvelopeService.sendWaitingKey(
+                syncRepo: syncRepo, syncClient: syncClient, over: waiting.connection
             )
-            if !uploaded { reportError(L.changePasswordServerKeyPending, duration: .seconds(8)) }
+            if !isSent { reportError(L.changePasswordServerKeyPending, duration: .seconds(8)) }
         }
     }
 
@@ -2774,13 +2766,15 @@ final class AppState {
             }
 
             let rewrapped = try await syncKey(under: newPassword, key: SymmetricKey(data: masterKeyData))
+            let waiting = try await accountKey(masterKeyData, under: newPassword)
             // Synchronous: local re-wrap (throws on failure so the UI sees the error)
             try EnvelopeService.changePasswordLocal(
                 encryptionRepo: encryptionRepo,
                 newPassword: newPassword,
                 masterKeyData: masterKeyData,
                 replacing: metadata,
-                owing: rewrapped
+                owing: rewrapped,
+                sending: waiting
             )
             pendingAccountKeyMerge?.notesPassword = newPassword
 
@@ -2791,10 +2785,7 @@ final class AppState {
 
             // Background: server re-wrap
             if rewrapped.joining != nil { return sendOwedKey(under: newPassword) }
-            sendKey(
-                masterKeyData, wrappedWith: newPassword, vault: try encryptionRepo.get(),
-                over: db?.syncTurns.connection
-            )
+            if let waiting { send(waiting) }
         } else {
             // LEGACY PATH: full re-encryption
             guard let saltData = metadata.saltData else {
@@ -2890,11 +2881,13 @@ final class AppState {
     /// (`VaultReKeyService.ReKeyError`).
     ///
     /// Used to merge this device's notes into an account that already has a
-    /// different key, and when a legacy vault moves onto the account's key.
+    /// different key, and when a legacy vault moves onto the account's key. With
+    /// `isNewToServer`, the server is sent that key under `notesPassword`, as it has it under another.
     @discardableResult
     func switchVaultToMasterKey(
         _ newKeyData: Data,
-        notesPassword: String
+        notesPassword: String,
+        isNewToServer: Bool = false
     ) async throws -> VaultReKeyService.Summary {
         guard let db, let encryptionRepo, let oldKey = keyManager.masterKey,
               let current = try encryptionRepo.get() else {
@@ -2904,10 +2897,12 @@ final class AppState {
         let newMetadata = try await Task.detached(priority: .userInitiated) {
             try EnvelopeService.envelopeMetadata(for: newKeyData, localPassword: notesPassword, current: current)
         }.value
+        let waiting = isNewToServer ? try await accountKey(newKeyData, under: notesPassword) : nil
         let summary = try await performReKey(of: current, to: newKey) {
-            try VaultReKeyService.reKey(database: db, from: oldKey, to: newKey, newMetadata: newMetadata)
+            try VaultReKeyService.reKey(database: db, from: oldKey, to: newKey, newMetadata: newMetadata, sending: waiting)
         }
         Log.debug("[ReKey] Vault moved to a new master key: \(summary)")
+        if let waiting { send(waiting) }
         return summary
     }
 

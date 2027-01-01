@@ -324,6 +324,18 @@ struct EnvelopeServiceTests {
         #expect(FakeKeyServerProtocol.putCount == 0)
     }
 
+    /// What a change of the password does for the account, on its own.
+    private func sendKey(_ masterKey: Data, of state: AppState, under password: String) async throws -> Bool {
+        let (sync, vault) = (try #require(state.syncRepo), try #require(state.encryptionRepo))
+        let waiting = try #require(
+            try await EnvelopeService.waitingKey(syncRepo: sync, newPassword: password, masterKeyData: masterKey)
+        )
+        try EnvelopeService.changePasswordLocal(
+            encryptionRepo: vault, newPassword: password, masterKeyData: masterKey, sending: waiting
+        )
+        return await EnvelopeService.sendWaitingKey(syncRepo: sync, syncClient: makeClient(), over: waiting.connection)
+    }
+
     private func runEnvelopeSetup(on state: AppState, password: String) async throws -> Bool {
         await EnvelopeService.tryEnvelopeSetup(
             appState: state, password: password, masterKey: try #require(state.keyManager.masterKey)
@@ -346,12 +358,7 @@ struct EnvelopeServiceTests {
         }
 
         let newPassword = MadeUp.nextPassword
-        await EnvelopeService.changePasswordServer(
-            syncRepo: try #require(deviceA.syncRepo),
-            syncClient: makeClient(),
-            newPassword: newPassword,
-            masterKeyData: masterKey
-        )
+        #expect(try await sendKey(masterKey, of: deviceA, under: newPassword))
         let changed = try #require(FakeKeyServerProtocol.storedBlob)
         let putsAfterChange = FakeKeyServerProtocol.putCount
 
@@ -433,12 +440,7 @@ struct EnvelopeServiceTests {
         let masterKey = try #require(TestVaults.keyData(state))
         FakeKeyServerProtocol.reset(blob: try wrap(masterKey, with: notesPassword))
 
-        await EnvelopeService.changePasswordServer(
-            syncRepo: try #require(state.syncRepo),
-            syncClient: makeClient(),
-            newPassword: "a-brand-new-notes-password",
-            masterKeyData: masterKey
-        )
+        #expect(try await sendKey(masterKey, of: state, under: nextPassword))
 
         #expect(FakeKeyServerProtocol.lastReplace == true)
     }
@@ -600,16 +602,9 @@ struct EnvelopeServiceTests {
         FakeKeyServerProtocol.reset(blob: try wrap(masterKey, with: notesPassword))
         FakeKeyServerProtocol.failPuts = true
 
-        let uploaded = await EnvelopeService.changePasswordServer(
-            syncRepo: try #require(state.syncRepo),
-            syncClient: makeClient(),
-            newPassword: "a-brand-new-notes-password",
-            masterKeyData: masterKey
-        )
-
-        #expect(!uploaded)
+        #expect(try await !sendKey(masterKey, of: state, under: nextPassword))
         let pending = try #require(try state.syncRepo?.getMetadata()?.pendingWrappedKey)
-        #expect(unwrap(pending, with: "a-brand-new-notes-password") == masterKey)
+        #expect(unwrap(pending, with: nextPassword) == masterKey)
     }
 
     /// The server still has the old blob, which the new password can't open.
@@ -1757,17 +1752,55 @@ struct EnvelopeServiceTests {
         #expect(SlowKeyServerProtocol.kept == ["next", "left", "back"])
     }
 
-    /// Or while the key of the last change was still being wrapped.
-    @Test func aPasswordChangedTwiceSendsTheLastOne() async throws {
+    /// The first one's key is on its way, or waits, when the second change comes.
+    @Test(arguments: [true, false]) func aPasswordChangedTwiceSendsTheLastOne(isOnItsWay: Bool) async throws {
         let state = try await makeSyncedState()
+        let masterKey = try #require(TestVaults.keyData(state))
         FakeKeyServerProtocol.reset()
-        let isUploaded = await EnvelopeService.changePasswordServer(
-            syncRepo: try #require(state.syncRepo), syncClient: makeClient(), newPassword: nextPassword,
-            masterKeyData: try #require(TestVaults.keyData(state)), isCurrent: { false }
-        )
-        // Nothing to tell the user: the other change sees to it
-        #expect(isUploaded && FakeKeyServerProtocol.putCount == 0)
+        FakeKeyServerProtocol.failPuts = !isOnItsWay
+        try await state.changePassword(currentPassword: notesPassword, newPassword: nextPassword)
+        let first = state.keySending
+        if !isOnItsWay { await first?.value }
+        try await state.changePassword(currentPassword: nextPassword, newPassword: MadeUp.thirdPassword)
+        FakeKeyServerProtocol.failPuts = false
+        await first?.value
+        await state.keySending?.value
+        // The second's own try may have come before the server worked again
+        #expect(try await runEnvelopeSetup(on: state, password: MadeUp.thirdPassword))
         #expect(try state.syncRepo?.getMetadata()?.pendingWrappedKey == nil)
+        #expect(unwrap(try #require(FakeKeyServerProtocol.storedBlob), with: MadeUp.thirdPassword) == masterKey)
+    }
+
+    /// The app can be closed as soon as the vault has its new password. If nothing said then that the server
+    /// still has the old one, the next unlock would take that for a change on another device.
+    @Test func aNewPasswordIsStoredTogetherWithTheKeyThatTheServerStillNeeds() async throws {
+        let state = try await makeSyncedState()
+        let sync = try #require(state.syncRepo)
+        let masterKey = try #require(TestVaults.keyData(state))
+        FakeKeyServerProtocol.reset(blob: try wrap(masterKey, with: notesPassword))
+        try sync.updateLastSync(at: "2026-05-01T10:00:00.000Z")
+        try sync.markServerKeyOpened()
+        // What is stored as the new password is, whatever comes after it
+        try TestVaults.execute(state, """
+            CREATE TRIGGER closed AFTER UPDATE OF pending_wrapped_key ON sync_metadata WHEN NEW.pending_wrapped_key IS NOT NULL
+            BEGIN SELECT RAISE(ABORT, 'closed'); END
+            """, [])
+        await #expect(throws: (any Error).self) {
+            try await state.changePassword(currentPassword: notesPassword, newPassword: nextPassword)
+        }
+        #expect(await state.verifyVaultPassword(notesPassword))
+        try TestVaults.execute(state, "DROP TRIGGER closed", [])
+
+        FakeKeyServerProtocol.failPuts = true
+        try await state.changePassword(currentPassword: notesPassword, newPassword: nextPassword)
+        let waiting = try #require(try sync.getMetadata()?.pendingWrappedKey)
+        #expect(unwrap(waiting, with: nextPassword) == masterKey)
+        await state.keySending?.value
+
+        FakeKeyServerProtocol.failPuts = false
+        #expect(try await runEnvelopeSetup(on: state, password: nextPassword))
+        #expect(state.accountKeyNotice == nil)
+        #expect(unwrap(try #require(FakeKeyServerProtocol.storedBlob), with: nextPassword) == masterKey)
     }
 
     enum AccountLeft: CaseIterable, Sendable { case onceChanged, whileWrapped, duringMerge }
@@ -1781,14 +1814,18 @@ struct EnvelopeServiceTests {
         let next = MadeUp.otherUserId
         switch left {
         case .onceChanged:
+            FakeKeyServerProtocol.beforeNextPut = { try? sync.beginAccount(userId: next) }
             try await state.changePassword(currentPassword: notesPassword, newPassword: nextPassword)
-            try sync.beginAccount(userId: next)
         case .whileWrapped:
-            #expect(await EnvelopeService.changePasswordServer(
-                syncRepo: sync, syncClient: makeClient(), newPassword: nextPassword,
-                masterKeyData: try #require(TestVaults.keyData(state)),
-                isCurrent: { (try? sync.beginAccount(userId: next)) != nil }
-            ))
+            let key = try #require(TestVaults.keyData(state))
+            let waiting = try #require(
+                try await EnvelopeService.waitingKey(syncRepo: sync, newPassword: nextPassword, masterKeyData: key)
+            )
+            try sync.beginAccount(userId: next)
+            try EnvelopeService.changePasswordLocal(
+                encryptionRepo: #require(state.encryptionRepo), newPassword: nextPassword, masterKeyData: key, sending: waiting
+            )
+            #expect(await EnvelopeService.sendWaitingKey(syncRepo: sync, syncClient: makeClient(), over: waiting.connection))
         case .duringMerge:
             #expect(try await runEnvelopeSetup(on: state, password: notesPassword))
             try await state.changePassword(currentPassword: notesPassword, newPassword: nextPassword)
@@ -1796,7 +1833,8 @@ struct EnvelopeServiceTests {
             await state.mergeOntoAccountKey(try #require(state.pendingAccountKeyMerge))
         }
         await state.keySending?.value
-        #expect(FakeKeyServerProtocol.putCount == 0)
+        // The one that was on its way was for the account of then
+        #expect(FakeKeyServerProtocol.putCount == (left == .onceChanged ? 1 : 0))
         let meta = try #require(try sync.getMetadata())
         #expect(meta.pendingWrappedKey == nil && !meta.serverKeyOpened && state.userErrorMessage == nil)
     }

@@ -181,9 +181,9 @@ import Testing
         await state.checkAccountKeyAfterBiometricUnlock()
         #expect(!state.needsNotesPasswordForAccountKey)
         // Still to be done, once there is a way
-        #expect(await !EnvelopeService.changePasswordServer(
-            syncRepo: syncRepo, syncClient: client, newPassword: "another-password-altogether", masterKeyData: Data(count: 32)
-        ))
+        #expect(try await EnvelopeService.waitingKey(
+            syncRepo: syncRepo, newPassword: MadeUp.nextPassword, masterKeyData: Data(count: 32)
+        ) == nil)
         try syncRepo.savePendingWrappedKey("from before")
         try await EnvelopeService.flushPendingWrappedKey(syncClient: client, syncRepo: syncRepo)
         #expect(try syncRepo.getMetadata()?.pendingWrappedKey == "from before")

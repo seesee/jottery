@@ -70,19 +70,22 @@ enum VaultReKeyService {
     /// Re-encrypt everything from `oldKey` to `newKey` and store `newMetadata`,
     /// all in one transaction. Notes and saved searches are flagged for sync,
     /// since their server copies (if any) are under the old key. `rewrapped` is for a change of the
-    /// password (`SyncRepository.owe`).
+    /// password (`SyncRepository.owe`), and so is `waiting`.
     @discardableResult
     static func reKey(
         database: DatabaseManager,
         from oldKey: SymmetricKey,
         to newKey: SymmetricKey,
         newMetadata: EncryptionMetadata,
-        owing rewrapped: SyncKeyRewrapped? = nil
+        owing rewrapped: SyncKeyRewrapped? = nil,
+        sending waiting: WaitingAccountKey? = nil
     ) throws -> Summary {
         let keys = ReKeyer(oldKey: oldKey, newKey: newKey)
+        let syncRepo = SyncRepository(db: database)
         return try database.dbPool.write { db in
             var summary = Summary()
             if let rewrapped { try SyncRepository.owe(rewrapped, in: db) }
+            if let waiting { try syncRepo.savePendingWrappedKey(waiting, in: db) }
             // The sync key can be on the new key already, like any other row
             let keyOfSyncKey = (try? SyncRepository.syncKey(key: oldKey, in: db)) == nil ? newKey : oldKey
 

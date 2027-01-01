@@ -631,7 +631,8 @@ enum EnvelopeService {
         newPassword: String,
         masterKeyData: Data,
         replacing vault: EncryptionMetadata? = nil,
-        owing rewrapped: SyncKeyRewrapped? = nil
+        owing rewrapped: SyncKeyRewrapped? = nil,
+        sending waiting: WaitingAccountKey? = nil
     ) throws {
         // Generate new device salt and derive new device key
         let newDeviceSalt = CryptoService.generateSalt()
@@ -660,46 +661,38 @@ enum EnvelopeService {
             wrappingKdfVersion: CryptoService.wrappingKdfVersion,
             verification: verificationJSON,
             replacing: vault,
-            owing: rewrapped
+            owing: rewrapped,
+            sending: waiting
         )
 
         Log.debug("[Envelope] Local password re-wrap complete")
     }
 
-    /// Server re-wrap: queue the new wrapped key and try to upload it. Returns
-    /// false if it's still waiting, and it then goes up with the next unlock
-    /// or sync (`flushPendingWrappedKey`). The password has already changed on
-    /// this device by now, so a failure here doesn't undo it, but until the key
-    /// is up a new device still needs the old password. `syncClient` is nil when
-    /// sync is configured but hasn't started. If `isCurrent` says no once the key is wrapped, the
-    /// password has been changed again, and that change uploads its own. Nothing is kept or sent either once
-    /// `connection`, or the one of now, is over: this key would replace the one of the next account.
-    @discardableResult
-    static func changePasswordServer(
-        syncRepo: SyncRepository,
-        syncClient: SyncClient?,
-        newPassword: String,
-        masterKeyData: Data,
-        over connection: Int? = nil,
-        isCurrent: @MainActor () -> Bool = { true }
-    ) async -> Bool {
-        let connection = connection ?? syncRepo.db.syncTurns.connection
-        do {
-            guard let syncMeta = try syncRepo.getMetadata(),
-                  let userId = syncMeta.userId, !userId.isEmpty else {
-                Log.debug("[Envelope] Server re-wrap skipped — no userId")
-                return true
-            }
-            // A sealed account has another key (`SealedVaultService.sendOwedKey`)
-            guard try !syncRepo.isJoined() else { return false }
+    /// The account's key wrapped with a new password, for the transaction that stores the vault's new lock:
+    /// with the app closed between the two, nothing here would know that the server still has the old
+    /// password. Nil without an account. A sealed account has another key (`SealedVaultService`).
+    static func waitingKey(
+        syncRepo: SyncRepository, newPassword: String, masterKeyData: Data
+    ) async throws -> WaitingAccountKey? {
+        let connection = syncRepo.db.syncTurns.connection
+        guard try !syncRepo.isJoined(), let userId = try syncRepo.getMetadata()?.userId, !userId.isEmpty else { return nil }
+        return try await Task.detached(priority: .userInitiated) {
+            WaitingAccountKey(
+                blob: try wrappedKeyBlob(password: newPassword, userId: userId, masterKeyData: masterKeyData),
+                connection: connection
+            )
+        }.value
+    }
 
-            // Saved before the upload, so that neither a failure nor the app
-            // being killed leaves the server on the old password with nothing
-            // on this device knowing.
-            let blob = try wrappedKeyBlob(password: newPassword, userId: userId, masterKeyData: masterKeyData)
-            guard await isCurrent(), syncRepo.isStill(connection) else { return true }
-            try syncRepo.savePendingWrappedKey(blob, ifStill: connection)
-            guard let syncClient else { return false }
+    /// Upload the key that a change of the password left waiting. Returns false if it's still waiting, and it
+    /// then goes up with the next unlock or sync. The password has already changed on this device by now, so
+    /// a failure here doesn't undo it, but until the key is up a new device still needs the old password.
+    /// `syncClient` is nil when sync is configured but hasn't started. `connection` is the one to the account
+    /// whose key it is: once that is over, nothing is sent.
+    static func sendWaitingKey(syncRepo: SyncRepository, syncClient: SyncClient?, over connection: Int) async -> Bool {
+        guard syncRepo.isStill(connection) else { return true }
+        guard let syncClient else { return false }
+        do {
             try await flushPendingWrappedKey(syncClient: syncClient, syncRepo: syncRepo, over: connection)
             Log.debug("[Envelope] Server re-wrap complete")
             return true
@@ -726,6 +719,12 @@ enum EnvelopeService {
             }
         }
     }
+}
+
+/// An account's key under a new notes password, on its way to the server of one connection.
+struct WaitingAccountKey: Sendable, Equatable {
+    let blob: String
+    let connection: Int
 }
 
 // MARK: - Errors
