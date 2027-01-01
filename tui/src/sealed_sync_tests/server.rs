@@ -11,6 +11,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::old_server::OldServer;
 use crate::test_support::{local_server, made_up, read_request};
 
 const MB: usize = 1024 * 1024;
@@ -251,6 +252,10 @@ pub struct Store {
     /// Its administrator lets no account have a first key
     pub is_switched_off: bool,
     pub upload_limit: usize,
+    /// Most items in an answer to a pull, if that is less than what was asked for
+    pub page_limit: usize,
+    /// What its only account is synced with, until that is moved
+    pub old: Option<OldServer>,
     /// Items that it refuses with a 400, by themselves or with others
     pub is_bad: IsBad,
 }
@@ -280,7 +285,8 @@ impl FakeServer {
         let (listener, endpoint) = local_server();
         let shared = Arc::new(Shared {
             store: Mutex::new(Store {
-                vaults: Vec::new(), devices: HashMap::new(), is_full: false, is_switched_off: false, upload_limit: 5 * MB, is_bad: Box::new(|_| false),
+                vaults: Vec::new(), devices: HashMap::new(), is_full: false, is_switched_off: false, upload_limit: 5 * MB, page_limit: 500,
+                old: None, is_bad: Box::new(|_| false),
             }),
             before: Mutex::default(),
             after: Mutex::default(),
@@ -415,6 +421,9 @@ fn answer(store: &mut Store, request: &Seen) -> Answer {
     let Some(index) = store.devices.get(&request.api_key).copied() else {
         return Answer::refused(401);
     };
+    if let Some(answer) = store.old.as_mut().and_then(|old| old.answer(request)) {
+        return answer;
+    }
     let vault = &store.vaults[index];
     match request.path.as_str() {
         "/api/v1/sync/status" => {
@@ -449,7 +458,7 @@ fn answer(store: &mut Store, request: &Seen) -> Answer {
         ("GET", ["items", kind, id]) => vault.held(kind, &decoded(id))
             .map_or(Answer::refused(404), |item| Answer::json(json!(item))),
         ("POST", ["sync", "push"]) => push(store, index, request.items()),
-        ("POST", ["sync", "pull"]) => pull(vault, body["cursor"].as_str().unwrap_or(""), body["limit"].as_u64().unwrap_or(100) as usize),
+        ("POST", ["sync", "pull"]) => pull(vault, body["cursor"].as_str().unwrap_or(""), (body["limit"].as_u64().unwrap_or(100) as usize).min(store.page_limit)),
         _ => Answer::refused(404),
     }
 }

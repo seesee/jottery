@@ -6,6 +6,7 @@
 //! doesn't keep the pull from being made, unless the reason is the account or this device.
 
 pub mod files;
+mod join;
 pub mod lock;
 mod notes;
 mod pull;
@@ -19,8 +20,12 @@ use anyhow::Result;
 use rusqlite::Connection;
 
 pub use files::STORAGE_QUOTA;
+#[allow(unused_imports)] // Until the interface joins
+pub use join::{join, join_with, join_with_own_key, Joiner, JoinResult};
 pub use lock::{LOCK_SUFFIX, NOTE_LOCK_SUFFIX};
-use run::{stop_for, Run, SealedOutcome, Start, StopReason, SyncStopped};
+use run::{stop_for, Run, SealedOutcome, Start, StopReason};
+#[cfg(test)]
+use run::SyncStopped;
 
 use crate::repository::sealed::{ItemKind, SealedSyncRepository};
 use crate::repository::{atomically, NoteRepository, SavedSearchRepository};
@@ -29,10 +34,9 @@ use crate::sealed_vault::{AccountKey, Envelope, OpenedWith};
 
 const MAX_ROUNDS: usize = 3;
 
-/// Hold an account's sync key from now on. Not while a sync runs, also one of version 1: what the
-/// server answers it is about another account. Nothing waits for that sync. It ends with
-/// `AlreadySyncing`, and is to be asked for again.
-#[allow(dead_code)] // Only tests join until the user can
+/// Hold an account's sync key from now on, as a device that has nothing from before, or has compared
+/// all of it.
+#[cfg(test)]
 pub fn join_account(conn: &Connection, key: &AccountKey, local_key: &[u8; 32]) -> Result<()> {
     let _alone = lock::alone(conn).ok_or_else(|| SyncStopped::from(StopReason::AlreadySyncing))?;
     atomically(conn, || enter(conn, key, local_key))
@@ -70,6 +74,11 @@ fn sync_with<'a>(start: Start<'a>, work: impl FnOnce(&mut Run<'a>) -> Result<()>
     let Some(_alone) = lock::alone(start.conn) else {
         return SealedOutcome { stopped: Some(StopReason::AlreadySyncing.into()), ..Default::default() };
     };
+    sync_alone(start, work)
+}
+
+/// The same for who has the lock already
+fn sync_alone<'a>(start: Start<'a>, work: impl FnOnce(&mut Run<'a>) -> Result<()>) -> SealedOutcome {
     let mut run = match Run::start(start) {
         Ok(run) => run,
         Err(error) => return stopped_by(SealedOutcome::default(), None, error),
@@ -124,6 +133,11 @@ fn rounds(run: &mut Run<'_>, on_page: &mut dyn FnMut(usize, u64)) -> Result<()> 
         run.link.refused_uploads().sealed_files.forget();
     }
     got(run, |run| run.send_owed_key())?;
+    if run.is_joining {
+        // Until all that the server has is here, nobody knows what may go up
+        pull::pull(run, on_page)?;
+        run.outcome.has_pulled = true;
+    }
     for _ in 0..MAX_ROUNDS {
         run.has_more_to_push = false;
         let is_pushed = got(run, push::push)?;

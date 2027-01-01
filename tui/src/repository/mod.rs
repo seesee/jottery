@@ -2,6 +2,7 @@
 //! Provides clean abstraction over database operations
 
 mod change;
+pub mod joining;
 pub mod note;
 pub mod note_version;
 pub mod settings;

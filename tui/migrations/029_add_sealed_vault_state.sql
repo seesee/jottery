@@ -12,7 +12,8 @@ ALTER TABLE saved_searches ADD COLUMN sent_date TEXT;
 -- key_damaged: the password was changed while the sync key didn't open here, so the server's
 -- wrapped key still opens only with a password from before.
 --
--- joining: how far joining has got: 'prepare', 'pull' or 'compare', and none once it's done.
+-- joining: 'pull' while a device that had notes from before is still to compare them with the
+-- account, and none once that is done.
 --
 -- password_elsewhere: another device changed the password that the wrapped key opens with, so
 -- this one's change wasn't sent. It's there until the user has been told.

@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use anyhow::Result;
 
 use super::files::may_have_arrived;
+use super::join;
 use super::notes::{apply_note, Arrival, TheirNote};
 use super::run::{Run, StopReason, SyncStopped};
 use super::searches::apply_search;
@@ -16,7 +17,8 @@ use crate::repository::sealed_state::HeldNote;
 use crate::repository::sync::SyncRepository;
 use crate::sealed_body::Body;
 use crate::sealed_client::MAX_PAGE_ITEMS;
-use crate::sealed_items::{OpeningRefusal, SealedItem, SealedItems};
+use crate::sealed_join_rules::ServerItem;
+use crate::sealed_items::{stored_chain, OpeningRefusal, SealedItem, SealedItems};
 use crate::sealed_replies::UnreadableItem;
 use crate::ui::operations::sync::settle_held_deletions;
 
@@ -107,7 +109,11 @@ pub fn pull(run: &mut Run<'_>, on_page: &mut dyn FnMut(usize, u64)) -> Result<()
                 run.outcome.held_deletions = settled.waiting;
                 SyncRepository::new(run.conn).record_sealed_pull(run.now())?;
                 if is_whole {
-                    run.has_more_to_push |= run.notes().send_what_nobody_has()?;
+                    if run.is_joining {
+                        join::finish(run)?;
+                    } else {
+                        run.has_more_to_push |= run.notes().send_what_nobody_has()?;
+                    }
                     run.sealed().set_last_full_pull(run.now())?;
                 }
             }
@@ -132,7 +138,8 @@ pub fn pull(run: &mut Run<'_>, on_page: &mut dyn FnMut(usize, u64)) -> Result<()
 fn record_unreadable(run: &mut Run<'_>, item: &UnreadableItem) -> Result<()> {
     match (item.kind.as_deref().and_then(ItemKind::of), &item.id) {
         (Some(kind), Some(id)) if kind != ItemKind::File => {
-            run.record_unverified(kind, id, item.rev.as_deref(), "unreadable")
+            run.record_unverified(kind, id, item.rev.as_deref(), "unreadable")?;
+            came_from_server(run, kind, id)
         }
         _ => {
             run.outcome.nameless += 1;
@@ -174,10 +181,14 @@ fn apply_opened(run: &mut Run<'_>, (item, kind, body): &Opened) -> Result<bool> 
             (run.log)(&format!("Sealed sync - {} {id} can't be verified: {refusal}", kind.as_str()));
             run.record_unverified(kind, id, Some(&item.rev), &refusal.to_string())?;
             run.name_note(item)?;
+            came_from_server(run, kind, id)?;
             return Ok(false);
         }
     };
     run.store_item(kind, id, Some(&item.rev), |run| {
+        if run.is_joining {
+            settle_first(run, kind, id, body)?;
+        }
         match (kind, body) {
             (ItemKind::Version, Body::Version(body)) => apply_version(run, item, body)?,
             (ItemKind::Search, body) => apply_search(run, id, body, false)?,
@@ -195,7 +206,32 @@ fn apply_opened(run: &mut Run<'_>, (item, kind, body): &Opened) -> Result<bool> 
         run.sealed().forget_bad_copy(kind, id)
     })?;
     run.name_note(item)?;
+    came_from_server(run, kind, id)?;
     Ok(true)
+}
+
+/// See `join::settle_first`. A version doesn't wait for anything.
+fn settle_first(run: &mut Run<'_>, kind: ItemKind, id: &str, body: &Body) -> Result<()> {
+    let (modified_at, token, chain) = match body {
+        Body::Note(body) => (Some(body.modified_at), &body.content_hash, &body.hash_chain),
+        Body::Search(body) => (Some(body.modified_at).filter(|_| !body.deleted), &body.content_hash, &body.hash_chain),
+        Body::Deletion(body) => (None, &body.content_hash, &body.hash_chain),
+        Body::Version(_) => return Ok(()),
+    };
+    let chain = stored_chain(token, chain);
+    let modified_at = modified_at.map(|at| at.to_rfc3339());
+    let server = modified_at.as_deref().map_or(ServerItem::Gone, |modified_at| ServerItem::Live { modified_at, chain: &chain });
+    join::settle_first(run, kind, id, &server, &chain)
+}
+
+/// While this device joins, the server is known to have something under this id from now on. What still
+/// waits here for it waits for something that can't be read, or couldn't be stored.
+fn came_from_server(run: &mut Run<'_>, kind: ItemKind, id: &str) -> Result<()> {
+    if !run.is_joining || !matches!(kind, ItemKind::Note | ItemKind::Search) {
+        return Ok(());
+    }
+    join::settle_first(run, kind, id, &ServerItem::Unverified, &[])?;
+    run.sealed().mark_brought(kind, id)
 }
 
 // ---------------------------------------------------------------- Notes that a server lost

@@ -1,0 +1,304 @@
+//! What becomes of this device's rows as it joins a sealed account with notes from before. Three
+//! transactions of the joining's use this: the one that stores the key, each that stores a part of
+//! the pull, and the one that stores its end. `crate::sealed_join_rules` decides.
+
+use std::collections::HashSet;
+
+use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
+use rusqlite::params;
+
+use super::note::IN_CONFLICT;
+use super::saved_search::StoredSearch;
+use super::sealed::{ItemKind, SealedSyncRepository, StoredDeletion};
+use super::{NoteRepository, SavedSearchRepository};
+use crate::crypto::sealed::{new_token, SyncKeys};
+use crate::sealed_body::{date_for_token, is_token};
+use crate::sealed_join_rules::{after_full_pull, prepare_to_join, token_before_joining, AfterPull, JoiningItem, OldItem, PulledOver};
+
+/// The one stage there is: everything was prepared, and the pull from the beginning is under way.
+/// Its last page is stored together with all that follows from it.
+const PULLING: &str = "pull";
+
+/// A deletion that waited to be sent when this device joined
+pub struct OldDeletionRow {
+    pub kind: ItemKind,
+    pub id: String,
+    /// As it's stored
+    pub deleted_at: String,
+}
+
+/// A note's or a search's place among its revisions, as its row has it
+struct OldRow {
+    id: String,
+    date: String,
+    content_hash: Option<String>,
+    parent_hash: Option<String>,
+    hash_chain: Option<String>,
+    accepted_token: Option<String>,
+    is_unsent: bool,
+    is_only_binned: bool,
+}
+
+/// What such a row gets
+struct Prepared {
+    content_hash: String,
+    parent_hash: Option<String>,
+    hash_chain: Option<String>,
+    accepted_token: Option<String>,
+    is_unsent: bool,
+}
+
+fn real(token: Option<&str>) -> Option<&str> {
+    token.filter(|token| is_token(token))
+}
+
+impl OldRow {
+    fn prepared(&self, kind: ItemKind, keys: &SyncKeys) -> Result<Prepared> {
+        let item = OldItem { kind, id: &self.id, date: &self.date, content_hash: self.content_hash.as_deref() };
+        let chain: Option<Vec<String>> = self.hash_chain.as_deref().and_then(|json| serde_json::from_str(json).ok());
+        let own = real(self.content_hash.as_deref()).map(str::to_string);
+        if let Some(content_hash) = own.or_else(|| token_before_joining(&item, keys)).filter(|_| !self.is_unsent) {
+            return Ok(Prepared {
+                content_hash,
+                parent_hash: real(self.parent_hash.as_deref()).map(str::to_string),
+                hash_chain: chain
+                    .map(|chain| serde_json::to_string(&chain.into_iter().filter(|token| is_token(token)).collect::<Vec<_>>()))
+                    .transpose()?,
+                // The pull says which the server has
+                accepted_token: None,
+                is_unsent: false,
+            });
+        }
+        // Nobody has one under a token that can't be made, so that is as unsent as any other
+        let joining = JoiningItem {
+            item,
+            parent_hash: self.parent_hash.as_deref(),
+            hash_chain: chain.as_deref(),
+            accepted_token: self.accepted_token.as_deref(),
+            unsent: true,
+        };
+        let revision = prepare_to_join(&joining, &new_token(), keys).context("An unsent item got no token")?;
+        Ok(Prepared {
+            content_hash: revision.content_hash,
+            parent_hash: revision.parent_hash,
+            hash_chain: Some(serde_json::to_string(&revision.hash_chain)?),
+            accepted_token: real(self.accepted_token.as_deref()).map(str::to_string),
+            is_unsent: true,
+        })
+    }
+}
+
+impl SealedSyncRepository<'_> {
+    /// Whether this device has the account's key, and hasn't compared everything from before yet
+    pub fn is_joining(&self) -> Result<bool> {
+        Ok(self.conn.query_row("SELECT EXISTS (SELECT 1 FROM sealed_sync WHERE joining IS NOT NULL)", [], |row| row.get(0))?)
+    }
+
+    /// Have every row ready for the first pull, in the transaction that stores the key. Nothing
+    /// counts as accepted by this account yet, and everything unsent gets a token that nobody has: its
+    /// hash may not have moved with the change. Done again, it does no harm.
+    pub fn begin_joining(&self, keys: &SyncKeys) -> Result<()> {
+        self.forget_brought()?;
+        // One that was taken out of the bin again is an edit, and the server has it or is to get it
+        self.conn.execute("UPDATE notes SET deleted_elsewhere = 0 WHERE deleted_elsewhere = 1 AND deleted = 0", [])?;
+        self.prepare_notes(keys)?;
+        self.prepare_searches(keys)?;
+        self.conn.execute("UPDATE sealed_sync SET joining = ?1", params![PULLING])?;
+        Ok(())
+    }
+
+    fn prepare_notes(&self, keys: &SyncKeys) -> Result<()> {
+        // Until a device joins, the hashes say that putting it in the bin is all that is unsent
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT id, modified_at, sent_date, content_hash, parent_hash, hash_chain, accepted_token,
+                needs_sync = 1 OR synced_at IS NULL OR {IN_CONFLICT},
+                deleted = 1 AND needs_sync = 1 AND synced_at IS NOT NULL AND NOT {IN_CONFLICT}
+                    AND (only_binned = 1 OR (content_hash IS NOT NULL AND content_hash IS sync_hash))
+             FROM notes",
+        ))?;
+        let mut update = self.conn.prepare(
+            "UPDATE notes SET content_hash = ?1, parent_hash = ?2, hash_chain = ?3, accepted_token = ?4,
+                needs_sync = ?5, only_binned = ?6
+             WHERE id = ?7",
+        )?;
+        for row in old_rows(&mut stmt)? {
+            let prepared = row.prepared(ItemKind::Note, keys)?;
+            update.execute(params![
+                prepared.content_hash, prepared.parent_hash, prepared.hash_chain, prepared.accepted_token,
+                prepared.is_unsent, row.is_only_binned, row.id,
+            ])?;
+        }
+        Ok(())
+    }
+
+    fn prepare_searches(&self, keys: &SyncKeys) -> Result<()> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, modified_at, sent_date, content_hash, parent_hash, hash_chain, sync_hash, needs_sync = 1 OR synced_at IS NULL, 0
+             FROM saved_searches",
+        )?;
+        let mut update = self.conn.prepare(
+            "UPDATE saved_searches SET content_hash = ?1, parent_hash = ?2, hash_chain = ?3, sync_hash = ?4, needs_sync = ?5 WHERE id = ?6",
+        )?;
+        let waiting: Vec<String> = self.old_deletions(None)?.into_iter()
+            .filter(|deletion| deletion.kind == ItemKind::Search)
+            .map(|deletion| deletion.id)
+            .collect();
+        for row in old_rows(&mut stmt)?.into_iter().filter(|row| !waiting.contains(&row.id)) {
+            let prepared = row.prepared(ItemKind::Search, keys)?;
+            update.execute(params![
+                prepared.content_hash, prepared.parent_hash, prepared.hash_chain, prepared.accepted_token, prepared.is_unsent, row.id,
+            ])?;
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ While the pull goes on
+
+    /// The pull had something under this id: an item, its deletion, or one that couldn't be verified
+    pub fn mark_brought(&self, kind: ItemKind, id: &str) -> Result<()> {
+        match kind {
+            ItemKind::Note => self.conn.execute("UPDATE notes SET brought = 1 WHERE id = ?1", params![id])?,
+            ItemKind::Search => self.conn.execute("UPDATE saved_searches SET brought = 1 WHERE id = ?1", params![id])?,
+            ItemKind::Version | ItemKind::File => 0,
+        };
+        Ok(())
+    }
+
+    pub(super) fn forget_brought(&self) -> Result<()> {
+        self.conn.execute("UPDATE notes SET brought = 0 WHERE brought = 1", [])?;
+        self.conn.execute("UPDATE saved_searches SET brought = 0 WHERE brought = 1", [])?;
+        Ok(())
+    }
+
+    /// The deletions from before that are still to be settled. Those made since have tokens, and go
+    /// by the rules of any sync. A deleted search keeps its row, which says so. Only those of this id, if
+    /// one is given.
+    pub fn old_deletions(&self, id: Option<&str>) -> Result<Vec<OldDeletionRow>> {
+        let of_id = if id.is_some() { "id = ?1" } else { "?1 IS NULL" };
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT kind, id, deleted_at, token FROM note_deletions WHERE {of_id} AND synced = 0 AND kind = 'note'
+             UNION ALL
+             SELECT 'search', id, COALESCE(deleted_at, modified_at), content_hash FROM saved_searches
+             WHERE {of_id} AND deleted = 1 AND (needs_sync = 1 OR synced_at IS NULL)",
+        ))?;
+        let rows = stmt
+            .query_map(params![id], |row| Ok((OldDeletionRow { kind: row.get(0)?, id: row.get(1)?, deleted_at: row.get(2)? }, row.get::<_, Option<String>>(3)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows.into_iter().filter(|(_, token)| real(token.as_deref()).is_none()).map(|(deletion, _)| deletion).collect())
+    }
+
+    /// Whether the item that was deleted is here again
+    pub fn is_here_again(&self, deletion: &OldDeletionRow) -> Result<bool> {
+        match deletion.kind {
+            ItemKind::Note => NoteRepository::new(self.conn).exists(&deletion.id),
+            _ => Ok(false),
+        }
+    }
+
+    /// A deletion from before goes up, with this chain, on top of what the server has, if anything.
+    pub fn send_old_deletion(&self, deletion: &OldDeletionRow, chain: &[String], deleted_at: DateTime<Utc>, accepted: Option<&str>) -> Result<()> {
+        if deletion.kind == ItemKind::Search {
+            let searches = SavedSearchRepository::new(self.conn);
+            let Some(row) = searches.stored(&deletion.id)? else { return Ok(()) };
+            return searches.put(&StoredSearch {
+                content_hash: chain.first().cloned(),
+                parent_hash: chain.get(1).cloned(),
+                hash_chain: Some(serde_json::to_string(chain)?),
+                sync_hash: accepted.map(str::to_string),
+                needs_sync: true,
+                ..row
+            });
+        }
+        self.record_deletion(&StoredDeletion {
+            kind: deletion.kind,
+            id: deletion.id.clone(),
+            deleted_at,
+            token: chain.first().cloned(),
+            hash_chain: Some(chain.to_vec()),
+            accepted_token: accepted.map(str::to_string),
+            sent: false,
+        })
+    }
+
+    /// Forget a deletion from before, so that what the server has counts as new here.
+    pub fn drop_old_deletion(&self, deletion: &OldDeletionRow) -> Result<()> {
+        if deletion.kind == ItemKind::Search {
+            self.conn.execute("DELETE FROM saved_searches WHERE id = ?1 AND deleted = 1", params![deletion.id])?;
+            return Ok(());
+        }
+        self.take_deletion(deletion.kind, &deletion.id).map(|_| ())
+    }
+
+    // ------------------------------------------------------------ At its end
+
+    /// Have everything go up that the pull had nothing of, and with that this device has joined. Says
+    /// whether there is any.
+    pub fn finish_joining(&self, now: DateTime<Utc>, key: &[u8; 32]) -> Result<bool> {
+        let notes = NoteRepository::new(self.conn);
+        let mut goes_up = false;
+        let only_binned: HashSet<String> = notes.matching("only_binned = 1", &[])?.into_iter().collect();
+        for id in notes.matching("brought = 0", &[])? {
+            let unsent = notes.is_unsent(&id)?;
+            let pulled = PulledOver {
+                unsent, only_binned: only_binned.contains(&id), deleted_elsewhere: notes.is_deleted_elsewhere(&id)?, brought: false,
+            };
+            match after_full_pull(pulled) {
+                AfterPull::Upload => {
+                    goes_up = true;
+                    let token = notes.standing(&id, key)?.content_hash.context("Every note has a token by now")?;
+                    notes.mark_unsent(&id, &token, None)?;
+                    if !unsent {
+                        notes.mark_no_edit(&id)?;
+                    }
+                }
+                // It's in the bin here too, which is all that the other device's deletion asks for
+                AfterPull::Leave if unsent => notes.leave_in_bin(&id, now)?,
+                AfterPull::Leave => {}
+            }
+        }
+        goes_up |= self.conn.execute(
+            // One that is deleted, and was known to be, says nothing to a server that has no trace of it
+            "UPDATE saved_searches SET needs_sync = 1, sync_hash = NULL WHERE brought = 0 AND (deleted = 0 OR needs_sync = 1)",
+            [],
+        )? > 0;
+        self.forget_brought()?;
+        self.conn.execute("UPDATE sealed_sync SET joining = NULL", [])?;
+        Ok(goes_up)
+    }
+}
+
+impl NoteRepository<'_> {
+    /// A note goes up only as the server lacks it: nobody has changed it since another server had it.
+    /// If another device uploads it first and then deletes it, that deletion counts, as it does for
+    /// one that only went to the bin.
+    fn mark_no_edit(&self, id: &str) -> Result<()> {
+        self.conn.execute("UPDATE notes SET only_binned = 1 WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    fn leave_in_bin(&self, id: &str, now: DateTime<Utc>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE notes SET needs_sync = 0, only_binned = 0, synced_at = ?1 WHERE id = ?2",
+            params![now.to_rfc3339(), id],
+        )?;
+        Ok(())
+    }
+}
+
+fn old_rows(stmt: &mut rusqlite::Statement<'_>) -> Result<Vec<OldRow>> {
+    let rows = stmt.query_map([], |row| {
+        let (modified_at, sent_date): (String, Option<String>) = (row.get(1)?, row.get(2)?);
+        Ok(OldRow {
+            id: row.get(0)?,
+            date: date_for_token(&modified_at, sent_date.as_deref()).to_string(),
+            content_hash: row.get(3)?,
+            parent_hash: row.get(4)?,
+            hash_chain: row.get(5)?,
+            accepted_token: row.get(6)?,
+            is_unsent: row.get(7)?,
+            is_only_binned: row.get(8)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}

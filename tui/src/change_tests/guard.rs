@@ -79,6 +79,16 @@ const STATEMENTS: &[(&str, &str, usize)] = &[
     // Only tests have these
     ("repository/note.rs", "hard_delete", 2),
     ("repository/note_version.rs", "delete_versions_for_note", 1),
+    // As a device joins one with notes from before
+    ("repository/joining.rs", "begin_joining", 1),
+    ("repository/joining.rs", "prepare_notes", 1),
+    ("repository/joining.rs", "prepare_searches", 1),
+    ("repository/joining.rs", "mark_brought", 2),
+    ("repository/joining.rs", "forget_brought", 2),
+    ("repository/joining.rs", "drop_old_deletion", 1),
+    ("repository/joining.rs", "finish_joining", 1),
+    ("repository/joining.rs", "mark_no_edit", 1),
+    ("repository/joining.rs", "leave_in_bin", 1),
 ];
 
 /// Who calls the functions that store a row as it's given
@@ -116,7 +126,7 @@ const CALLS: &[(&str, &str, usize)] = &[
     ("sealed_sync/notes.rs", "rebase", 3),
     ("sealed_sync/notes.rs", "resend_deletion", 1),
     ("sealed_sync/notes.rs", "take", 3),
-    ("sealed_sync/notes.rs", "with_same_state", 2),
+    ("sealed_sync/notes.rs", "with_same_state", 3),
     ("sealed_sync/pull.rs", "ask_for_skipped", 1),
     ("sealed_sync/push.rs", "deletion_accepted", 3),
     ("sealed_sync/push.rs", "note_accepted", 4),
@@ -125,6 +135,10 @@ const CALLS: &[(&str, &str, usize)] = &[
     ("sealed_sync/searches.rs", "take", 1),
     ("sealed_sync/versions.rs", "store_version", 2),
     ("sealed_sync/versions.rs", "version_accepted", 1),
+    // As a device joins one with notes from before
+    ("repository/joining.rs", "drop_old_deletion", 1),
+    ("repository/joining.rs", "finish_joining", 1),
+    ("repository/joining.rs", "send_old_deletion", 1),
     // From a backup
     ("backup.rs", "restore_backup", 5),
     ("repository/restored.rs", "restore_joined", 8),

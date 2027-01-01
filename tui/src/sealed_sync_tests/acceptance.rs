@@ -563,3 +563,21 @@ fn the_first_key_an_owed_key_and_the_situation_go_by_the_server_of_these_tests()
     });
     super::keys::through_a_server(devices.collect::<Vec<_>>().try_into().unwrap());
 }
+
+/// `SEALED_SERVER_JOINING` names a file with two devices of an account that has nothing yet, with
+/// its `userId`.
+#[test]
+#[ignore = "needs a real server"]
+fn two_devices_join_at_once_through_the_real_server() {
+    let file = std::env::var("SEALED_SERVER_JOINING").unwrap();
+    let devices: Vec<TestAccount> = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    super::joining::entering::at_once_through_a_server(devices.try_into().unwrap());
+}
+
+#[test]
+fn two_devices_join_at_once_through_the_server_of_these_tests() {
+    let server = FakeServer::new();
+    let account = server.empty_account();
+    let other = server.another(&account);
+    super::joining::entering::at_once_through_a_server([account, other]);
+}

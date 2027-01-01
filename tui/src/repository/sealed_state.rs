@@ -192,6 +192,14 @@ impl NoteRepository<'_> {
         self.end_conflict(&taken.id)
     }
 
+    pub fn is_in_conflict(&self, id: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM note_sync_metadata WHERE note_id = ?1 AND last_sync_status = 'conflict')",
+            params![id],
+            |row| row.get(0),
+        )?)
+    }
+
     fn end_conflict(&self, id: &str) -> Result<()> {
         SyncRepository::new(self.conn).clear_conflict(id)
     }
@@ -404,6 +412,12 @@ pub fn has_same_flags(one: &NoteBody, other: &NoteBody) -> bool {
     (one.pinned, one.archived, one.locked, one.deleted) == (other.pinned, other.archived, other.locked, other.deleted)
 }
 
+/// The same of the dates
+pub fn has_same_dates(one: &NoteBody, other: &NoteBody) -> bool {
+    let dates = |body: &NoteBody| (body.created_at, body.modified_at, body.archived_at, body.locked_at, body.deleted_at);
+    dates(one) == dates(other)
+}
+
 // ---------------------------------------------------------------- Versions
 
 /// What is known of a version by its id
@@ -557,8 +571,9 @@ impl SavedSearchRepository<'_> {
         self.conn.execute(
             "INSERT OR REPLACE INTO saved_searches (
                 id, name, query, sort_order, created_at, modified_at, synced_at, deleted, deleted_at, version,
-                needs_sync, content_hash, parent_hash, hash_chain, sync_hash, extra
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                needs_sync, content_hash, parent_hash, hash_chain, sync_hash, extra, brought
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                COALESCE((SELECT brought FROM saved_searches WHERE id = ?1), 0))",
             params![
                 &search.id,
                 &search.name,

@@ -12,11 +12,12 @@ use crate::models::sync::{AttachmentRef, ConflictData};
 use crate::models::Note;
 use crate::pull_rules::{decide_pull, LocalItem, PullAction, RemoteItem};
 use crate::repository::sealed::{encrypt_extra, ItemKind};
-use crate::repository::sealed_state::{has_same_contents, has_same_flags, HeldNote, KeptFor};
+use crate::repository::sealed_state::{has_same_contents, has_same_dates, has_same_flags, HeldNote, KeptFor};
+use crate::repository::sync::SyncRepository;
 use crate::repository::StoredNote;
 use crate::sealed_body::{as_read_back, Body, DeletionBody, NoteBody, VersionBody};
 use crate::sealed_items::{deletion_from, note_from, stored_chain, SealedItems};
-use crate::ui::operations::sync::{encrypt_tags, servers_side, state_of_servers_side};
+use crate::ui::operations::sync::{encrypt_tags, readable_part, servers_side, state_of_servers_side};
 
 /// The server's copy of a note, once it has opened
 #[derive(Clone, Copy)]
@@ -67,6 +68,22 @@ pub fn own_body(run: &Run<'_>, id: &str) -> Option<NoteBody> {
         Body::Note(body) => Some(body),
         _ => None,
     }
+}
+
+/// Settle a conflict from before this device joined, in the caller's transaction. Its other side
+/// isn't what this account has, and goes into the note's history, unless what the account has was built
+/// on it: `chain` is that copy's. The note itself is unsent, and the rules say what becomes of it.
+pub fn end_old_conflict(run: &mut Run<'_>, id: &str, chain: &[String]) -> Result<()> {
+    if !run.notes().is_in_conflict(id)? {
+        return Ok(());
+    }
+    let held = run.notes().held(id, run.key)?;
+    if held.conflict.as_ref().is_some_and(|conflict| is_from_here(conflict, run)) {
+        return Ok(());
+    }
+    let mut meeting = Meeting { run, id, held, token: String::new(), chain: chain.to_vec() };
+    meeting.keep_lost_side()?;
+    SyncRepository::new(meeting.run.conn).clear_conflict(id)
 }
 
 /// One note, and what a server's copy of it means here
@@ -139,7 +156,12 @@ impl Meeting<'_, '_> {
         self.run.notes().forget_held_deletion(self.id)?;
         // A flag from before there were tokens can differ under the same one
         match self.own_body() {
-            Some(own) if has_same_contents(&own, body) && has_same_flags(&own, body) => {
+            // Nor did a hash from before move with every date, and version 1 merged chains on each device
+            Some(own) if has_same_contents(&own, body) && has_same_flags(&own, body) && has_same_dates(&own, body) && self.held.chain == self.chain => {
+                if self.run.is_joining {
+                    // It may be in the bin for a deletion that this account knows nothing of
+                    self.run.notes().mark_accepted(self.id, &self.token, &self.held.chain, now)?;
+                }
                 self.run.notes().mark_known(self.id, &self.token)?;
                 self.let_versions_go()
             }
@@ -174,9 +196,10 @@ impl Meeting<'_, '_> {
     }
 
     /// Only what a server is known to have accepted. That isn't known of a state from a backup,
-    /// though it counts as accepted for as long as nothing is unsent.
+    /// though it counts as accepted for as long as nothing is unsent. What another server had says
+    /// nothing of this one, and a deletion from before doesn't name what it deleted.
     fn name_as_lost(&mut self) {
-        if self.held.row.as_ref().is_some_and(|row| row.accepted_token.is_some()) {
+        if !self.run.is_joining && self.held.row.as_ref().is_some_and(|row| row.accepted_token.is_some()) {
             self.run.outcome.lost_by_server.insert(self.id.to_string());
         }
     }
@@ -195,7 +218,11 @@ impl Meeting<'_, '_> {
             Ok(Some(side)) => side,
             Ok(None) => return Ok(()), // A deletion says nothing
             Err(e) => {
-                (self.run.log)(&format!("Sealed sync - The other side of the conflict of note {} can't be read: {e}", self.id));
+                (self.run.log)(&format!("Sealed sync - The other side of the conflict of note {} can't all be read: {e}", self.id));
+                let Some(part) = readable_part(&self.run.crypto, self.run.key, conflict) else { return Ok(()) };
+                // It isn't the state that the server has under that hash
+                let state = Note { content_hash: Some(new_token()), parent_hash: None, ..state_of_servers_side(conflict, part) };
+                self.run.has_more_to_push |= self.run.versions().keep_state(&state, self.run.now(), self.run.key)?;
                 return Ok(());
             }
         };

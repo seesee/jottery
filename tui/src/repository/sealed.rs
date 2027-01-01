@@ -2,8 +2,8 @@
 //! has pulled, deletions as revisions, and what couldn't be read or wasn't accepted. A
 //! note's, version's or search's own part is in its own row.
 //!
-//! docs/sync-protocol.md describes the account. The state is only stored here: nothing
-//! joins, so nothing in this file changes what an account of today does.
+//! docs/sync-protocol.md describes the account. An account of today has nothing here, and nothing in
+//! this file changes what becomes of it. `joining` is about the rows of a device that changes over.
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
@@ -216,7 +216,7 @@ impl<'a> SealedSyncRepository<'a> {
     ///
     /// `key_updated_at` is the time of the wrapped key that it came from, if that is known.
     ///
-    /// Only for `sealed_sync::join_account`, which makes sure that no sync runs.
+    /// Only for `sealed_sync::join`, which makes sure that no sync runs.
     pub fn join(
         &self, sync_key: &[u8; 32], generation: u64, key_id: &str, key_updated_at: Option<&str>, local_key: &[u8; 32],
     ) -> Result<()> {
@@ -333,6 +333,7 @@ impl<'a> SealedSyncRepository<'a> {
     /// way, but for what the user chose to put this device's copy over.
     pub fn begin_full_pull(&self) -> Result<()> {
         self.conn.execute("UPDATE sealed_sync SET cursor = NULL, pulling_all = 1, full_pulls = full_pulls + 1, unrecorded = 0", [])?;
+        self.forget_brought()?;
         self.conn.execute(
             "DELETE FROM unverified_items WHERE replaced = 0 AND reason NOT IN (?1, ?2)",
             params![NO_HEAD, CONTRADICTION],

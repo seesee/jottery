@@ -80,7 +80,7 @@ pub enum OpenedWith {
     Another,
 }
 
-/// An account's key, for `sealed_sync::join_account`
+/// An account's key, for `sealed_sync::join`
 #[allow(dead_code)] // Until something joins with one
 pub struct AccountKey {
     pub sync_key: Zeroizing<[u8; 32]>,
@@ -153,7 +153,8 @@ pub fn reason_to_stop(situation: Situation) -> Option<StopReason> {
         // A key that this device made is still to be joined with, like any other
         Situation::Committed | Situation::NeedsKey => StopReason::NeedsKey,
         Situation::NeedsUpgrade => StopReason::NeedsUpgrade,
-        Situation::ServerEmpty | Situation::NewAccount => StopReason::ServerEmpty,
+        Situation::ServerEmpty => StopReason::ServerEmpty,
+        Situation::NewAccount => StopReason::NewAccount,
     })
 }
 
@@ -302,7 +303,7 @@ impl<'a> AccountVault<'a> {
         read()
     }
 
-    fn store<T>(&self, store: impl FnOnce() -> Result<T>) -> Result<T> {
+    pub fn store<T>(&self, store: impl FnOnce() -> Result<T>) -> Result<T> {
         pass(Point::BeforeStoring);
         let stored = self.link.write(|| {
             atomically(self.conn, || {
@@ -384,7 +385,6 @@ impl<'a> AccountVault<'a> {
     /// is the key that the vault names, or an error, which is a `SealedDataError` if it's the
     /// wrapped key or the password that is wrong. The wrapped key says itself which generation it
     /// is for, so that is remembered.
-    #[allow(dead_code)] // For joining
     pub fn open_account_key(&self, vault: &Vault, password: &str) -> Result<AccountKey> {
         let VaultState::Ready(key) = &vault.state else {
             return Err(SealedDataError::UnsupportedKey.into());
@@ -402,8 +402,9 @@ impl<'a> AccountVault<'a> {
     }
 
     /// The server has this wrapped key, and `password` opens it. Before this device joins with it,
-    /// also if it has joined with another, that settles what a change of password has owed it: the server has the new one already, or
-    /// another device's, which goes first. What another copy of the program owes it since stays.
+    /// also if it has joined with another, that settles what a change of password has owed it: the
+    /// server has the new one already, or another device's, which goes first. What another copy of the
+    /// program owes it since stays.
     fn forget_owed_if_settled(&self, vault: &VaultRef, wrapped_key: &str, password: &str, user_id: &str) -> Result<()> {
         let sealed = self.sealed();
         let (owed, is_own, has_joined) = self.read(|| {
@@ -579,16 +580,11 @@ impl<'a> AccountVault<'a> {
     /// wrapped key opens with is then taken for one that nobody here knows. If another device wrapped
     /// that, a change of password that is owed here isn't to go over it. None if the key isn't this
     /// device's, or can't be read any more.
-    #[allow(dead_code)] // For joining
     pub fn own_key(&self, reading: &Reading) -> Result<Option<AccountKey>> {
-        let (Situation::Committed, Some(Vault { state: VaultState::Ready(key), generation, .. })) = (reading.situation, &reading.vault) else {
+        let (Some(pending), Some(Vault { state: VaultState::Ready(key), generation, .. })) = (self.own_pending(reading)?, &reading.vault) else {
             return Ok(None);
         };
         let sealed = self.sealed();
-        let pending = self.read(|| Ok(sealed.pending_key(&self.user_id()?, self.local_key).ok().flatten()))?;
-        let Some(pending) = pending.filter(|pending| pending.generation == *generation) else {
-            return Ok(None);
-        };
         self.store(|| {
             if !sealed.is_own_wrapping(&key.wrapped_key)? {
                 sealed.drop_owed_to(&VaultRef { generation: *generation, key_id: key.key_id.clone() })?;
@@ -596,6 +592,19 @@ impl<'a> AccountVault<'a> {
             Ok(())
         })?;
         Ok(Some(AccountKey::of(pending.sync_key, *generation, Some(key.updated_at.clone()), OpenedWith::Another)))
+    }
+
+    /// Whether `own_key` would find one
+    pub fn has_own_key(&self, reading: &Reading) -> Result<bool> {
+        Ok(self.own_pending(reading)?.is_some())
+    }
+
+    fn own_pending(&self, reading: &Reading) -> Result<Option<PendingKey>> {
+        let (Situation::Committed, Some(vault)) = (reading.situation, &reading.vault) else {
+            return Ok(None);
+        };
+        let pending = self.read(|| Ok(self.sealed().pending_key(&self.user_id()?, self.local_key).ok().flatten()))?;
+        Ok(pending.filter(|pending| pending.generation == vault.generation))
     }
 
     /// A first key never will be the account's once that has another, or none. A server that is old

@@ -1966,7 +1966,7 @@ pub struct SyncReport {
 /// what is below, nor any other device what `sealed_sync` does.
 ///
 /// An error says what was too large as well, because the outcome that would is lost.
-fn sync_vault(
+pub(crate) fn sync_vault(
     conn: &Connection,
     crypto: &CryptoService,
     key: &[u8; 32],
@@ -2595,6 +2595,15 @@ pub(crate) fn servers_side(crypto: &CryptoService, key: &[u8; 32], conflict: &Co
         .then(|| crate::repository::sealed::read_extra(crypto, conflict.server_extra.as_deref(), key))
         .transpose()?;
     Ok(Some(ServersSide { content, tags, attachments, extra }))
+}
+
+/// Whatever can be read of it, for a history: a text whose tags or files can't be read is still worth
+/// keeping. None without the text.
+pub(crate) fn readable_part(crypto: &CryptoService, key: &[u8; 32], conflict: &ConflictData) -> Option<ServersSide> {
+    let content = crypto.decrypt_text(&serde_json::from_str(&conflict.server_content).ok()?, key).ok()?;
+    let tags = conflict.server_tags.iter().filter_map(|entry| read_tags(crypto, key, entry).ok()).flatten().collect();
+    let (attachments, _) = server_attachments(crypto, key, conflict);
+    Some(ServersSide { content, tags, attachments, extra: None })
 }
 
 /// For a choice that needs the server's text

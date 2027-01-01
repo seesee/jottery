@@ -119,6 +119,10 @@ impl Account {
         self.put(Body::Deletion(body), kind, id)
     }
 
+    pub fn put_body_of_deletion(&self, id: &str, body: DeletionBody) -> WireItem {
+        self.put(Body::Deletion(body), ItemKind::Note, id)
+    }
+
     /// Have another device change what the server has of a note.
     pub fn change_there(&self, id: &str, change: impl FnOnce(&mut NoteBody)) -> NoteBody {
         let Some(Body::Note(mut body)) = self.body("note", id) else { panic!("no such note there") };
@@ -272,6 +276,17 @@ impl Device {
         Self {
             key: vault.key, vault: Rc::new(RefCell::new(vault)), db, account, link: SyncLink::default(), clock: Rc::new(Cell::new(Utc::now())),
         }
+    }
+
+    /// One whose notes are encrypted with the key that all devices of an account had until it was moved
+    pub fn with_key(account: TestAccount, key: [u8; 32]) -> Self {
+        let mut device = Self::apart(account);
+        {
+            let mut vault = device.vault.borrow_mut();
+            (vault.key, vault.app.key) = (key, Some(key));
+        }
+        device.key = key;
+        device
     }
 
     pub fn join(&self, account: &Account) {

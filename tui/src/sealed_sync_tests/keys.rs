@@ -23,7 +23,7 @@ use crate::ui::operations::{envelope, sync};
 // ---------------------------------------------------------------- Helpers
 
 /// A device that is connected to an account, and hasn't joined it
-fn apart(account: TestAccount) -> Device {
+pub fn apart(account: TestAccount) -> Device {
     let device = Device::apart(account);
     connect(&device);
     device
@@ -53,7 +53,7 @@ fn error_of<T: std::fmt::Debug>(result: anyhow::Result<T>) -> SealedSyncError {
 }
 
 /// The key that a first key was stored as
-fn stored(first: FirstKey) -> AccountKey {
+pub fn stored(first: FirstKey) -> AccountKey {
     match first {
         FirstKey::Stored(key) => key,
         other => panic!("not stored: {other:?}"),
@@ -61,7 +61,7 @@ fn stored(first: FirstKey) -> AccountKey {
 }
 
 /// Give the account its first key with the password that unlocks the vault, which this one is from now on
-fn put_first_key(device: &Device, password: &str) -> anyhow::Result<FirstKey> {
+pub fn put_first_key(device: &Device, password: &str) -> anyhow::Result<FirstKey> {
     set_local_password(device, password);
     vault_of(device).put_first_key(password)
 }
@@ -79,7 +79,7 @@ fn highest(device: &Device) -> u64 {
 }
 
 /// Put a wrapped key that `password` opens on the server, for a generation
-fn wrap_for(account: &Account, password: &str, generation: u64) {
+pub fn wrap_for(account: &Account, password: &str, generation: u64) {
     let wrapped = wrap_sync_key(&account.sync_key(), password, &account.on_server.user_id, generation).unwrap();
     account.server.vault(&account.on_server, |vault| {
         vault.generation = generation;
@@ -92,12 +92,12 @@ fn join(device: &Device, key: &AccountKey) {
 }
 
 /// Whether the wrapped key on the server opens with a password, to the account's key
-fn opens(account: &Account, password: &str) -> bool {
+pub fn opens(account: &Account, password: &str) -> bool {
     let (wrapped, generation) = account.server.vault(&account.on_server, |vault| (vault.wrapped_key.clone(), vault.generation));
     unwrap_sync_key(&wrapped, password, &account.on_server.user_id, generation).is_ok_and(|key| *key == account.sync_key())
 }
 
-fn change_password(device: &Device, new: &str) -> Option<String> {
+pub fn change_password(device: &Device, new: &str) -> Option<String> {
     device.act(|vault| {
         vault.app.error = None;
         let key = vault.app.key.unwrap();
@@ -106,12 +106,12 @@ fn change_password(device: &Device, new: &str) -> Option<String> {
     })
 }
 
-fn is_owed(device: &Device) -> bool {
+pub fn is_owed(device: &Device) -> bool {
     device.sealed().owed_to_own_vault().unwrap().is_some()
 }
 
 /// Whether the user is still to hear that another device has changed the password
-fn is_untold(device: &Device) -> bool {
+pub fn is_untold(device: &Device) -> bool {
     device.conn().query_row("SELECT password_elsewhere FROM sealed_sync", [], |row| row.get(0)).unwrap()
 }
 
@@ -836,7 +836,7 @@ fn time_of(device: &Device) -> String {
 // ---------------------------------------------------------------- A change at a bad moment
 
 /// What `password` unlocks here from now on, and no more than that
-fn set_local_password(device: &Device, password: &str) {
+pub fn set_local_password(device: &Device, password: &str) {
     crate::vault::store_local_envelope(device.conn(), &crate::crypto::CryptoService::new(), password, &device.key).unwrap();
 }
 
@@ -845,7 +845,7 @@ fn unlocks(device: &Device, password: &str) -> bool {
 }
 
 /// Whether the wrapped key that the server has for a device's account opens with a password
-fn opens_for(device: &Device, server: &FakeServer, password: &str) -> bool {
+pub fn opens_for(device: &Device, server: &FakeServer, password: &str) -> bool {
     let (wrapped, generation) = server.vault(&device.account, |vault| (vault.wrapped_key.clone(), vault.generation));
     unwrap_sync_key(&wrapped, password, &device.account.user_id, generation).is_ok()
 }

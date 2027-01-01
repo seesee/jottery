@@ -35,6 +35,13 @@ pub enum StopReason {
     /// The server has only notes from before sealed sync
     NeedsUpgrade,
     ServerEmpty,
+    /// It has no key yet, see `AccountVault::put_first_key`
+    NewAccount,
+    /// The connection doesn't say whose the account is, as it's from before that was stored, and no
+    /// key opens without it. Connecting again does
+    UnknownUser,
+    /// What the server has is no key that any password opens
+    UnreadableKey,
 
     // The server doesn't let this device in, or doesn't sync
     OldServer,
@@ -205,6 +212,8 @@ pub struct Run<'a> {
     pub joining: String,
     connection: AccountConnection,
     pub outcome: SealedOutcome,
+    /// What this device holds from before it joined is still to be compared, which the next pull does
+    pub is_joining: bool,
     /// The next pull is to be from the beginning
     pub is_full: bool,
     /// Items and files not to be tried again in this sync, as it could only end the same way
@@ -288,6 +297,7 @@ fn at_point(point: Point) {
 }
 
 /// What a run is started with
+#[derive(Clone, Copy)]
 pub struct Start<'a> {
     pub conn: &'a Connection,
     pub key: &'a [u8; 32],
@@ -307,6 +317,7 @@ impl<'a> Run<'a> {
         let repo = SealedSyncRepository::new(start.conn);
         let transaction = Transaction::new_unchecked(start.conn, TransactionBehavior::Deferred)?;
         let connection = SyncRepository::new(start.conn).connection()?;
+        let is_joining = repo.is_joining()?;
         let (device, joining, sync_key) = match (repo.device()?, repo.joining()?, repo.sync_key(start.key)?) {
             (Some(device), Some(joining), Some(sync_key)) => (device, joining, sync_key),
             _ => return Err(SyncStopped::from(StopReason::Left).into()),
@@ -325,6 +336,7 @@ impl<'a> Run<'a> {
             joining,
             connection,
             outcome: SealedOutcome::default(),
+            is_joining,
             is_full: start.is_full,
             given_up: HashSet::new(),
             has_more_to_push: false,

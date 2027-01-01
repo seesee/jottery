@@ -251,6 +251,11 @@ impl SealedSyncRepository<'_> {
         Ok(())
     }
 
+    /// Whether the account has another password than this vault, as far as is known
+    pub fn has_other_password(&self) -> Result<bool> {
+        Ok(self.conn.query_row("SELECT EXISTS (SELECT 1 FROM sealed_sync WHERE password_elsewhere = 1)", [], |row| row.get(0))?)
+    }
+
     /// Whether the user is still to be told that another device has changed the password. This is
     /// for telling them: it's said once.
     pub fn take_password_elsewhere(&self) -> Result<bool> {
