@@ -8,6 +8,7 @@ use super::either::{Either, PURPOSES};
 use super::*;
 use crate::sealed_sync::run::{Point, StopReason};
 use crate::sealed_sync_tests::keys::{change_password_of, opens};
+use crate::sealed_sync_tests::server::Answer;
 
 /// These run side by side
 fn in_parts(run: impl Fn(MovePurpose, usize) + Sync) {
@@ -173,7 +174,15 @@ fn a_move_that_the_user_stops_at_any_moment_says_so_and_goes_on_when_they_want()
                     answer
                 });
             }
+            let (stopped, after_it) = (world.device.link.cancelled.clone(), Arc::new(AtomicUsize::new(0)));
+            let asked = after_it.clone();
+            world.server.before(move |_| {
+                asked.fetch_add(usize::from(stopped.load(Ordering::SeqCst)), Ordering::SeqCst);
+                None
+            });
             let outcome = world.run();
+            // Whatever was going on, the first sync and the joining too. Only what became of a commit is still asked
+            assert!(after_it.load(Ordering::SeqCst) <= 1, "{about}: {after_it:?} requests after it was stopped");
             let was_moved = world.is_moved();
             match &outcome.result {
                 MoveResult::Done { .. } => assert!(was_moved, "{about}"),
@@ -267,4 +276,25 @@ fn whatever_another_device_sends_during_a_move_is_in_the_account() {
         }
     });
     assert!(sent.into_inner() > 20);
+}
+
+/// Otherwise they are told that nothing was done while the server is still at work on it, and the account moves later.
+#[test]
+fn a_user_who_stops_while_the_commit_is_on_its_way_hears_what_came_of_it() {
+    for purpose in PURPOSES {
+        for is_full in [true, false] {
+            let mut world = Either::new(purpose);
+            world.start();
+            let cancelled = world.device.link.cancelled.clone();
+            world.server.before(move |seen| {
+                seen.is(COMMIT).then(|| cancelled.store(true, Ordering::SeqCst));
+                (is_full && seen.is(COMMIT)).then(|| Answer::coded(507, "storage_quota_exceeded"))
+            });
+            let outcome = world.run();
+            let commits = lines(&world.server).iter().filter(|line| *line == COMMIT).count();
+            assert_eq!((world.is_moved(), commits), (!is_full, 1), "{purpose:?}");
+            let is_heard = if is_full { matches!(outcome.result, MoveResult::OverQuota { .. }) } else { matches!(outcome.result, MoveResult::Done { .. }) };
+            assert!(is_heard, "{purpose:?}: {outcome:?}");
+        }
+    }
 }

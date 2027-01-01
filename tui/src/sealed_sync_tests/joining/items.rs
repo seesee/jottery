@@ -224,6 +224,20 @@ fn a_note_that_came_back_since_its_deletion_isn_t_deleted_again_by_a_bin_that_is
     assert!(!other.note(&id(1)).deleted);
 }
 
+/// That deletion is the user's own. To take the account's copy would undo it, and nobody would say so.
+#[test]
+fn a_note_that_came_back_stays_in_the_bin_if_somebody_has_put_it_there_here_since() {
+    let old = old();
+    old.note(1, &["b", "a"]);
+    old.set_note(1, json!({ "deleted": true, "deleted_at": LONG_AGO, "deleted_elsewhere": true, "needs_sync": true, "only_binned": true }));
+    old.there(1, "back again", &["a"]);
+    join(&old.account, &old.device);
+    assert!(old.device.note(&id(1)).deleted);
+    old.device.notes().purge_expired_bin(Utc::now(), &old.device.key).unwrap();
+    old.device.sync();
+    assert!(old.account.note(&id(1)).is_none());
+}
+
 /// Version 1 left the mark on a note that the user took out of the bin again, also once that was sent.
 #[test]
 fn one_that_was_taken_out_of_the_bin_since_goes_up() {
