@@ -759,6 +759,7 @@ envelope:
   password_changed_elsewhere: "Je notitiewachtwoord is op een ander apparaat gewijzigd, dus er is niets overschreven. Dit apparaat ontgrendelt nog met het oude wachtwoord. Wijzig het ook hier, zodat nieuwe apparaten kunnen koppelen."
   server_update_pending: "Je wachtwoord is op dit apparaat gewijzigd, maar de kopie van je sleutel op de server kon niet worden bijgewerkt. Jottery probeert het opnieuw. Tot die tijd kan een nieuw apparaat niet koppelen met het nieuwe wachtwoord."
   key_keeps_changing: "De sleutel van het account verandert steeds op de server, dus dit apparaat heeft hem met rust gelaten. Probeer het zo opnieuw."
+  key_damaged: "Je wachtwoord is op dit apparaat gewijzigd, maar de kopie van de accountsleutel hier is beschadigd. Een nieuw apparaat heeft nog steeds het vorige wachtwoord nodig."
 
 saved_search:
   title: "Opgeslagen zoekopdrachten"

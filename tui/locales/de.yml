@@ -759,6 +759,7 @@ envelope:
   password_changed_elsewhere: "Ihr Notizen-Passwort wurde auf einem anderen Gerät geändert, daher wurde nichts überschrieben. Dieses Gerät lässt sich weiterhin mit dem alten Passwort entsperren. Ändern Sie es hier entsprechend, damit neue Geräte beitreten können."
   server_update_pending: "Ihr Passwort wurde auf diesem Gerät geändert, aber die Kopie Ihres Schlüssels auf dem Server konnte nicht aktualisiert werden. Jottery versucht es erneut. Bis dahin kann kein neues Gerät mit dem neuen Passwort beitreten."
   key_keeps_changing: "Der Kontoschlüssel ändert sich auf dem Server ständig, daher hat dieses Gerät ihn nicht angerührt. Versuchen Sie es gleich noch einmal."
+  key_damaged: "Ihr Passwort wurde auf diesem Gerät geändert, aber seine Kopie des Kontoschlüssels ist beschädigt. Ein neues Gerät braucht weiterhin das bisherige Passwort."
 
 saved_search:
   title: "Gespeicherte Suchen"

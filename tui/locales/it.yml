@@ -759,6 +759,7 @@ envelope:
   password_changed_elsewhere: "La password delle note è stata cambiata su un altro dispositivo, quindi non è stato sovrascritto nulla. Questo dispositivo si sblocca ancora con la vecchia password. Cambiala anche qui perché nuovi dispositivi possano collegarsi."
   server_update_pending: "La password è stata cambiata su questo dispositivo, ma non è stato possibile aggiornare la copia della chiave sul server. Jottery riproverà. Fino ad allora, un nuovo dispositivo non potrà collegarsi con la nuova password."
   key_keeps_changing: "La chiave dell'account continua a cambiare sul server, quindi questo dispositivo non l'ha toccata. Riprova tra poco."
+  key_damaged: "La password è cambiata su questo dispositivo, ma la sua copia della chiave dell'account è danneggiata. Un nuovo dispositivo ha ancora bisogno della password precedente."
 
 saved_search:
   title: "Ricerche salvate"

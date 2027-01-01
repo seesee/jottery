@@ -759,6 +759,7 @@ envelope:
   password_changed_elsewhere: "Votre mot de passe des notes a été modifié sur un autre appareil, rien n'a donc été écrasé. Cet appareil se déverrouille toujours avec l'ancien mot de passe. Modifiez-le ici pour qu'il corresponde, afin que de nouveaux appareils puissent se connecter."
   server_update_pending: "Votre mot de passe a été modifié sur cet appareil, mais la copie de votre clé sur le serveur n'a pas pu être mise à jour. Jottery réessaiera. D'ici là, un nouvel appareil ne pourra pas se connecter avec le nouveau mot de passe."
   key_keeps_changing: "La clé du compte change sans cesse sur le serveur, cet appareil n'y a donc pas touché. Réessayez dans un instant."
+  key_damaged: "Votre mot de passe a changé sur cet appareil, mais sa copie de la clé du compte est endommagée. Un nouvel appareil a toujours besoin du mot de passe précédent."
 
 saved_search:
   title: "Recherches enregistrées"

@@ -15,6 +15,7 @@ use crate::models::sync::InboxItem;
 use crate::repository::attachment::AttachmentRepository;
 use crate::repository::sealed::{ItemKind, SealedSyncRepository};
 use crate::sealed_sync::run::{SealedOutcome, Start, StopReason, SyncStopped};
+use crate::ui::app::App;
 use crate::sealed_sync::{fetch_missing_files, sync_sealed, STORAGE_QUOTA};
 
 /// How long to wait for another sync of the same vault, and for a server that is busy and
@@ -58,13 +59,18 @@ pub(super) fn sync_sealed_vault(
                 _ => error,
             })
         }
-        _ => {
-            let sealed = SealedSyncRepository::new(conn);
-            let is_elsewhere = sealed.is_password_elsewhere()? && link.write(|| sealed.take_password_elsewhere())?;
-            let server_key_notice = is_elsewhere.then(|| t!("envelope.password_changed_elsewhere").to_string());
-            Ok(SyncReport { outcome, inbox_items, server_key_stale: false, server_key_notice })
-        }
+        _ => Ok(SyncReport { outcome, inbox_items, server_key_stale: false, server_key_notice: None }),
     }
+}
+
+/// That another device has changed the password, if the user is still to hear of it. Only whoever
+/// shows it takes it, at the moment of showing it: what a sync finds can be dropped before that.
+pub(crate) fn take_password_notice(app: &App) -> Option<String> {
+    let sealed = SealedSyncRepository::new(app.db.as_ref()?.connection());
+    let is_taken = sealed.take_password_elsewhere()
+        .inspect_err(|e| app.debug_log(&format!("Sealed sync - The notice about the password can't be read: {e:#}")))
+        .unwrap_or(false);
+    is_taken.then(|| t!("envelope.password_changed_elsewhere").to_string())
 }
 
 /// What waits in the inbox. It's no part of the sealed account, and keeps its own route. None if

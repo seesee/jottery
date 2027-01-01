@@ -1035,10 +1035,11 @@ fn reset_vault(db_path: &Path, confirmed: bool) -> Result<()> {
 }
 
 /// Sync from the CLI, the same way the TUI does: a push and a full pull.
-fn perform_cli_sync(db_path: &Path, db: Database, key: [u8; 32]) -> Result<ui::operations::sync::SyncOutcome> {
+fn perform_cli_sync(db_path: &Path, db: Database, key: [u8; 32]) -> Result<(App, ui::operations::sync::SyncOutcome)> {
     let mut app = App::headless(db_path.to_path_buf(), db, key)?;
     ui::operations::notes::load_notes(&mut app)?;
-    ui::operations::sync::perform_sync(&mut app, false)
+    let outcome = ui::operations::sync::perform_sync(&mut app, false)?;
+    Ok((app, outcome))
 }
 
 /// Open the vault for a command that changes a note, and find that note.
@@ -1066,7 +1067,7 @@ fn sync_if_connected(app: &mut App) {
     if syncs {
         match ui::operations::sync::perform_sync(app, false) {
             Ok(outcome) => {
-                report_sync(&outcome);
+                report_sync(app, &outcome);
             }
             Err(e) => errln!("⚠ {}: {}", t!("sync.failed", error = ""), e),
         }
@@ -1091,7 +1092,7 @@ fn set_note_archived(db_path: &Path, password: Option<String>, id: &str, archive
 
 /// Say what a finished sync did, including anything it couldn't do. Returns whether it
 /// worked: false if files are still waiting because sending them failed.
-fn report_sync(outcome: &ui::operations::sync::SyncOutcome) -> bool {
+fn report_sync(app: &App, outcome: &ui::operations::sync::SyncOutcome) -> bool {
     if let Some(error) = &outcome.blob_failure {
         errln!("✗ {}", t!("sync.failed", error = error));
     } else {
@@ -1116,6 +1117,9 @@ fn report_sync(outcome: &ui::operations::sync::SyncOutcome) -> bool {
     }
     if outcome.clock_ahead {
         errln!("⚠ {}", t!("sync.clock_ahead"));
+    }
+    if let Some(notice) = ui::operations::sealed::take_password_notice(app) {
+        errln!("⚠ {}", notice);
     }
     outcome.blob_failure.is_none()
 }
@@ -1295,8 +1299,8 @@ fn run() -> Result<()> {
                 if metadata.sync_enabled {
                     outln!("{} {}...", t!("sync.pushing"), metadata.sync_endpoint);
                     match perform_cli_sync(&db_path, db, *key) {
-                        Ok(outcome) => {
-                            report_sync(&outcome);
+                        Ok((app, outcome)) => {
+                            report_sync(&app, &outcome);
                         }
                         Err(e) => {
                             errln!("⚠ {}: {}", t!("sync.failed", error = ""), e);
@@ -1700,8 +1704,8 @@ fn run() -> Result<()> {
 
                     // Perform sync using helper function
                     match perform_cli_sync(&db_path, db, *key) {
-                        Ok(outcome) => {
-                            if !report_sync(&outcome) {
+                        Ok((app, outcome)) => {
+                            if !report_sync(&app, &outcome) {
                                 std::process::exit(1);
                             }
                         }

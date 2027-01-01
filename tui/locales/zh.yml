@@ -759,6 +759,7 @@ envelope:
   password_changed_elsewhere: "您的笔记密码已在另一台设备上更改，因此没有覆盖任何内容。此设备仍使用旧密码解锁。请在此处改为相同的密码，以便新设备可以加入。"
   server_update_pending: "此设备上的密码已更改，但无法更新服务器上的密钥副本。Jottery 将重试。在此之前，新设备无法使用新密码加入。"
   key_keeps_changing: "服务器上的账户密钥一直在变化，因此此设备未作更改。请稍后重试。"
+  key_damaged: "此设备上的密码已更改，但其保存的账户密钥副本已损坏。新设备仍需使用之前的密码。"
 
 saved_search:
   title: "已保存的搜索"

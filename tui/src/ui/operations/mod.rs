@@ -20,7 +20,7 @@ pub mod inbox;
 pub mod notes;
 pub mod pager;
 pub mod saved_searches;
-mod sealed;
+pub(crate) mod sealed;
 pub mod attachments;
 pub mod settings;
 pub mod sync;

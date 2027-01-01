@@ -230,7 +230,7 @@ impl<'a> SealedSyncRepository<'a> {
                 "INSERT OR REPLACE INTO sealed_sync (id, sync_key, generation, key_id, key_updated_at) VALUES (1, ?1, ?2, ?3, ?4)",
                 params![stored, i64::try_from(generation)?, key_id, key_updated_at],
             )?;
-            self.forget_keys()?;
+            self.turn_to_joined_key(key_updated_at)?;
             if let Some(user_id) = self.user_id()? {
                 self.see_joined(&user_id, generation)?;
             }
@@ -247,8 +247,9 @@ impl<'a> SealedSyncRepository<'a> {
     /// account, and keeps what it always kept.
     pub fn leave(&self) -> Result<()> {
         atomically(self.conn, || {
+            let has_joined = self.conn.execute("DELETE FROM sealed_sync", [])? > 0;
             self.forget_keys()?;
-            if self.conn.execute("DELETE FROM sealed_sync", [])? == 0 {
+            if !has_joined {
                 return Ok(());
             }
             self.forget_problems()?;

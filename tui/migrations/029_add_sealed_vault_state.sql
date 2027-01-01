@@ -9,14 +9,15 @@ ALTER TABLE saved_searches ADD COLUMN sent_date TEXT;
 
 -- key_updated_at: the server's time of the wrapped key, as it last gave it. Opaque.
 --
--- key_taken: a hash of the last wrapped key that the server took from this device.
+-- key_damaged: the password was changed while the sync key didn't open here, so the server's
+-- wrapped key still opens only with a password from before.
 --
 -- joining: how far joining has got: 'prepare', 'pull' or 'compare', and none once it's done.
 --
 -- password_elsewhere: another device changed the password that the wrapped key opens with, so
 -- this one's change wasn't sent. It's there until the user has been told.
 ALTER TABLE sealed_sync ADD COLUMN key_updated_at TEXT;
-ALTER TABLE sealed_sync ADD COLUMN key_taken TEXT;
+ALTER TABLE sealed_sync ADD COLUMN key_damaged INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sealed_sync ADD COLUMN joining TEXT;
 ALTER TABLE sealed_sync ADD COLUMN password_elsewhere INTEGER NOT NULL DEFAULT 0;
 
@@ -35,16 +36,22 @@ CREATE TABLE sealed_accounts (
     joined INTEGER NOT NULL DEFAULT 0
 );
 
--- The sync key wrapped with a password that the server hasn't got yet, as the server is to hold
--- it. key_updated_at: the wrapped key that it may take the place of, or none if any. earlier:
--- hashes of what was owed before it, in JSON, which may have arrived without a reply.
-CREATE TABLE owed_key (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
+-- A sync key wrapped with a password that the server hasn't got yet, as the server is to hold it:
+-- of the account's key and, until it's joined with, of a key that is to be the account's.
+-- key_updated_at: the wrapped key that it may take the place of, or none if any.
+CREATE TABLE owed_keys (
     generation INTEGER NOT NULL,
     key_id TEXT NOT NULL,
     wrapped_key TEXT NOT NULL,
     key_updated_at TEXT,
-    earlier TEXT NOT NULL DEFAULT '[]'
+    PRIMARY KEY (generation, key_id)
+);
+
+-- Hashes of the last 20 wrapped keys that this device made, each stored before it's sent, so that
+-- it knows its own on the server. Not the texts: they'd open with passwords that were given up.
+CREATE TABLE own_wrappings (
+    number INTEGER PRIMARY KEY AUTOINCREMENT,
+    hash TEXT NOT NULL
 );
 
 -- A key that isn't the account's yet, stored before anything is sent under it, and the move that

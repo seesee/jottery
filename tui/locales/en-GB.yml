@@ -795,6 +795,7 @@ envelope:
   password_changed_elsewhere: "Your notes password was changed on another device, so nothing was overwritten. This device still unlocks with its old password. Change it here to match, so that new devices can join."
   server_update_pending: "Your password changed on this device, but the server's copy of your key couldn't be updated. Jottery will try again. Until then, a new device can't join with the new password."
   key_keeps_changing: "The account's key keeps changing on the server, so this device has left it alone. Try again in a moment."
+  key_damaged: "Your password has changed on this device, but its copy of the account's key is damaged. A new device still needs the password from before."
 
 saved_search:
   title: "Saved searches"

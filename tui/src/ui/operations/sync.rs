@@ -2291,6 +2291,7 @@ pub(crate) fn report_finished_sync(
     };
     let failure = outcome.blob_failure.as_ref().map(|error| failure_message(error, force));
     app.notify(failure.clone().unwrap_or(status_msg));
+    let server_key_notice = server_key_notice.or_else(|| super::sealed::take_password_notice(app));
     report_problems(app, outcome, server_key_notice, failure, reload_failure);
     if let Some(seconds) = outcome.wait {
         app.sync_paused_until = Some(Instant::now() + Duration::from_secs(seconds));

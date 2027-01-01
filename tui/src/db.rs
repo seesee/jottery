@@ -528,10 +528,10 @@ mod tests {
         assert_eq!(db.schema_version().unwrap(), 29);
         assert_eq!(contents(&db.conn, &columns), before);
         let count = |sql: &str| -> i64 { db.conn.query_row(sql, [], |row| row.get(0)).unwrap() };
-        assert_eq!(count("SELECT COUNT(*) FROM sealed_sync WHERE unrecorded = 0 AND key_updated_at IS NULL AND joining IS NULL AND password_elsewhere = 0"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM sealed_sync WHERE unrecorded = 0 AND key_updated_at IS NULL AND joining IS NULL AND password_elsewhere = 0 AND key_damaged = 0"), 1);
         assert_eq!(count("SELECT COUNT(*) FROM notes WHERE brought = 0 AND sent_date IS NULL"), 7);
         assert_eq!(count("SELECT COUNT(*) FROM saved_searches WHERE brought = 0 AND sent_date IS NULL"), 2);
-        for table in ["sealed_accounts", "owed_key", "pending_key", "move_items"] {
+        for table in ["sealed_accounts", "owed_keys", "own_wrappings", "pending_key", "move_items"] {
             assert_eq!(count(&format!("SELECT COUNT(*) FROM {table}")), 0, "{table}");
         }
     }

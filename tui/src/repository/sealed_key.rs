@@ -22,22 +22,16 @@ pub struct KnownAccount {
     pub has_joined: bool,
 }
 
-/// The sync key wrapped with a password that the server hasn't got yet
+/// How many of its own wrappings a device knows again
+const OWN_WRAPPINGS: u32 = 20;
+
+/// A sync key wrapped with a password that the server hasn't got yet
 #[derive(Clone, PartialEq, Eq)]
 pub struct OwedKey {
     pub vault: VaultRef,
     pub wrapped_key: String,
     /// The wrapped key that it may take the place of. None for whichever is there
     pub key_updated_at: Option<String>,
-    /// Hashes of what was owed before it, and may have arrived without a reply
-    earlier: Vec<String>,
-}
-
-impl OwedKey {
-    /// Whether the server's wrapped key is one that this device owed it before this one
-    pub fn follows(&self, wrapped_key: &str) -> bool {
-        self.earlier.contains(&hash_of(wrapped_key))
-    }
 }
 
 fn hash_of(wrapped_key: &str) -> String {
@@ -153,41 +147,48 @@ impl SealedSyncRepository<'_> {
         Ok(())
     }
 
-    /// Whether the server's wrapped key is the last one that it took from this device.
-    pub fn is_own_wrapped_key(&self, wrapped_key: &str) -> Result<bool> {
-        Ok(self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM sealed_sync WHERE key_taken = ?1)", params![hash_of(wrapped_key)], |row| row.get(0),
-        )?)
-    }
-
-    /// Store what the server is to hold from now on, in place of what it was owed before.
-    pub fn owe_key(&self, vault: &VaultRef, wrapped_key: &str, key_updated_at: Option<&str>) -> Result<()> {
-        let mut earlier = Vec::new();
-        if let Some(before) = self.owed_key()?.filter(|before| before.vault == *vault) {
-            earlier = before.earlier;
-            earlier.push(hash_of(&before.wrapped_key));
-        }
+    /// Remember a wrapped key that this device has made. This goes before sending it, in one
+    /// transaction with what it is sent for.
+    pub fn remember_wrapping(&self, wrapped_key: &str) -> Result<()> {
+        self.conn.execute("INSERT INTO own_wrappings (hash) VALUES (?1)", params![hash_of(wrapped_key)])?;
         self.conn.execute(
-            "INSERT OR REPLACE INTO owed_key (id, generation, key_id, wrapped_key, key_updated_at, earlier) VALUES (1, ?1, ?2, ?3, ?4, ?5)",
-            params![i64::try_from(vault.generation)?, vault.key_id, wrapped_key, key_updated_at, serde_json::to_string(&earlier)?],
+            "DELETE FROM own_wrappings WHERE number NOT IN (SELECT number FROM own_wrappings ORDER BY number DESC LIMIT ?1)",
+            params![OWN_WRAPPINGS],
         )?;
         Ok(())
     }
 
-    pub fn owed_key(&self) -> Result<Option<OwedKey>> {
+    /// Whether a wrapped key is one of the last that this device made. Another is another device's.
+    pub fn is_own_wrapping(&self, wrapped_key: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM own_wrappings WHERE hash = ?1)", params![hash_of(wrapped_key)], |row| row.get(0),
+        )?)
+    }
+
+    /// Store what the server is to hold from now on for a vault, in place of what it was owed before.
+    pub fn owe_key(&self, vault: &VaultRef, wrapped_key: &str, key_updated_at: Option<&str>) -> Result<()> {
+        self.remember_wrapping(wrapped_key)?;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO owed_keys (generation, key_id, wrapped_key, key_updated_at) VALUES (?1, ?2, ?3, ?4)",
+            params![i64::try_from(vault.generation)?, vault.key_id, wrapped_key, key_updated_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn owed_key(&self, vault: &VaultRef) -> Result<Option<OwedKey>> {
         Ok(self.conn
-            .query_row("SELECT generation, key_id, wrapped_key, key_updated_at, earlier FROM owed_key", [], |row| {
-                Ok(OwedKey {
-                    vault: VaultRef {
-                        generation: row.get::<_, i64>(0)?.try_into().map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, 0))?,
-                        key_id: row.get(1)?,
-                    },
-                    wrapped_key: row.get(2)?,
-                    key_updated_at: row.get(3)?,
-                    earlier: serde_json::from_str(&row.get::<_, String>(4)?).unwrap_or_default(),
-                })
-            })
+            .query_row(
+                "SELECT wrapped_key, key_updated_at FROM owed_keys WHERE generation = ?1 AND key_id = ?2",
+                params![i64::try_from(vault.generation)?, vault.key_id],
+                |row| Ok(OwedKey { vault: vault.clone(), wrapped_key: row.get(0)?, key_updated_at: row.get(1)? }),
+            )
             .optional()?)
+    }
+
+    /// The same for the vault that this device has joined.
+    pub fn owed_to_own_vault(&self) -> Result<Option<OwedKey>> {
+        let vault = self.device()?.map(|device| VaultRef { generation: device.generation, key_id: device.key_id });
+        vault.map(|vault| self.owed_key(&vault)).transpose().map(Option::flatten)
     }
 
     /// The server took this wrapped key, and holds it since `at`. One that has come to be owed
@@ -195,57 +196,69 @@ impl SealedSyncRepository<'_> {
     /// answer came first, no older one is put back.
     pub fn settle_owed_key(&self, taken: &OwedKey, before: Option<&str>, at: &str) -> Result<()> {
         self.conn.execute(
-            "UPDATE sealed_sync SET key_updated_at = ?1, key_taken = ?2, password_elsewhere = 0
-             WHERE generation = ?3 AND key_id = ?4 AND (key_updated_at IS ?5 OR key_updated_at = ?1)",
-            params![at, hash_of(&taken.wrapped_key), i64::try_from(taken.vault.generation)?, taken.vault.key_id, before],
+            "UPDATE sealed_sync SET key_updated_at = ?1, password_elsewhere = 0, key_damaged = 0
+             WHERE generation = ?2 AND key_id = ?3 AND (key_updated_at IS ?4 OR key_updated_at = ?1)",
+            params![at, i64::try_from(taken.vault.generation)?, taken.vault.key_id, before],
         )?;
-        self.conn.execute("DELETE FROM owed_key WHERE wrapped_key = ?1", params![taken.wrapped_key])?;
-        self.conn.execute("UPDATE owed_key SET key_updated_at = ?1 WHERE key_updated_at IS ?2", params![at, taken.key_updated_at])?;
+        self.conn.execute("DELETE FROM owed_keys WHERE wrapped_key = ?1", params![taken.wrapped_key])?;
+        self.conn.execute(
+            "UPDATE owed_keys SET key_updated_at = ?1 WHERE generation = ?2 AND key_id = ?3 AND key_updated_at IS ?4",
+            params![at, i64::try_from(taken.vault.generation)?, taken.vault.key_id, taken.key_updated_at],
+        )?;
         Ok(())
     }
 
-    /// The server holds one that this device owed it earlier, since `at`, so this one may go over it.
+    /// The server holds one that this device made earlier, since `at`, so this one may go over it.
     pub fn owe_over_earlier(&self, owed: &OwedKey, at: &str) -> Result<()> {
-        self.conn.execute("UPDATE owed_key SET key_updated_at = ?1 WHERE wrapped_key = ?2", params![at, owed.wrapped_key])?;
+        self.conn.execute("UPDATE owed_keys SET key_updated_at = ?1 WHERE wrapped_key = ?2", params![at, owed.wrapped_key])?;
         Ok(())
     }
 
     /// Nothing is to be sent any more. If that is because another device changed the password,
     /// the user is still to hear of it.
     pub fn drop_owed_key(&self, owed: &OwedKey, is_password_elsewhere: bool) -> Result<()> {
-        let dropped = self.conn.execute("DELETE FROM owed_key WHERE wrapped_key = ?1", params![owed.wrapped_key])?;
+        let dropped = self.conn.execute("DELETE FROM owed_keys WHERE wrapped_key = ?1", params![owed.wrapped_key])?;
         if dropped > 0 && is_password_elsewhere {
             self.conn.execute("UPDATE sealed_sync SET password_elsewhere = 1", [])?;
         }
         Ok(())
     }
 
-    /// Whether the user is still to be told that another device has changed the password.
-    pub fn is_password_elsewhere(&self) -> Result<bool> {
-        Ok(self.conn.query_row("SELECT EXISTS (SELECT 1 FROM sealed_sync WHERE password_elsewhere = 1)", [], |row| row.get(0))?)
-    }
-
-    /// The same, for telling them: it's said once.
+    /// Whether the user is still to be told that another device has changed the password. This is
+    /// for telling them: it's said once.
     pub fn take_password_elsewhere(&self) -> Result<bool> {
         Ok(self.conn.execute("UPDATE sealed_sync SET password_elsewhere = 0 WHERE password_elsewhere = 1", [])? > 0)
+    }
+
+    /// The password has been changed, and the sync key couldn't be wrapped with it.
+    pub fn mark_key_damaged(&self) -> Result<()> {
+        self.conn.execute("UPDATE sealed_sync SET key_damaged = 1", [])?;
+        Ok(())
+    }
+
+    /// Whether the server's wrapped key still opens only with a password from before, as this
+    /// device's copy of the key is damaged. Joining anew mends that.
+    #[allow(dead_code)] // For that repair
+    pub fn is_key_damaged(&self) -> Result<bool> {
+        Ok(self.conn.query_row("SELECT EXISTS (SELECT 1 FROM sealed_sync WHERE key_damaged = 1)", [], |row| row.get(0))?)
     }
 
     // ------------------------------------------------------------ A key that is to be
 
     /// Store a key before anything is sent under it, in place of any before it. The record of what
-    /// that one's move had read goes with it.
+    /// that one's move had read goes with it. `remember_wrapping` goes in the same transaction.
     pub fn save_pending_key(&self, pending: &PendingKey, local_key: &[u8; 32]) -> Result<()> {
         let crypto = CryptoService::new();
         let stored = serde_json::to_string(&crypto.wrap_master_key(local_key, pending.sync_key.as_slice())?)?;
         atomically(self.conn, || {
-            self.forget_pending_key()?;
+            self.forget_move()?;
             self.conn.execute(
                 "INSERT INTO pending_key (id, user_id, purpose, sync_key, key_id, generation, move_id) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     pending.user_id, pending.purpose.as_str(), stored, pending.key_id(), i64::try_from(pending.generation)?, pending.move_id,
                 ],
             )?;
-            Ok(())
+            self.forget_keys_owed_to_nobody()
         })
     }
 
@@ -281,14 +294,39 @@ impl SealedSyncRepository<'_> {
     }
 
     pub fn forget_pending_key(&self) -> Result<()> {
+        self.forget_move()?;
+        self.forget_keys_owed_to_nobody()
+    }
+
+    fn forget_move(&self) -> Result<()> {
         self.conn.execute("DELETE FROM pending_key", [])?;
         self.conn.execute("DELETE FROM move_items", [])?;
         Ok(())
     }
 
-    /// Everything here that is only good for the joining, or the connection, that ends
+    /// What is owed is for the key that this device has joined with, or for the pending one.
+    fn forget_keys_owed_to_nobody(&self) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM owed_keys WHERE (generation, key_id) NOT IN (
+                 SELECT generation, key_id FROM sealed_sync UNION SELECT generation, key_id FROM pending_key
+             )",
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// The pending key has become the account's, or lost its purpose. A change of password that
+    /// the server hasn't heard of is still owed to the key that this device joins with, over the
+    /// wrapped key that it came from.
+    pub(super) fn turn_to_joined_key(&self, key_updated_at: Option<&str>) -> Result<()> {
+        self.forget_pending_key()?;
+        self.conn.execute("UPDATE owed_keys SET key_updated_at = ?1 WHERE key_updated_at IS NULL", params![key_updated_at])?;
+        Ok(())
+    }
+
+    /// Everything here that is only good for the connection, which ends, once the joining is gone
     pub(super) fn forget_keys(&self) -> Result<()> {
-        self.conn.execute("DELETE FROM owed_key", [])?;
+        self.conn.execute("DELETE FROM own_wrappings", [])?;
         self.forget_pending_key()
     }
 }

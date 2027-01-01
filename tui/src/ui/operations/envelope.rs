@@ -25,7 +25,7 @@ use crate::{
         rekey::rekey_vault, sealed::SealedSyncRepository,
         sync::{AccountConnection, SyncRepository},
     },
-    sealed_vault::{owe_key, AccountVault, KeySent, Over},
+    sealed_vault::{owe_key, AccountVault, KeyOwed, KeySent, Over},
     vault,
 };
 
@@ -436,14 +436,19 @@ pub fn change_password(
     // A running sync holds the old password, and it may be about to use it on the server
     super::sync::cancel_background_sync(app);
 
-    let is_sealed = {
+    let owed = {
         let db = app.db.as_ref().ok_or_else(|| anyhow::anyhow!("Database not unlocked"))?;
         let store = || vault::store_local_envelope(db.connection(), &app.crypto, new_password, master_key);
         owe_key(db.connection(), master_key, new_password, Over::LastSeen, store)?
     };
     app.debug_log("[ChangePassword] Local envelope updated with new password");
-    if is_sealed {
-        return send_sealed_key(app, new_password, master_key);
+    match owed {
+        KeyOwed::Owed => return send_sealed_key(app, new_password, master_key),
+        KeyOwed::Damaged => {
+            app.error = Some(t!("envelope.key_damaged").to_string());
+            return Ok(());
+        }
+        KeyOwed::NotJoined => {}
     }
 
     let account = {
@@ -482,14 +487,13 @@ fn send_sealed_key(app: &mut App, password: &str, master_key: &[u8; 32]) -> Resu
     let sent = AccountVault::connected(db.connection(), master_key, &link)
         .and_then(|account| account.context("Syncing is off")?.send_owed_key(Some(password)));
     match sent {
-        Ok(KeySent::Nothing | KeySent::Stored) => {}
-        Ok(KeySent::StillOwed) => app.error = Some(t!("envelope.server_update_pending").to_string()),
-        Ok(KeySent::PasswordElsewhere) => {
-            SealedSyncRepository::new(db.connection()).take_password_elsewhere()?;
-            app.error = Some(t!("envelope.password_changed_elsewhere").to_string());
+        Ok(KeySent::PasswordElsewhere) => app.error = super::sealed::take_password_notice(app),
+        // The next sync says what else there is to it. A server that is old or behind is still owed it
+        Ok(_) => {
+            if SealedSyncRepository::new(db.connection()).owed_to_own_vault()?.is_some() {
+                app.error = Some(t!("envelope.server_update_pending").to_string());
+            }
         }
-        // The next sync says so
-        Ok(KeySent::VaultChanged(_)) => {}
         Err(e) => {
             app.debug_log(&format!("[ChangePassword] The sealed account's wrapped key is still owed: {e:#}"));
             app.error = Some(t!("envelope.server_update_pending").to_string());
