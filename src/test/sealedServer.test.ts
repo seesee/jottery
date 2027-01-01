@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ACCEPTANCE_CASES, device, KEY_CASES, wireItem, type TestAccount } from './sealedAcceptance';
+import { ACCEPTANCE_CASES, device, KEY_CASES, MOVE_CASES, wireItem, type TestAccount, type TestDevice } from './sealedAcceptance';
+import { FakeOldServer } from './fakeOldServer';
 import { FakeSealedServer } from './fakeSealedServer';
 
 let server: FakeSealedServer;
@@ -29,9 +30,32 @@ describe('the server that the tests sync with', () => {
     });
   });
 
+  it.each(Object.entries(MOVE_CASES))('%s', async (_name, run) => {
+    const accounts = new Map<unknown, TestAccount>();
+    const two = (first: TestAccount) => [first, server.account(first)].map(account => {
+      const mine = device(account);
+      accounts.set(mine, account);
+      return mine;
+    }) as [TestDevice, TestDevice];
+    await run({
+      ready: async () => two(server.account()),
+      legacy: async () => {
+        server.old = new FakeOldServer();
+        const made = server.newAccount();
+        server.vaultOf(made).state = 'legacy';
+        return two(made);
+      },
+      withQuota: async bytes => { server.quota = bytes; return two(server.account()); },
+      whereOff: async () => { server.isSealedSyncOff = true; return two(server.account()); },
+      empty: async mine => server.empty(accounts.get(mine)!),
+      revoke: async mine => server.revoke(accounts.get(mine)!),
+      beQuiet: async (mine, minutes) => server.forgetActivity(accounts.get(mine)!, minutes * 60_000),
+    });
+  }, 60_000);
+
   it('takes no first key while a move is recorded, but a new wrapping', async () => {
     const [empty, ready] = [server.newAccount(), server.account()];
-    for (const each of [empty, ready]) server.vaultOf(each).move = { device: 'other', startedAt: 'then', lastActivity: 'then', mine: false };
+    for (const each of [empty, ready]) server.beginMove(server.account(each));
     expect(await device(empty).code(device(empty).puttingKey({ replace: false }))).toEqual([409, 'move_in_progress']);
     await device(ready).putKey({ replace: true });
   });

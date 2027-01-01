@@ -513,7 +513,7 @@ describe('a first key', () => {
   });
 
   it('that the server refuses is told as it was refused', async () => {
-    theirs().move = { device: 'other', startedAt: 'then', lastActivity: 'then', mine: false };
+    vault.server.beginMove(vault.server.account(vault.account));
     expect(await reasonOf(putFirstKey(PASSWORD))).toBe('move_in_progress');
     expect(theirs().state).toBe('empty');
   });

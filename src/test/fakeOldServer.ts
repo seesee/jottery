@@ -11,7 +11,7 @@ import type { SyncKeys } from '../lib/services/sealedFormat';
 import { deletionFrom, sealBody, sealDeletion, sealFile } from '../lib/services/sealedItems';
 import type { AttachmentRef, SyncDeletion, SyncNote, SyncNoteVersion, SyncPushRequest, SyncRejected, SyncSavedSearch } from '../lib/types';
 import { base64ToArrayBuffer } from '../lib/utils/base64';
-import type { FakeRequest, FakeSealedServer } from './fakeSealedServer';
+import type { FakeRequest, FakeSealedServer, OldContents } from './fakeSealedServer';
 import type { TestAccount } from './sealedAcceptance';
 import { wire } from './sealedVault';
 
@@ -26,19 +26,51 @@ export class FakeOldServer {
   readonly versions = new Map<string, Held<SyncNoteVersion>>();
   readonly searches = new Map<string, Held<SyncSavedSearch>>();
   readonly blobs = new Map<string, string>();
+  /** The account's key, if a device has stored one */
+  wrappedKey: { blob: string; kdfVersion: number; kdfIterations: number; updatedAt: string } | null = null;
   /** The account has been moved: nothing of version 1 is answered any more */
   isSealed = false;
   private seq = 0;
+  private keysWritten = 0;
+
+  /** What a move has to bring along */
+  contents(): OldContents {
+    const ids = (kind: string, held: Map<string, unknown>) => [...held.keys()].map(id => ({ kind, id }));
+    return {
+      items: [
+        ...ids('note', this.notes), ...ids('note', this.tombstones), ...ids('search', this.searches),
+        ...[...this.versions.values()].map(({ versionKey, noteId }) => ({ kind: 'version', id: versionKey, noteId })),
+      ],
+      blobs: [...this.blobs.keys()], seq: this.seq, keyUpdatedAt: this.wrappedKey?.updatedAt ?? null, bytes: JSON.stringify([this.notes, this.blobs].map(held => [...held.values()])).length,
+    };
+  }
+
+  close(): void {
+    this.isSealed = true;
+  }
+
+  /** Another device's change, whatever the server would say to it */
+  touch(held: { seq: number }): void {
+    held.seq = ++this.seq;
+  }
 
   answer({ method, path, body }: FakeRequest): Response | undefined {
     if (path === '/api/v1/sync/status') return undefined;
-    if (!path.startsWith('/api/v1/sync/')) return undefined;
-    if (this.isSealed) return json({ error: 'refused', code: 'client_too_old' }, 426);
+    if (!path.startsWith('/api/v1/sync/') && path !== '/api/v1/auth/wrapped-key') return undefined;
+    if (this.isSealed) return json({ error: 'refused', code: 'update_required' }, 426);
+    if (path === '/api/v1/auth/wrapped-key') {
+      if (method === 'PUT') this.putKey(body as { blob: string; kdfVersion: number; kdfIterations: number });
+      return this.wrappedKey ? json(this.wrappedKey) : json({ error: 'none' }, 404);
+    }
     if (path === '/api/v1/sync/push') return json(this.push(body as SyncPushRequest));
     if (path === '/api/v1/sync/pull') return json(this.pull(body as { cursor: string; limit: number; knownAttachmentIds: string[] }));
     const [, id] = /^\/api\/v1\/sync\/attachments\/(.+)$/.exec(path) ?? [];
     if (method === 'GET' && id) return this.blobs.has(id) ? json({ id, data: this.blobs.get(id) }) : json({ error: 'none' }, 404);
     return undefined;
+  }
+
+  putKey({ blob, kdfVersion, kdfIterations }: { blob: string; kdfVersion: number; kdfIterations: number }): void {
+    this.wrappedKey = { blob, kdfVersion, kdfIterations, updatedAt: `old key ${++this.keysWritten}` };
   }
 
   private push({ notes, attachments, versions, savedSearches = [], deletions = [], attachmentsAuthoritative }: SyncPushRequest) {
