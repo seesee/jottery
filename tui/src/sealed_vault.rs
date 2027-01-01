@@ -93,20 +93,6 @@ pub fn reason_to_stop(situation: Situation) -> Option<StopReason> {
 
 // ---------------------------------------------------------------- The wrapped key
 
-/// The key of a vault that is `ready`, by the password that its wrapped key was made with. It is
-/// the key that the vault names, or an error.
-#[allow(dead_code)] // For joining
-pub fn open_account_key(vault: &Vault, password: &str, user_id: &str) -> Result<AccountKey, SealedDataError> {
-    let VaultState::Ready(key) = &vault.state else {
-        return Err(SealedDataError::UnsupportedKey);
-    };
-    let sync_key = unwrap_sync_key(&key.wrapped_key, password, user_id, vault.generation)?;
-    if SyncKeys::derive(&sync_key).key_id() != key.key_id {
-        return Err(SealedDataError::Unreadable);
-    }
-    Ok(AccountKey { sync_key, generation: vault.generation, key_id: key.key_id.clone() })
-}
-
 /// Which wrapped key a new one is to take the place of
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Over<'a> {
@@ -226,7 +212,8 @@ impl<'a> AccountVault<'a> {
     // ------------------------------------------------------------ Where it stands
 
     /// Ask for the vault, and say what it is to this device. The only place that decides that.
-    /// The generation and the time of the wrapped key are remembered.
+    /// The time of the wrapped key is remembered, and that the account has been sealed. The
+    /// generation isn't: one wrong reply would have every later sync refused.
     pub fn read_situation(&self) -> Result<Reading> {
         let vault = match self.client.vault() {
             Ok(vault) => Some(vault),
@@ -262,21 +249,43 @@ impl<'a> AccountVault<'a> {
         let named = VaultRef { generation: vault.generation, key_id: key.key_id.clone() };
         let is_own = device.generation == Some(named.generation) && device.key_id.as_ref() == Some(&named.key_id);
         let is_new_time = is_own && self.read(|| sealed.key_updated_at())?.as_ref() != Some(&key.updated_at);
-        let is_higher = vault.generation > device.highest_generation;
-        if !is_new_time && !is_higher {
+        let is_first_seen = device.highest_generation == 0;
+        if !is_new_time && !is_first_seen {
             return Ok(());
         }
         self.store(|| {
-            self.see_generation(vault.generation)?;
+            self.see_generation(1)?;
             sealed.set_key_updated_at(&named, &key.updated_at)
         })
     }
 
+    /// Only for a generation that this device has checked: a key opened for it, or the server took
+    /// this device's own for it. 1 says no more than that the account has been sealed.
     fn see_generation(&self, generation: u64) -> Result<()> {
         match self.sealed().user_id()? {
             Some(user_id) => self.sealed().see_generation(&user_id, generation),
             None => Ok(()),
         }
+    }
+
+    // ------------------------------------------------------------ The key it has
+
+    /// The key of a vault that is `ready`, by the password that its wrapped key was made with. It
+    /// is the key that the vault names, or an error, which is a `SealedDataError` if it's the
+    /// wrapped key or the password that is wrong. The wrapped key says itself which generation it
+    /// is for, so that is remembered.
+    #[allow(dead_code)] // For joining
+    pub fn open_account_key(&self, vault: &Vault, password: &str) -> Result<AccountKey> {
+        let VaultState::Ready(key) = &vault.state else {
+            return Err(SealedDataError::UnsupportedKey.into());
+        };
+        let user_id = self.read(|| self.user_id())?;
+        let sync_key = unwrap_sync_key(&key.wrapped_key, password, &user_id, vault.generation)?;
+        if SyncKeys::derive(&sync_key).key_id() != key.key_id {
+            return Err(SealedDataError::Unreadable.into());
+        }
+        self.store(|| self.see_generation(vault.generation))?;
+        Ok(AccountKey { sync_key, generation: vault.generation, key_id: key.key_id.clone() })
     }
 
     // ------------------------------------------------------------ The first key
@@ -345,6 +354,10 @@ impl<'a> AccountVault<'a> {
             return Ok(FirstKey::NotEmpty(reading));
         };
         let pending = self.read(|| self.sealed().pending_key(&self.user_id()?, self.local_key))?.context("The pending key is gone")?;
+        if pending.generation != generation {
+            return Err(SealedSyncError::UnreadableReply.into()); // It was never sent for that one
+        }
+        self.store(|| self.see_generation(generation))?;
         let key_id = pending.key_id();
         Ok(FirstKey::Stored(AccountKey { sync_key: pending.sync_key, generation, key_id }))
     }

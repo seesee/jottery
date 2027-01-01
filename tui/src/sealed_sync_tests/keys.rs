@@ -14,7 +14,7 @@ use crate::repository::sync::SyncRepository;
 use crate::sealed_client::SealedSyncError;
 use crate::sealed_join_rules::Situation;
 use crate::sealed_sync::run::{stop_for, StopReason};
-use crate::sealed_vault::{open_account_key, owe_key, AccountKey, AccountVault, FirstKey, KeySent, Over, Reading};
+use crate::sealed_vault::{owe_key, AccountKey, AccountVault, FirstKey, KeySent, Over, Reading};
 use crate::test_support::made_up;
 use crate::ui::operations::{envelope, sync};
 
@@ -56,6 +56,27 @@ fn stored(first: FirstKey) -> AccountKey {
         FirstKey::Stored(key) => key,
         FirstKey::NotEmpty(reading) => panic!("not empty: {reading:?}"),
     }
+}
+
+/// Open the wrapped key that the server has now
+fn open(device: &Device, password: &str) -> Result<AccountKey, SealedDataError> {
+    let vault = vault_of(device);
+    let found = vault.read_situation().unwrap().vault.unwrap();
+    vault.open_account_key(&found, password).map_err(|error| error.downcast().unwrap())
+}
+
+/// The highest generation that a device has seen of its account
+fn highest(device: &Device) -> u64 {
+    device.sealed().seen_generation(&device.account.user_id).unwrap()
+}
+
+/// Put a wrapped key that `password` opens on the server, for a generation
+fn wrap_for(account: &Account, password: &str, generation: u64) {
+    let wrapped = wrap_sync_key(&account.sync_key(), password, &account.on_server.user_id, generation).unwrap();
+    account.server.vault(&account.on_server, |vault| {
+        vault.generation = generation;
+        vault.wrap(&wrapped);
+    });
 }
 
 fn join(device: &Device, key: &AccountKey) {
@@ -152,6 +173,9 @@ fn the_highest_generation_is_kept_for_each_account_by_itself() {
     let (first, second) = (Account::in_generation(&server, 5), Account::in_generation(&server, 2));
     let device = apart(first.on_server.clone());
     let seen = |account: &Account| device.sealed().seen_generation(&account.on_server.user_id).unwrap();
+    let password = made_up();
+    wrap_for(&first, &password, 5);
+    open(&device, &password).unwrap();
     assert_eq!((situation(&device), seen(&first)), (Situation::NeedsKey, 5));
 
     // Without the account, the number is all that is left of it
@@ -187,15 +211,92 @@ fn a_device_that_joined_an_account_once_is_asked_before_it_fills_it_again() {
     assert_eq!(situation(&apart(account.server.another(&account.on_server))), Situation::NewAccount);
 }
 
-/// The sync goes by the same function, so it stops for what the device has only seen, too.
+/// The sync goes by the same function, so it stops for what the device has only opened, too.
 #[test]
 fn a_sync_stops_for_a_generation_below_the_highest_seen() {
     let (account, device) = joined();
     device.sync();
-    account.server.vault(&account.on_server, |vault| vault.generation = 9);
+    let password = made_up();
+    wrap_for(&account, &password, 9);
     assert_eq!(device.stops_for(), Some(StopReason::NeedsKey));
+    assert_eq!(highest(&device), 2, "that is what the server says");
+    open(&device, &password).unwrap();
+    assert_eq!(highest(&device), 9);
     account.server.vault(&account.on_server, |vault| vault.generation = 2);
     assert_eq!(device.stops_for(), Some(StopReason::LowerGeneration));
+}
+
+/// What a server says of the generation is only believed once a key has opened for it. Otherwise
+/// one reply that is wrong would stop the sync for good.
+#[test]
+fn one_reply_that_names_a_generation_far_ahead_stops_no_later_sync() {
+    let (account, device) = joined();
+    let newcomer = apart(account.server.another(&account.on_server));
+    device.write(&id(1), "One");
+    let password = made_up();
+    wrap_for(&account, &password, 2);
+    let name = |generation| account.server.vault(&account.on_server, |vault| vault.generation = generation);
+
+    name(1 << 40);
+    assert_eq!(device.stops_for(), Some(StopReason::NeedsKey));
+    assert_eq!(situation(&newcomer), Situation::NeedsKey);
+    // The wrapped key says itself which generation it's for
+    for device in [&device, &newcomer] {
+        assert!(matches!(open(device, &password), Err(SealedDataError::WrongPassword)));
+    }
+    assert_eq!((highest(&device), highest(&newcomer)), (2, 1));
+
+    name(2);
+    device.sync();
+    assert_eq!(account.note(&id(1)).unwrap().content, "One");
+    assert_eq!(situation(&newcomer), Situation::NeedsKey);
+    join(&newcomer, &open(&newcomer, &password).unwrap());
+    newcomer.sync();
+    assert_eq!((newcomer.text(&id(1)), highest(&newcomer)), ("One".to_string(), 2));
+}
+
+/// An account that was sealed once never goes back to the old format, whoever asks.
+#[test]
+fn an_account_that_was_sealed_is_no_old_one_again() {
+    let (account, device) = joined();
+    let newcomer = apart(account.server.another(&account.on_server));
+    assert_eq!((situation(&device), situation(&newcomer)), (Situation::Current, Situation::NeedsKey));
+    account.server.vault(&account.on_server, |vault| (vault.state, vault.generation) = (State::Legacy, 0));
+    assert_eq!((situation(&device), situation(&newcomer)), (Situation::LowerGeneration, Situation::LowerGeneration));
+    assert_eq!(highest(&newcomer), 1);
+    // One that has never heard of it can't know
+    assert_eq!(situation(&apart(account.server.another(&account.on_server))), Situation::NeedsUpgrade);
+}
+
+/// Nor is a generation believed that this device's own first key was never sent for.
+#[test]
+fn a_first_key_is_not_taken_for_a_generation_that_it_was_not_sent_for() {
+    let server = FakeServer::new();
+    let (device, password) = (apart(server.empty_account()), made_up());
+    stored(vault_of(&device).put_first_key(&password).unwrap());
+    server.vault(&device.account, |vault| vault.generation = 1 << 40);
+    assert_eq!(error_of(vault_of(&device).put_first_key(&password)), SealedSyncError::UnreadableReply);
+    assert_eq!(highest(&device), 1);
+    server.vault(&device.account, |vault| vault.generation = 1);
+    assert_eq!(stored(vault_of(&device).put_first_key(&password).unwrap()).generation, 1);
+}
+
+#[test]
+fn only_the_time_of_the_key_that_the_device_holds_is_kept() {
+    let (account, device) = joined();
+    device.sync();
+    let time = device.sealed().key_updated_at().unwrap();
+    assert!(time.is_some());
+    let held = crate::sealed_client::VaultRef { generation: 2, key_id: account.on_server.key_id.clone() };
+    for other in [
+        crate::sealed_client::VaultRef { generation: 3, ..held.clone() },
+        crate::sealed_client::VaultRef { key_id: super::server::KEY_ID.to_string(), ..held.clone() },
+    ] {
+        device.sealed().set_key_updated_at(&other, "another").unwrap();
+        assert_eq!(device.sealed().key_updated_at().unwrap(), time);
+    }
+    device.sealed().set_key_updated_at(&held, "another").unwrap();
+    assert_eq!(device.sealed().key_updated_at().unwrap().as_deref(), Some("another"));
 }
 
 #[test]
@@ -222,7 +323,7 @@ fn a_new_account_gets_its_first_key() {
     // Until it's joined with, the device knows it for its own. Any other device needs the password
     let reading = read(&device);
     assert_eq!(reading.situation, Situation::Committed);
-    let opened = open_account_key(&reading.vault.unwrap(), &password, &device.account.user_id).unwrap();
+    let opened = open(&device, &password).unwrap();
     assert_eq!((&opened.sync_key, opened.generation, &opened.key_id), (&key.sync_key, 1, &key.key_id));
     assert_eq!(situation(&apart(server.another(&device.account))), Situation::NeedsKey);
 
@@ -303,7 +404,7 @@ fn another_device_can_be_quicker_with_the_first_key() {
     assert_eq!(server.vault(&device.account, |vault| vault.key_id.clone()), theirs_id);
     assert_eq!(device.count("pending_key"), 0);
 
-    let key = open_account_key(&reading.vault.unwrap(), &password, &device.account.user_id).unwrap();
+    let key = open(&device, &password).unwrap();
     assert_eq!(key.sync_key, theirs);
     join(&device, &key);
     assert_eq!(situation(&device), Situation::Current);
@@ -352,12 +453,11 @@ fn a_wrapped_key_that_no_client_makes_is_not_opened() {
         ("another key than the vault names", another, &password, SealedDataError::Unreadable),
     ] {
         account.server.vault(&account.on_server, |vault| vault.wrap(&text));
-        let vault = read(&device).vault.unwrap();
-        let found = open_account_key(&vault, password, &user).unwrap_err();
+        let found = open(&device, password).unwrap_err();
         assert_eq!(std::mem::discriminant(&found), std::mem::discriminant(&expected), "{about}: {found}");
     }
     account.server.vault(&account.on_server, |vault| vault.wrap(&good));
-    assert_eq!(*open_account_key(&read(&device).vault.unwrap(), &password, &user).unwrap().sync_key, account.sync_key());
+    assert_eq!(*open(&device, &password).unwrap().sync_key, account.sync_key());
 }
 
 // ---------------------------------------------------------------- Another password
@@ -650,7 +750,7 @@ fn a_pending_key_follows_the_vault_to_another_key() {
 pub fn through_a_server(devices: [TestAccount; 8]) -> bool {
     let [one, two, lost, lost_too, quick, slow, legacy, legacy_too] = devices.map(apart);
     let key_there = |device: &Device, password: &str| {
-        open_account_key(&read(device).vault.unwrap(), password, &device.account.user_id).map(|key| key.key_id)
+        open(device, password).map(|key| key.key_id)
     };
 
     // A first key, and a second device that joins with it
@@ -659,7 +759,7 @@ pub fn through_a_server(devices: [TestAccount; 8]) -> bool {
     let key = stored(vault_of(&one).put_first_key(&first).unwrap());
     assert_eq!((situation(&one), situation(&two)), (Situation::Committed, Situation::NeedsKey));
     join(&one, &key);
-    join(&two, &open_account_key(&read(&two).vault.unwrap(), &first, &two.account.user_id).unwrap());
+    join(&two, &open(&two, &first).unwrap());
     assert_eq!((situation(&one), situation(&two)), (Situation::Current, Situation::Current));
 
     // A change of password that is stored and not sent goes with the sync

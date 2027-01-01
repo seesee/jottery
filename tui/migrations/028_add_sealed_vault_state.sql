@@ -23,9 +23,9 @@ ALTER TABLE notes ADD COLUMN brought INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE saved_searches ADD COLUMN brought INTEGER NOT NULL DEFAULT 0;
 
 -- What is known of each account, by its user id, whether or not this device is connected to it
--- now. It stays when the device leaves, and is in no backup. generation: the highest that was
--- ever seen, so that a server put back to before it is noticed. joined: this device has once
--- joined it.
+-- now. It stays when the device leaves, and is in no backup. generation: the highest that this
+-- device ever opened or wrote a key for, so that a server put back to before it is noticed, or 1
+-- if it has only heard that the account is sealed. joined: this device has once joined it.
 CREATE TABLE sealed_accounts (
     user_id TEXT PRIMARY KEY NOT NULL,
     generation INTEGER NOT NULL DEFAULT 0,

@@ -107,7 +107,8 @@ impl SealedSyncRepository<'_> {
         Ok(self.known_account(user_id)?.highest_generation)
     }
 
-    /// Remember a generation that a server named, unless a higher one was seen before.
+    /// Remember a generation that this device has checked itself, unless a higher one was seen
+    /// before. What a server only says it is doesn't count: the highest is never lowered.
     pub fn see_generation(&self, user_id: &str, generation: u64) -> Result<()> {
         self.conn.execute(
             "INSERT INTO sealed_accounts (user_id, generation) VALUES (?1, ?2)
