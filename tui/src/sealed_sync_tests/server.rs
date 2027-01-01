@@ -7,6 +7,7 @@ mod moving;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -295,6 +296,8 @@ struct Shared {
     before: Mutex<Option<Before>>,
     after: Mutex<Option<After>>,
     seen: Mutex<Vec<Seen>>,
+    /// Requests that have arrived, and whose answer isn't made yet
+    at_work: AtomicUsize,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -319,6 +322,7 @@ impl FakeServer {
             before: Mutex::default(),
             after: Mutex::default(),
             seen: Mutex::default(),
+            at_work: AtomicUsize::new(0),
         });
         let serving = shared.clone();
         std::thread::spawn(move || {
@@ -410,6 +414,11 @@ impl FakeServer {
         assert!(answer(&mut self.store(), late).status < 300);
     }
 
+    /// Whether it does nothing for a request that somebody doesn't wait for any more.
+    pub fn is_at_rest(&self) -> bool {
+        self.shared.at_work.load(Ordering::SeqCst) == 0
+    }
+
     /// Every request that arrived since this was last asked, in order
     pub fn seen(&self) -> Vec<Seen> {
         std::mem::take(&mut locked(&self.shared.seen))
@@ -429,12 +438,14 @@ fn serve(shared: &Shared, mut stream: TcpStream) {
             format: request.header("Jottery-Format").map(str::to_string),
             body: request.body,
         };
+        shared.at_work.fetch_add(1, Ordering::SeqCst);
         locked(&shared.seen).push(request.clone());
         let given = locked(&shared.before).as_mut().and_then(|before| before(&request));
         let mut answer = given.unwrap_or_else(|| answer(&mut locked(&shared.store), &request));
         if let Some(after) = locked(&shared.after).as_mut() {
             answer = after(&request, answer);
         }
+        shared.at_work.fetch_sub(1, Ordering::SeqCst);
         if !answer.write(&mut stream) {
             return;
         }

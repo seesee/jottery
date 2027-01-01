@@ -14,10 +14,13 @@ mod household;
 mod moves;
 mod texts;
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
+use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
 
 use self::household::Household;
+use super::device::{Account, Device};
 
 /// The same numbers for the same seed, so that a failure can be looked at
 pub struct Dice(u64);
@@ -38,31 +41,66 @@ type Counts = BTreeMap<String, usize>;
 
 const ACTS: usize = 40;
 
-/// A run that fails says what was done, in order.
-struct Telling(Rc<Household>);
-
-impl Drop for Telling {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            eprintln!("{}\n---", self.0.story());
-        }
-    }
-}
-
 /// `is_old`: the devices join an account that they have synced with version 1. `is_moving`: they move it themselves
-fn runs(seeds: std::ops::Range<u64>, is_old: bool, is_moving: bool) -> Counts {
-    let mut counts = Counts::new();
-    for seed in seeds {
-        let Telling(household) = &Telling(Household::new(seed, is_old, is_moving));
+fn runs(seeds: std::ops::Range<u64>, is_old: bool, is_moving: bool) {
+    let (counts, failed) = lives(seeds, |seed, household| {
+        let household = household.get_or_init(|| Household::new(seed, is_old, is_moving));
         for _ in 0..ACTS {
             household.go_on();
         }
         household.finish();
-        for (what, count) in household.counts() {
-            *counts.entry(what).or_default() += count;
+        household.counts()
+    });
+    println!("COUNTS {}", serde_json::to_string(&counts).unwrap());
+    println!("FAILED {}: {failed:?}", failed.len());
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Each of them, whatever becomes of the one before. Gives the seed and the reason of those that fail, and
+/// says what was done in them.
+fn lives(seeds: std::ops::Range<u64>, live: impl Fn(u64, &OnceCell<Rc<Household>>) -> Counts) -> (Counts, Vec<String>) {
+    let (mut counts, mut failed) = (Counts::new(), Vec::new());
+    for seed in seeds {
+        let household = OnceCell::new();
+        match std::panic::catch_unwind(AssertUnwindSafe(|| live(seed, &household))) {
+            Ok(more) => more.into_iter().for_each(|(what, count)| *counts.entry(what).or_default() += count),
+            Err(panicked) => {
+                // Whatever is to be done at the points of this life isn't for the next one
+                Device::at_no_points();
+                let reason = panicked.downcast_ref::<String>().map(String::as_str).or(panicked.downcast_ref::<&str>().copied());
+                eprintln!("{}\n---", household.get().map_or("before the first act".to_string(), |household| household.story()));
+                failed.push(format!("seed {seed}: {}", reason.unwrap_or("for no reason that can be read")));
+            }
         }
     }
-    counts
+    (counts, failed)
+}
+
+/// Without this a fault shows as the end of the whole program, with the results of all other tests, and
+/// nobody knows where to look.
+#[test]
+fn a_life_that_fails_inside_of_a_sync_is_named_with_its_reason_and_the_next_one_runs() {
+    let on_a_thread_that_ends = std::thread::spawn(|| {
+        lives(0..3, |seed, _| {
+            let device = Rc::new(Account::new().device());
+            if seed == 1 {
+                // It holds the device, as each life does
+                let at_point = device.clone();
+                Device::at_points(move |_| panic!("{} found something", at_point.account.generation));
+                device.sync();
+            }
+            Counts::from([("lived".to_string(), 1)])
+        })
+    });
+    let (counts, failed) = on_a_thread_that_ends.join().unwrap();
+    assert_eq!((counts["lived"], failed), (2, vec!["seed 1: 1 found something".to_string()]));
+
+    // Nor does it matter if something is still to be done as a thread ends
+    std::thread::spawn(|| {
+        let device = Rc::new(Account::new().device());
+        let at_point = device.clone();
+        Device::at_points(move |_| drop(at_point.link.clone()));
+    }).join().unwrap();
 }
 
 // A few of each kind for the suite. Whoever changes a rule runs some hundred more with `RANDOM_SEEDS`
@@ -87,21 +125,9 @@ fn devices_that_replace_the_key_agree_in_the_end() {
     runs(0..2, false, true);
 }
 
-/// Goes on after a seed that fails, and names all of those in the end.
 #[test]
 fn random_seeds() {
     let Ok(asked) = std::env::var("RANDOM_SEEDS") else { return };
     let (from, to) = asked.split_once('-').expect("RANDOM_SEEDS is from-to");
-    let (from, to): (u64, u64) = (from.parse().unwrap(), to.parse().unwrap());
-    let (is_old, is_moving) = (std::env::var("RANDOM_JOINING").is_ok(), std::env::var("RANDOM_MOVING").is_ok());
-    let (mut counts, mut failed) = (Counts::new(), Vec::new());
-    for seed in from..to {
-        match std::panic::catch_unwind(|| runs(seed..seed + 1, is_old, is_moving)) {
-            Ok(more) => more.into_iter().for_each(|(what, count)| *counts.entry(what).or_default() += count),
-            Err(_) => failed.push(seed),
-        }
-    }
-    println!("COUNTS {}", serde_json::to_string(&counts).unwrap());
-    println!("FAILED {} of {}: {failed:?}", failed.len(), to - from);
-    assert!(failed.is_empty(), "{failed:?}");
+    runs(from.parse().unwrap()..to.parse().unwrap(), std::env::var("RANDOM_JOINING").is_ok(), std::env::var("RANDOM_MOVING").is_ok());
 }

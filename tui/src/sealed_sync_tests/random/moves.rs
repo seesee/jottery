@@ -241,6 +241,7 @@ impl Household {
         let ask = Ask { purpose, password: password.clone(), new_password: new_password.clone(), take_over: true, agreed: Vec::new(), copy_notes: false };
         home.named.borrow_mut().is_moving = true;
         let outcome = ask.at(&home.device, &Clockwork::default(), &mut |_| {});
+        self.check_server_is_at_rest();
         home.named.borrow_mut().is_moving = false;
         home.is_syncing.set(false);
         Device::at_no_points();

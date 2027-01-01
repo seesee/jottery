@@ -500,6 +500,7 @@ impl Household {
         let was_syncing = home.is_syncing.replace(true);
         let begun = self.comebacks.borrow_mut().now();
         let outcome = self.sync_or_join(home);
+        self.check_server_is_at_rest();
         home.is_syncing.set(was_syncing);
         Device::at_no_points();
         let may_stop = kind >= 5 || self.is_offline.get();
@@ -558,6 +559,12 @@ impl Household {
             .flat_map(|(note, text)| numbers_in(&text).into_iter().map(move |number| (note.clone(), number))).collect()
     }
 
+    /// A life that went on while the server still does something for a request that was stopped would be another
+    /// one each time.
+    pub fn check_server_is_at_rest(&self) {
+        assert!(self.account().server.is_at_rest(), "the server still makes an answer that nobody waits for");
+    }
+
     /// Today's sync. What that loses is seen when the account is moved.
     fn sync_as_ever(&self, home: &Home, is_random: bool) {
         let nth = is_random.then(|| self.throw(16)).filter(|nth| *nth < 4);
@@ -574,6 +581,7 @@ impl Household {
         let Device { key, link, .. } = &home.device;
         let begun = self.comebacks.borrow_mut().now();
         let synced = sync_vault(home.device.conn(), &CryptoService::new(), key, false, &|_| {}, link, std::time::Instant::now());
+        self.check_server_is_at_rest();
         self.account().server.behave();
         if synced.is_ok() {
             self.comebacks.borrow_mut().has_synced(home, begun);

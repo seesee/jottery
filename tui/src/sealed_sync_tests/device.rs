@@ -396,8 +396,10 @@ impl Device {
     }
 
     pub fn at_no_points() {
-        // One that fails at a point is still in it as it is cleared away
-        AT_POINT.with(|at| at.try_borrow_mut().map(|mut at| *at = None).ok());
+        // What is done there can hold a device, which comes here again as it goes. So it goes after it was taken
+        // out, and at the end of a thread there may be nothing left to take it out of
+        let act = AT_POINT.try_with(|at| at.try_borrow_mut().ok().and_then(|mut at| at.take()));
+        drop(act);
     }
 
     /// The same once, when what the server answered to a request like this is about to be stored
