@@ -68,13 +68,15 @@ interface Typed {
    * a version as its editor closes, so there is none of a sitting that ended
    * with the app, or of one that still goes on at another device.
    */
-  overLater?: 'a sitting that the app ended' | 'another device\'s sitting';
+  overLater?: 'a sitting that the app ended' | 'another device\'s sitting' | 'a version that went with a lost device';
   /** The notes that had it in their history on some device. Nothing may take it out again but their deletion */
   inHistoryOf: Set<string>;
   /** Its note went from the device where it was typed, and was the note's text there, without anybody there deleting it */
   isTaken: boolean;
   /** The same by a deletion from before that device joined: it beats an older change that whoever deleted the note never saw, in version 1 and as it joins */
   isTakenBefore?: boolean;
+  /** It was nowhere any more when the account was moved */
+  isLostBefore?: boolean;
   /** Its note was deleted for good by somebody who had it in front of them */
   isDeleted: boolean;
   /** The notes that were deleted for good by somebody who had it in front of them there */
@@ -231,8 +233,17 @@ export class Household {
     await this.leaveEditor();
     this.say('moves the account');
     await this.syncInPeace();
+    await this.excuseTexts();
     await this.old!.moveInto(this.server, this.device.account, this.keys);
     await this.syncInPeace();
+  }
+
+  /** What is nowhere by now was lost in version 1, whose server takes a flag set on a note's first revision for newer than an edit that it never saw */
+  private async excuseTexts(): Promise<void> {
+    const { device } = this;
+    const all = [await this.everyText(), ...this.devices.map(({ editor }) => editor?.held.content)].join('\n');
+    await this.use(device);
+    for (const typed of this.typed) if (!all.includes(typed.mark)) typed.isLostBefore = true;
   }
 
   /** What a sync is at a device that hasn't joined: version 1's, or as soon as the account was moved, joining */
@@ -637,8 +648,9 @@ export class Household {
   }
 
   /** Why no version was made of a text by now. No reason, and it has to be somewhere */
-  private whyWithoutVersion({ mark, by, isCutOff }: Typed): Typed['overLater'] {
+  private whyWithoutVersion({ mark, by, isCutOff, isHistoryLeft }: Typed): Typed['overLater'] {
     if (isCutOff) return 'a sitting that the app ended';
+    if (isHistoryLeft) return 'a version that went with a lost device';
     const isOpenElsewhere = this.devices.some(({ name, editor }) => name === by && editor !== this.device.editor && editor?.held.content.includes(mark));
     return isOpenElsewhere ? 'another device\'s sitting' : undefined;
   }
@@ -814,7 +826,11 @@ export class Household {
     await this.use(device);
     for (const typed of this.typed) {
       if (here.includes(typed.mark) && !elsewhere.includes(typed.mark)) typed.isLeft = true;
-      if (historyHere.includes(typed.mark) && !history.includes(typed.mark)) typed.isHistoryLeft = true;
+      if (historyHere.includes(typed.mark) && !history.includes(typed.mark)) {
+        typed.isHistoryLeft = true;
+        // It may be in the note still, as one that no history had
+        typed.inHistoryOf.clear();
+      }
     }
     for (const id of stored) if (!files.has(id)) this.leftFiles.add(id);
   }
@@ -957,6 +973,10 @@ export class Household {
     const there = await this.onServer();
     const lost: string[] = [];
     for (const typed of this.typed) {
+      if (typed.isLostBefore) {
+        if (!typed.isDeleted && !typed.isTypedOver && !typed.isUnsaved && !typed.isLeft) Household.count('a text that version 1 lost');
+        continue;
+      }
       // A history goes with its note, also if the note is back. Nothing else takes a text out of one
       const isWithNote = [...typed.inHistoryOf].every(id => this.deleted.has(id));
       if (!isWithNote && !typed.isHistoryLeft && !history.includes(typed.mark)) {
