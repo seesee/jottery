@@ -7,7 +7,7 @@ use serde_json::json;
 
 use super::*;
 use crate::repository::sealed_move::LeftReason;
-use crate::sealed_sync::run::Point;
+use crate::sealed_sync::run::{Point, StopReason};
 use crate::sealed_sync_tests::device::{id, note_body, Device};
 use crate::sealed_sync_tests::server::{Answer, WireItem};
 
@@ -71,6 +71,22 @@ fn what_has_changed_since_the_user_saw_it_is_asked_about_again() {
     let titles: Vec<_> = last.iter().map(|item| item.title.as_deref().unwrap()).collect();
     assert_eq!(titles, ["more", "third"]);
     assert_eq!(assert_done(&world.device, &world.ask().agreeing(&last).by(&world.device)).0, 2);
+}
+
+/// Otherwise nobody hears of it any more: the account has moved, and the list is gone.
+#[test]
+fn what_was_left_behind_is_counted_when_the_commit_is_found_again() {
+    let world = OldWorld::new();
+    world.there("note", &id(1), "", json!({ "content": "nonsense" }));
+    let left = left_of(world.ask().by(&world.device));
+    let mut is_made = false;
+    world.server.after(move |seen, answer| {
+        is_made |= seen.is(COMMIT);
+        if is_made { Answer::lost() } else { answer }
+    });
+    assert_eq!(stop_of(&world.ask().agreeing(&left).by(&world.device)), (MoveStop::Sync(StopReason::Offline), true));
+    world.server.behave();
+    assert_eq!(assert_done(&world.device, &world.ask().by(&world.device)), (1, false));
 }
 
 #[test]

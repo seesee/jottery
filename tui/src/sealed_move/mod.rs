@@ -15,6 +15,7 @@ mod copies;
 mod sending;
 mod source;
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -227,6 +228,7 @@ pub enum MoveResult {
     SwitchedOff,
     SyncIsRunning,
     /// `may_be_done`: the commit was sent, and nothing says yet what came of it. Call this again, and it finds out
+    /// Then the reason can also be one that has a result of its own, such as `OverQuota`, which would deny it
     Stopped { reason: MoveStop, retry_after: Option<Duration>, error: Option<anyhow::Error>, may_be_done: bool },
 }
 
@@ -347,6 +349,9 @@ struct Run<'a, 'e> {
     envelope: Option<Envelope>,
     /// The new key wrapped with that password, once in a call
     wrapped: Option<(VaultRef, String)>,
+    /// A commit was sent, and what came of it isn't known, or its answer isn't borne out yet. Until the vault
+    /// was read and is as it was before
+    may_be_done: Rc<Cell<bool>>,
 }
 
 /// The pending key, which everything that is sent is sealed under
@@ -389,7 +394,10 @@ pub fn run_move(joiner: &Joiner<'_>, request: &MoveRequest<'_>, pace: &dyn Pace,
         Err(end) => return MoveOutcome { result: answer(joiner, end), copied_notes: Vec::new() },
     };
     let result = run.prepare().and_then(|()| match lock::alone(joiner.conn) {
-        Some(turn) => run.take_turn(&turn),
+        Some(turn) => {
+            let ended = run.take_turn(&turn);
+            run.settled(&turn, ended)
+        }
         None => Ok(MoveResult::SyncIsRunning),
     });
     let copied_notes = std::mem::take(&mut run.copied_notes);
@@ -438,7 +446,7 @@ impl<'a, 'e> Run<'a, 'e> {
         Ok(Self {
             joiner, request, pace, on_event, account: Rc::new(account), sure: Rc::new(sure), user_id, failures: 0, present: None,
             progress: Progress::default(), told_at: None, active_at: pace.now(), copied_notes: Vec::new(), copied: HashMap::new(),
-            envelope: None, wrapped: None,
+            envelope: None, wrapped: None, may_be_done: Rc::default(),
         })
     }
 
@@ -492,7 +500,9 @@ impl<'a, 'e> Run<'a, 'e> {
     // ------------------------------------------------------------ Whether this device can
 
     fn read_account(&mut self) -> Ended<Reading> {
-        self.ask(|account| account.read_situation())
+        let found = self.ask(|account| account.read_situation())?;
+        self.has_moved(&found);
+        Ok(found)
     }
 
     /// Before this device's turn: the password is right, and as little as possible of its own is still to
@@ -687,7 +697,8 @@ impl<'a, 'e> Run<'a, 'e> {
             // Before anything is thrown away or started, also after a move that was lost
             let found = self.read_account()?;
             if found.situation == Situation::Committed {
-                return self.finish(turn, &found, 0, commit::Commit::FoundAgain);
+                let commit = if self.may_be_done.get() { commit::Commit::Own } else { commit::Commit::FoundAgain };
+                return self.finish(turn, &found, commit);
             }
             let record = self.record()?;
             let misfit = misfit(self.request.purpose, found.situation);

@@ -1,6 +1,6 @@
 //! A server that refuses what a move sends, or can't be had
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,7 +11,7 @@ use super::*;
 use crate::repository::sealed_move::LeftReason;
 use crate::sealed_sync::run::StopReason;
 use crate::sealed_sync_tests::device::{id, note_body};
-use crate::sealed_sync_tests::server::Answer;
+use crate::sealed_sync_tests::server::{Answer, Seen};
 
 #[test]
 fn a_server_that_lets_nobody_go_on_says_why() {
@@ -245,4 +245,81 @@ fn the_user_is_told_how_far_it_is_four_times_a_second_at_most() {
     let last = slow.last().unwrap();
     assert_eq!((last.read, last.of, last.sent), (30, Some(30), 30));
     assert!(slow.windows(2).all(|two| two[0].read <= two[1].read));
+}
+
+// ---------------------------------------------------------------- What may have gone through is never denied
+
+/// Lose the reply to the first commit, and answer what comes after that like this. `is_made`: the server has made it
+fn once_a_reply_was_lost(server: &FakeServer, is_made: bool, mut then: impl FnMut(&Seen) -> Option<Answer> + Send + 'static) {
+    let is_sent = Arc::new(AtomicBool::new(false));
+    let sent = is_sent.clone();
+    server.before(move |seen| {
+        if sent.load(Ordering::SeqCst) {
+            return then(seen);
+        }
+        (!is_made && seen.is(COMMIT)).then(|| {
+            sent.store(true, Ordering::SeqCst);
+            Answer::lost()
+        })
+    });
+    server.after(move |seen, answer| if seen.is(COMMIT) && !is_sent.swap(true, Ordering::SeqCst) { Answer::lost() } else { answer });
+}
+
+#[test]
+fn nobody_is_told_that_nothing_came_of_a_commit_that_may_have_gone_through() {
+    let cases: [(&str, fn() -> Answer, StopReason); 7] = [
+        ("revoked", || Answer::refused(401), StopReason::Revoked),
+        ("switched off", || Answer::coded(403, "sealed_sync_off"), StopReason::SwitchedOff),
+        ("no room", || Answer::coded(507, "storage_quota_exceeded"), StopReason::OverQuota),
+        ("400", || Answer::refused(400), StopReason::UnreadableReply),
+        ("404", || Answer::refused(404), StopReason::UnreadableReply),
+        ("changed", || Answer::coded(409, "copy_changed"), StopReason::Offline),
+        ("lost move", || Answer::coded(409, "move_lost"), StopReason::Offline),
+    ];
+    for purpose in PURPOSES {
+        for (name, again, reason) in cases {
+            let mut world = Either::new(purpose);
+            world.start();
+            // The vault can't be read by then, so nothing says what came of the first. A 401 or a 404 is believed
+            // only if the next request gets one too
+            once_a_reply_was_lost(&world.server, true, move |seen| {
+                Some(if seen.is(COMMIT) || ["revoked", "404"].contains(&name) { again() } else { Answer::lost() })
+            });
+            let outcome = world.run();
+            assert!(world.is_moved(), "{purpose:?} {name}");
+            assert_eq!(stop_of(&outcome), (MoveStop::Sync(reason), true), "{purpose:?} {name}");
+            world.restart();
+            world.end(name);
+        }
+
+        // Somebody has replaced the key by then, so that the account has one that this device never made
+        let mut world = Either::new(purpose);
+        world.start();
+        let (server, on_server) = (world.server.clone(), world.device.account.clone());
+        once_a_reply_was_lost(&world.server, true, move |seen| {
+            server.vault(&on_server, |vault| {
+                if !vault.key_id.starts_with("another") {
+                    (vault.key_id, vault.generation) = ("anotherAAAAAAAAAAAAAAA".to_string(), vault.generation + 1);
+                }
+            });
+            seen.is(COMMIT).then(|| Answer::coded(409, "move_lost"))
+        });
+        assert_eq!(stop_of(&world.run()), (MoveStop::Sync(StopReason::NeedsKey), true), "{purpose:?}");
+
+        // The database fails just after the server has confirmed it
+        world.start();
+        world.device.once_answered(&world.server, COMMIT, |vault| {
+            vault.app.db.as_ref().unwrap().connection().execute("UPDATE pending_key SET generation = 'damaged'", []).unwrap();
+        });
+        let outcome = world.run();
+        assert!(world.is_moved());
+        assert_eq!(stop_of(&outcome), (MoveStop::Sync(StopReason::Failed), true), "{purpose:?}");
+
+        // What is known to have come to nothing is said as ever
+        world.restart();
+        world.start();
+        once_a_reply_was_lost(&world.server, false, |seen| seen.is(COMMIT).then(|| Answer::coded(507, "storage_quota_exceeded")));
+        assert!(matches!(world.run().result, MoveResult::OverQuota { .. }), "{purpose:?}");
+        assert!(!world.is_moved());
+    }
 }

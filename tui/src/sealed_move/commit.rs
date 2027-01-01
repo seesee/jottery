@@ -88,16 +88,21 @@ impl Moving<'_, '_, '_> {
                 read_up_to: &self.cursor,
                 left_behind: &left_behind,
             };
-            let sure = self.run.sure.clone();
-            let end = match self.run.ask_by(&sure, |account| Ok(account.client.commit_move(&commit)?)) {
+            let (sure, may_be_done) = (self.run.sure.clone(), self.run.may_be_done.clone());
+            let end = match self.run.ask_by(&sure, |account| {
+                let answer = account.client.commit_move(&commit);
+                if answer.as_ref().map_or_else(|error| !is_refusal(*error), |answer| matches!(answer, Committed::Done(..))) {
+                    may_be_done.set(true);
+                }
+                Ok(answer?)
+            }) {
                 Ok(Committed::Done(..)) => {
                     // To believe this would be to join with a key that the account doesn't have
-                    let found = self.run.ask_by(&sure, |account| account.read_situation()).map_err(unsure)?;
-                    if found.situation != Situation::Committed {
-                        return Err(End::stopped(MoveStop::NotCommitted));
+                    let found = self.run.ask_by(&sure, |account| account.read_situation())?;
+                    if self.run.has_moved(&found) {
+                        return self.run.finish(turn, &found, Commit::Confirmed);
                     }
-                    self.run.tell(true);
-                    return self.run.finish(turn, &found, left.len(), Commit::Confirmed);
+                    return Err(End::stopped(MoveStop::NotCommitted));
                 }
                 Ok(Committed::Lacks(absent)) => {
                     refused_again(MoveStop::CopyIncomplete)?;
@@ -107,17 +112,6 @@ impl Moving<'_, '_, '_> {
                 Err(end) => end,
             };
             match end.answer().filter(|error| is_refusal(*error)) {
-                None => {
-                    // The vault says more, if it can be had: nobody is to be told that nothing came of it if something did
-                    let Ok(found) = sure.require_sync_on().and_then(|()| sure.read_situation()) else {
-                        return Err(unsure(end));
-                    };
-                    if found.situation != Situation::Committed {
-                        return Err(end);
-                    }
-                    self.run.tell(true);
-                    return self.run.finish(turn, &found, left.len(), Commit::Own);
-                }
                 Some(SealedSyncError::CopyChanged) => {
                     refused_again(MoveStop::KeepsChanging)?;
                     changed_at = Some(self.cursor.clone());
@@ -128,7 +122,7 @@ impl Moving<'_, '_, '_> {
                 }
                 Some(SealedSyncError::CopyIncomplete) => refused_again(MoveStop::CopyIncomplete)?,
                 Some(SealedSyncError::TooLarge) if !left.is_empty() => return Err(End::stopped(MoveStop::TooMuchLeft)),
-                Some(_) => return Err(end),
+                _ => return Err(end),
             }
         }
     }
@@ -225,23 +219,53 @@ fn is_refusal(error: SealedSyncError) -> bool {
     !error.may_have_taken_effect() && !super::is_retried(error)
 }
 
-/// What ended a move whose commit was sent, with the word that it may have gone through
-fn unsure(end: End) -> End {
-    match end {
+/// What ended a move, with the word that it may have gone through. None if that can't be said of it: it asks for something
+fn unsure(end: End) -> Option<MoveResult> {
+    let (reason, retry_after, error) = match end {
+        End::Said(result) => match *result {
+            MoveResult::Stopped { reason, retry_after, error, .. } => (reason, retry_after, error),
+            _ => return None,
+        },
         End::Error(error) => {
             let SyncStopped { reason, retry_after } = stop_for(&error);
-            End::said(MoveResult::Stopped { reason: MoveStop::Sync(reason), retry_after, error: Some(error), may_be_done: true })
+            (MoveStop::Sync(reason), retry_after, Some(error))
         }
-        said => said,
-    }
+    };
+    Some(MoveResult::Stopped { reason, retry_after, error, may_be_done: true })
 }
 
 // ---------------------------------------------------------------- Once it is committed
 
 impl Run<'_, '_> {
+    /// Whether the vault says that the move went through. If it's as it was before, nothing came of any commit.
+    pub(super) fn has_moved(&self, found: &Reading) -> bool {
+        if super::misfit(self.request.purpose, found.situation).is_none() {
+            self.may_be_done.set(false);
+        }
+        found.situation == Situation::Committed
+    }
+
+    /// Nobody is told that nothing came of a commit if something may have. The vault says more, if it can be had
+    pub(super) fn settled(&mut self, turn: &SyncLock, ended: Ended<MoveResult>) -> Ended<MoveResult> {
+        if !self.may_be_done.get() || matches!(ended, Ok(MoveResult::Done { .. })) {
+            return ended;
+        }
+        let sure = self.sure.clone();
+        let why = match sure.require_sync_on().and_then(|()| sure.read_situation()) {
+            Ok(found) if self.has_moved(&found) => match self.finish(turn, &found, Commit::Own) {
+                Ok(done) => return Ok(done),
+                Err(end) => end,
+            },
+            Ok(_) if !self.may_be_done.get() => return ended,
+            Ok(found) => End::stopped(super::misfit(self.request.purpose, found.situation).unwrap_or(MoveStop::NotCommitted)),
+            Err(error) => End::Error(error),
+        };
+        unsure(ended.map_or_else(|end| end, End::said)).or_else(|| unsure(why)).map_or_else(|| Err(End::stopped(MoveStop::NotCommitted)), Ok)
+    }
+
     /// The account has the key that this device made. Nothing is given up from here on: the key is tried
     /// with the password, and this device joins with it. Whatever keeps it from that, the account has moved.
-    pub(super) fn finish(&mut self, turn: &SyncLock, found: &Reading, left_behind: usize, commit: Commit) -> Ended<MoveResult> {
+    pub(super) fn finish(&mut self, turn: &SyncLock, found: &Reading, commit: Commit) -> Ended<MoveResult> {
         let (Some(vault), Some(own)) = (&found.vault, self.sealed().vault_to_come()?) else {
             return Err(SealedSyncError::UnreadableReply.into());
         };
@@ -251,6 +275,11 @@ impl Run<'_, '_> {
         if vault.generation != own.generation {
             return Err(SealedSyncError::UnreadableReply.into());
         }
+        if commit != Commit::FoundAgain {
+            self.tell(true);
+        }
+        // Joining forgets them
+        let left_behind = self.sealed().left_rows()?.len();
         let record = self.record()?.filter(|record| record.purpose == KeyPurpose::Replace && commit != Commit::Confirmed);
         let may_hold_old_copies = record.is_some_and(|record| !self.commit_again(&record.move_id, &own, &key.wrapped_key));
         let join = self.join_moved(turn, found, &own, commit).unwrap_or_else(|end| {
