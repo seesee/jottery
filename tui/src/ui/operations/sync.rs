@@ -509,6 +509,12 @@ fn decrypt_tags(crypto: &CryptoService, key: &[u8; 32], tags: &[String]) -> Vec<
         .collect()
 }
 
+/// The same, or an error if one of them can't be read: without it, a note would lose it everywhere.
+fn read_all_tags(crypto: &CryptoService, key: &[u8; 32], tags: &[String]) -> Result<Vec<String>> {
+    let read: Result<Vec<_>> = tags.iter().map(|entry| read_tags(crypto, key, entry)).collect();
+    Ok(read.context("Some of the server's tags can't be read")?.concat())
+}
+
 /// The tags in one entry. Blank ones say nothing and are left out.
 fn read_tags(crypto: &CryptoService, key: &[u8; 32], entry: &str) -> Result<Vec<String>> {
     let encrypted: EncryptedData = serde_json::from_str(entry)?;
@@ -1369,7 +1375,7 @@ fn legacy_decide_pull(local: &Note, remote: &SyncNote, force: bool) -> LegacyPul
 struct Applied {
     changed: bool,
     conflict: bool,
-    unreadable_attachments: usize,
+    unreadable_parts: usize,
 }
 
 /// Replace a local note with what the server sent.
@@ -1382,9 +1388,10 @@ fn take_remote_note(
 ) -> Result<()> {
     let run = page.run;
 
-    // Decrypt first: a note that can't be read leaves this device's copy alone
+    // Decrypt first: a note that can't be read, or its tags, leaves this device's copy alone
     let encrypted_content: EncryptedData = serde_json::from_str(&remote_note.content)?;
     let decrypted_content = run.crypto.decrypt_text(&encrypted_content, run.key)?;
+    let tags = read_all_tags(run.crypto, run.key, &remote_note.tags)?;
 
     // A reference that couldn't be read keeps what this device knew about it
     if unreadable > 0 {
@@ -1409,7 +1416,7 @@ fn take_remote_note(
     }
 
     local_note.content = decrypted_content;
-    local_note.tags = decrypt_tags(run.crypto, run.key, &remote_note.tags);
+    local_note.tags = tags;
     local_note.attachments = attachments;
     local_note.attachments_complete = complete;
     local_note.modified_at = *remote_note.modified_at;
@@ -1494,11 +1501,12 @@ fn apply_remote_note(page: &PullPage<'_>, remote_note: SyncNote) -> Result<Appli
     if !remote_note.deleted {
         run.note_repo().forget_held_deletion(&remote_note.id)?;
     }
-    let mut applied = Applied { unreadable_attachments: unreadable, ..Default::default() };
+    let mut applied = Applied { unreadable_parts: unreadable, ..Default::default() };
 
     let Some(local_note) = run.note_repo().get(&remote_note.id, run.key)? else {
         create_remote_note(page, &remote_note, attachments)?;
         applied.changed = true;
+        applied.unreadable_parts += remote_note.tags.iter().filter(|entry| read_tags(run.crypto, run.key, entry).is_err()).count();
         return Ok(applied);
     };
 
@@ -1895,7 +1903,7 @@ fn pull_changes(run: &Run<'_>, metadata: &mut SyncMetadata, force: bool, outcome
                     Ok(applied) => {
                         outcome.synced += applied.changed as usize;
                         outcome.rejected += applied.conflict as usize;
-                        outcome.skipped += applied.unreadable_attachments;
+                        outcome.skipped += applied.unreadable_parts;
                     }
                     Err(e) => {
                         tracing::warn!("Skipping note {note_id} from the server: {e}");
@@ -2590,11 +2598,7 @@ pub(crate) fn servers_side(crypto: &CryptoService, key: &[u8; 32], conflict: &Co
         return Ok(None);
     }
     let content = crypto.decrypt_text(&serde_json::from_str(&conflict.server_content)?, key)?;
-    let tags = conflict.server_tags.iter()
-        .map(|entry| read_tags(crypto, key, entry))
-        .collect::<Result<Vec<_>>>()
-        .context("Some of the server's tags can't be read")?
-        .concat();
+    let tags = read_all_tags(crypto, key, &conflict.server_tags)?;
     let (attachments, complete) = server_attachments(crypto, key, conflict);
     if !complete {
         anyhow::bail!("Some of the server's attachments can't be read");
@@ -3606,6 +3610,62 @@ mod tests {
         assert_eq!(outcome.synced, 3);
         assert_eq!(outcome.skipped, 1);
         assert_eq!(stored_note_count(&app), 3);
+    }
+
+    /// The server can have a copy under another key: it's damaged, or another device had the wrong one.
+    #[test]
+    fn a_copy_that_cannot_be_read_takes_nothing_from_the_note_here() {
+        let crypto = CryptoService::new();
+        let other_key = crypto.generate_master_key();
+        let elsewhere = |text: &str| json!(serde_json::to_string(&crypto.encrypt_text(text, &other_key).unwrap()).unwrap());
+        let cases = [
+            ("its text", json!({ "content": elsewhere("Elsewhere") })),
+            ("its only tag", json!({ "tags": [elsewhere("\"work\"")] })),
+            ("one of its tags", json!({ "tags": [encrypted("\"home\""), elsewhere("\"work\"")] })),
+            ("a tag that is no ciphertext", json!({ "tags": ["work"] })),
+        ];
+        for force in [false, true] {
+            for (name, unreadable) in &cases {
+                let mut note = remote_notes(1).remove(0);
+                note["tags"] = json!([encrypted("\"home\"")]);
+                let server = StubServer::start(vec![note.clone()], vec![]);
+                let mut app = app_connected_to(&server.endpoint);
+                perform_sync(&mut app, false).unwrap();
+                let before = NoteRepository::new(app.db.as_ref().unwrap().connection()).get(&note_id(0), key()).unwrap().unwrap();
+                assert_eq!((before.content.as_str(), before.tags.as_slice()), ("Note 0", ["home".to_string()].as_slice()));
+
+                note["modifiedAt"] = json!("2021-01-01T00:00:00Z");
+                note["version"] = json!(2);
+                note["content"] = json!(encrypted("A newer text"));
+                for (field, value) in unreadable.as_object().unwrap() {
+                    note[field] = value.clone();
+                }
+                let server = StubServer::start(vec![note], vec![]);
+                let db = app.db.as_ref().unwrap().connection();
+                let metadata = SyncMetadata { sync_endpoint: server.endpoint.clone(), ..sync_metadata(&app) };
+                SyncRepository::new(db).update_metadata(&metadata).unwrap();
+                let outcome = perform_sync(&mut app, force).unwrap();
+
+                let after = NoteRepository::new(app.db.as_ref().unwrap().connection()).get(&note_id(0), key()).unwrap().unwrap();
+                assert_eq!((&after.content, &after.tags, after.modified_at), (&before.content, &before.tags, before.modified_at), "{name}, force: {force}");
+                assert_eq!((outcome.skipped, outcome.synced), (1, 0), "{name}, force: {force}");
+            }
+        }
+    }
+
+    /// Without its tags it's still better than no note, but nobody is told that all is well.
+    #[test]
+    fn a_new_note_whose_tags_cannot_be_read_arrives_and_is_counted() {
+        let mut notes = remote_notes(1);
+        notes[0]["tags"] = json!([encrypted("\"home\""), "work"]);
+        let server = StubServer::start(notes, vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+
+        let outcome = perform_sync(&mut app, false).unwrap();
+
+        let stored = NoteRepository::new(app.db.as_ref().unwrap().connection()).get(&note_id(0), key()).unwrap().unwrap();
+        assert_eq!((stored.content.as_str(), stored.tags), ("Note 0", vec!["home".to_string()]));
+        assert_eq!((outcome.synced, outcome.skipped), (1, 1));
     }
 
     /// A note that fails serde used to fail the whole response, so nothing on the page
