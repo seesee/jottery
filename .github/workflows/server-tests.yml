@@ -30,6 +30,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: server
+          save-if: ${{ github.ref == 'refs/heads/main' }}  # See rust-caches.yml
 
       # --no-fail-fast so one failing target doesn't hide the others
       - name: Run tests
@@ -39,9 +40,9 @@ jobs:
   # Fails the run on any finding, in tests and benches too (--all-targets).
   clippy:
     name: Clippy
-    # Pull requests only. The compiler is pinned, so a tag can't meet a lint its
-    # pull request didn't.
-    if: github.event_name == 'pull_request'
+    # Not for a tag. The compiler is pinned, so it can't meet a lint its pull
+    # request didn't. On main it fills the cache (rust-caches.yml).
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -55,6 +56,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: server
+          save-if: ${{ github.ref == 'refs/heads/main' }}  # See rust-caches.yml
           key: clippy
 
       # For the compiler rust-toolchain.toml names, which running rustup here installs

@@ -74,7 +74,11 @@ RUN npm run build
 # has one compiler. scripts/check-rust-toolchain.sh checks both.
 # bookworm, to match the runtime image below: a newer distribution's glibc would stop
 # the binaries starting there.
-FROM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS chef
+#
+# Like the Node stages, these run on the build machine's own architecture, and
+# cross-compile for the image's: under emulation the same work took 30 minutes with
+# a build cache and over two hours without.
+FROM --platform=$BUILDPLATFORM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS chef
 WORKDIR /app
 # Pinned, with its lock file, so that a release can be rebuilt. Dependabot can't see
 # this version: scripts/check-tool-pins.py reports when it falls behind.
@@ -95,13 +99,37 @@ WORKDIR /app/server
 # Tell SQLx to run in offline mode during compile
 ENV SQLX_OFFLINE=true
 
+# Each platform's Rust target, and the C compiler that builds SQLite and links. The
+# build machine's own compiler already has its platform's name; the others come from
+# Debian, for the same glibc as the runtime image.
+ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+    CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc
+ARG TARGETPLATFORM
+RUN set -e; \
+    case "$TARGETPLATFORM" in \
+      linux/amd64)  target=x86_64-unknown-linux-gnu;      arch=amd64 ;; \
+      linux/arm64*) target=aarch64-unknown-linux-gnu;     arch=arm64 ;; \
+      linux/arm/v7) target=armv7-unknown-linux-gnueabihf; arch=armhf ;; \
+      *) echo "Jottery has no build for $TARGETPLATFORM" >&2; exit 1 ;; \
+    esac; \
+    echo "$target" > /rust-target; \
+    rustup target add "$target"; \
+    if [ "$arch" != "$(dpkg --print-architecture)" ]; then \
+      apt-get update; \
+      apt-get install -y --no-install-recommends "crossbuild-essential-$arch"; \
+      rm -rf /var/lib/apt/lists/*; \
+    fi
+
 # Copy the recipe and build dependencies (this layer will be cached)
 COPY --from=planner /app/server/recipe.json recipe.json
-RUN cargo chef cook --release --locked --recipe-path recipe.json
+RUN cargo chef cook --release --locked --target "$(cat /rust-target)" --recipe-path recipe.json
 
 # Now copy the actual source code and build
 COPY server/ .
-RUN cargo build --release --locked --bin jottery-server --bin jottery-admin
+RUN cargo build --release --locked --target "$(cat /rust-target)" --bin jottery-server --bin jottery-admin \
+    && mkdir /out \
+    && cp "target/$(cat /rust-target)/release/jottery-server" "target/$(cat /rust-target)/release/jottery-admin" /out/
 
 # -----------------------------
 # Stage 4: Caddy, the only component that faces the internet
@@ -141,9 +169,9 @@ RUN groupadd --gid 10001 jottery \
 # Copy server + web client + admin dashboard
 # -----------------------------
 COPY --from=caddy          /tmp/caddy /usr/bin/caddy
-COPY --from=server-builder /app/server/target/release/jottery-server /usr/local/bin/jottery-server
+COPY --from=server-builder /out/jottery-server /usr/local/bin/jottery-server
 # The supported way back in if the dashboard can't be used: see "Recovering access" in the README
-COPY --from=server-builder /app/server/target/release/jottery-admin /usr/local/bin/jottery-admin
+COPY --from=server-builder /out/jottery-admin /usr/local/bin/jottery-admin
 COPY --from=web-builder    /app/dist ./dist
 # /app/admin/dist: where the server, compiled in /app/server, looks for it (see
 # server-builder)

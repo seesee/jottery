@@ -20,7 +20,7 @@ channel() {
 
 server=$(channel server/rust-toolchain.toml)
 tui=$(channel tui/rust-toolchain.toml)
-image=$(sed -n 's/^FROM rust:\([^@ ]*\).*/\1/p' Dockerfile)
+image=$(sed -n 's/^FROM \(--platform=[^ ]* \)\{0,1\}rust:\([^@ ]*\).*/\2/p' Dockerfile)
 image=${image%%-*}  # 1.100.1-bookworm is Rust 1.100.1
 
 if [[ -z "$server" || -z "$tui" || -z "$image" ]]; then

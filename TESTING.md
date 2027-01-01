@@ -41,7 +41,7 @@ npx playwright test e2e/smoke.spec.ts
 npx playwright test --headed
 ```
 
-The suite starts the web client's dev server on 5173 and the dashboard's on 5174 itself (move them with `E2E_WEB_PORT` and `E2E_ADMIN_PORT`). It needs no sync server: the specs that sync mock the server's responses. CI runs Chromium only, split over three jobs (`--shard`); set `FULL_MATRIX=1` locally to add Firefox and WebKit.
+The suite starts the web client's dev server on 5173 and the dashboard's on 5174 itself (move them with `E2E_WEB_PORT` and `E2E_ADMIN_PORT`). It needs no sync server: the specs that sync mock the server's responses. CI runs Chromium only, split over six jobs (`--shard`); set `FULL_MATRIX=1` locally to add Firefox and WebKit.
 
 `drawing.spec.ts` draws with the mouse and checks what is stored (ids, strokes, history), not pixels.
 
@@ -147,17 +147,18 @@ All workflows are in `.github/workflows/` and can be started by hand.
 
 | Workflow | Runs on pull requests to `main` | What it runs |
 |---|---|---|
-| `test.yml` | every one | web unit tests; end-to-end tests (Chromium, in three jobs); a production build, checked and smoke-tested; type check |
+| `test.yml` | every one | web unit tests; end-to-end tests (Chromium, in six jobs); a production build, checked and smoke-tested; type check |
 | `repo-checks.yml` | every one | no tracked databases, secrets or large files; settings documentation matches the code; one Rust compiler and one Node version across the tests and the image; the image's entrypoint script |
 | `codeql.yml` | every one, plus pushes to `main`, `v*` tags and weekly | CodeQL |
+| `rust-caches.yml` | none: pushes to `main` that change the Rust dependencies, and twice a week | The TUI and server workflows, to save the compiled dependencies that pull requests start from. Pull requests don't save any |
 | `admin-tests.yml` | `admin/**`, `server/src/**`, `.nvmrc` | dashboard tests, type check, production build |
-| `server-tests.yml` | `server/**` | `cargo test`; clippy with warnings as errors (pull requests only) |
-| `tui-tests.yml` | `tui/**`, the fixtures, `scripts/smoke-test-tui.sh` | `cargo test` on Linux (default features, and the Windows release's) and macOS (SQLCipher); a Windows build and smoke test; clippy with warnings as errors (pull requests only) |
-| `ios-tests.yml` | `ios-native/**`, `webview-bundles/**`, `ink/**`, the fixtures, the TUI's and Android's backups | `xcodebuild test` on the simulator, one test at a time (`-parallel-testing-enabled NO`: the runner can't launch that many web pages at once); an unsigned Release build |
+| `server-tests.yml` | `server/**` | `cargo test`; clippy with warnings as errors (pull requests and `main` only) |
+| `tui-tests.yml` | `tui/**`, the fixtures, `scripts/smoke-test-tui.sh` | `cargo test` on Linux (default features, and the Windows release's) and macOS (SQLCipher); a Windows build and smoke test; clippy with warnings as errors (pull requests and `main` only) |
+| `ios-tests.yml` | `ios-native/**`, `webview-bundles/**`, `ink/**`, the fixtures, the TUI's and Android's backups | `xcodebuild test` on the simulator, in four jobs (the workflow lists the suites of three of them, the fourth runs all others), one test at a time in each (`-parallel-testing-enabled NO`: the runner can't launch that many web pages at once); an unsigned Release build |
 | `codeql-swift.yml` | none: started by hand | CodeQL for Swift |
 | `android-tests.yml` | nothing: started by hand only, as Android is parked | unit tests; a minified release build |
 | `webview-bundles.yml` | `webview-bundles/**`, `ink/**`, `.nvmrc` | type check; committed `dist` matches the lock file |
-| `docker-check.yml` | the Dockerfile, Caddyfile, compose file, and the build inputs of the web client, dashboard and server | builds the image for amd64 without pushing, and starts it several ways: plain, with an upgraded data volume, with an admin allow-list, and with a read-only root and dropped capabilities |
+| `docker-check.yml` | the Dockerfile, Caddyfile, compose file, and the build inputs of the web client, dashboard and server | builds the image without pushing. For amd64 it starts it several ways: plain, with an upgraded data volume, with an admin allow-list, and with a read-only root and dropped capabilities. For arm64 and arm/v7 it starts it under emulation and makes a few requests |
 | `dependency-audit.yml` | lock files and `audit.toml` | `cargo audit`, and `npm audit` (high and above) over every lock file. Weekly as well, with a check of the build tools pinned in the Dockerfile and workflows; a failed weekly run opens or updates one issue |
 
 Each workflow has its own `paths` list; the table gives the main entries.
