@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
 use rust_i18n::t;
 
+use crate::ui::account;
 use crate::ui::app::App;
 use crate::ui::state::{FocusedPanel, InputMode, ViewMode};
 use crate::ui::helpers::{strip_markdown, render_markdown_for_terminal, truncate_to_width, display_width, format_date_short, format_datetime_full};
@@ -235,21 +236,14 @@ pub fn render_note_list(app: &mut App, frame: &mut Frame) {
 
     // Main layout: content + optional inbox indicator + help at bottom
     let show_inbox_bar = !app.inbox_items.is_empty() && matches!(app.view_mode, ViewMode::NoteList);
-    let main_layout = if show_inbox_bar {
-        Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(0), Constraint::Length(1), Constraint::Length(1)])
-            .split(size)
-    } else {
-        Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(0), Constraint::Length(1)])
-            .split(size)
-    };
-
-    let content_area = main_layout[0];
-    let inbox_area = if show_inbox_bar { Some(main_layout[1]) } else { None };
-    let help_area = if show_inbox_bar { main_layout[2] } else { main_layout[1] };
+    let notice = account::rendering::notice_line(app, size.width).filter(|_| matches!(app.view_mode, ViewMode::NoteList));
+    let line_if = |is_there: bool| Constraint::Length(u16::from(is_there));
+    let [content_area, notice_area, inbox_area, help_area] =
+        Layout::vertical([Constraint::Min(0), line_if(notice.is_some()), line_if(show_inbox_bar), Constraint::Length(1)]).areas(size);
+    if let Some(notice) = notice {
+        frame.render_widget(Paragraph::new(notice).alignment(Alignment::Center), notice_area);
+    }
+    let inbox_area = show_inbox_bar.then_some(inbox_area);
 
     // Split content into left (list) and right (preview) panes
     // Notes pane is fixed width (40 chars), preview takes the rest
@@ -393,9 +387,9 @@ pub fn render_note_list(app: &mut App, frame: &mut Frame) {
                     t!("status_bar.navigate"), t!("status_bar.restore_version"), t!("status_bar.close"))
             }
             ViewMode::ConflictResolution => {
-                format!("1: {} | 2: {} | 3: {} | Tab: {} | j/k: {} | Esc: {}",
-                    t!("status_bar.keep_mine"), t!("status_bar.keep_server"), t!("status_bar.keep_both"),
-                    t!("status_bar.switch"), t!("status_bar.scroll"), t!("status_bar.cancel"))
+                let choices = crate::ui::input::conflict::choices(app).into_iter().map(|(key, label)| format!("{key}: {label}"));
+                let keys = [("Tab", t!("status_bar.switch")), ("j/k", t!("status_bar.scroll")), ("Esc", t!("status_bar.cancel"))];
+                choices.chain(keys.map(|(key, label)| format!("{key}: {label}"))).collect::<Vec<_>>().join(" | ")
             }
             ViewMode::Inbox => {
                 format!("Enter: {} | d: {} | A: {} | D: {} | ↑/↓: {} | Esc: {}",
@@ -456,15 +450,28 @@ pub fn render_note_list(app: &mut App, frame: &mut Frame) {
         frame.render_widget(inbox_bar, inbox_area);
     }
 
+    // A note whose changes stay here says so, whatever part of it is in sight
+    let unsent = filtered.get(app.selected_note)
+        .filter(|_| matches!(app.view_mode, ViewMode::NoteList))
+        .and_then(|note| account::health::unsent_notice(app, &note.id))
+        .map(|notice| Paragraph::new(format!("⚠ {notice}"))
+            .style(Style::default().fg(app.color_scheme.warning))
+            .wrap(Wrap { trim: true })
+            .block(Block::default().borders(Borders::LEFT | Borders::RIGHT).border_style(Style::default())));
+    let unsent_height = unsent.as_ref().map_or(0, |notice| (notice.line_count(right_pane.width) as u16).min(right_pane.height / 2));
+
     // Right pane: note preview with timestamp footer
     // Split into main preview area and timestamp footer (2 lines: timestamp + border)
     let preview_layout = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(0), Constraint::Length(2)])
+        .constraints([Constraint::Min(0), Constraint::Length(unsent_height), Constraint::Length(2)])
         .split(right_pane);
 
     let preview_area = preview_layout[0];
-    let timestamp_area = preview_layout[1];
+    let timestamp_area = preview_layout[2];
+    if let Some(unsent) = unsent {
+        frame.render_widget(unsent, preview_layout[1]);
+    }
 
     let preview_block = Block::default()
         .title(t!("ui.preview").to_string())

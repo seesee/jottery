@@ -12,6 +12,7 @@ use crate::{
     vault,
 };
 
+use super::super::account;
 use super::super::app::App;
 use super::super::state::AppState;
 
@@ -256,6 +257,7 @@ pub fn unlock(app: &mut App) -> Result<()> {
     // copy of the key if an older client left it unreadable. That's for the first sync, which
     // a kept text can start.
     app.server_key_check_owed = true;
+    account::expect_look(app, true);
     super::notes::save_kept_text(app);
 
     // Start SSE connection for real-time sync notifications

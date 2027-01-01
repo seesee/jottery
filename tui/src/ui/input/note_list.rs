@@ -1166,6 +1166,18 @@ pub fn handle_note_list_key(app: &mut App, key: KeyEvent) -> Result<()> {
                     app.input_mode = InputMode::BulkExportPath;
                 }
             }
+            KeyCode::Char('u') if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                // What the line above the status bar says
+                if matches!(app.view_mode, ViewMode::NoteList) && crate::ui::account::cards::top(app).is_some() {
+                    crate::ui::account::open_asked(app);
+                }
+            }
+            KeyCode::Char('H') => {
+                // For a note whose changes stay here, and whatever else isn't in step
+                if matches!(app.view_mode, ViewMode::NoteList) && app.account.facts.out_of_step > 0 {
+                    crate::ui::account::open(app, crate::ui::account::Screen::Health);
+                }
+            }
             KeyCode::Char('x') => {
                 // Open conflict resolution for selected note (only in note list view)
                 if matches!(app.view_mode, ViewMode::NoteList) {

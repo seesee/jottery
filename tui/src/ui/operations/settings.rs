@@ -10,6 +10,7 @@ use crate::{
 #[cfg(test)]
 use crate::db::Database;
 
+use super::super::account::{self, AccountState};
 use super::super::app::App;
 use super::super::state::InputMode;
 
@@ -339,6 +340,7 @@ pub fn disconnect_from_sync(app: &mut App) -> Result<()> {
     // Clear sync metadata (credentials, client ID, etc.)
     let sync_repo = SyncRepository::new(db.connection());
     sync_repo.clear_all()?;
+    app.account = AccountState::default();
 
     app.debug_log("Disconnect - Sync metadata cleared");
 
@@ -497,6 +499,8 @@ pub fn register_device(app: &mut App, endpoint: &str, email: &str, password: &st
     metadata.last_pull_at = None;
     metadata.pull_cursor = None;
     sync_repo.switch_account(&metadata)?;
+    app.account = AccountState::default();
+    account::expect_look(app, true);
     app.debug_log("[Register] Sync metadata saved to database");
 
     // Update app.settings and persist to database

@@ -25,9 +25,10 @@ use crate::sealed_vault::{AccountVault, Envelope, FirstKey, Over, PasswordChange
 const KEY_ATTEMPTS: usize = 3;
 
 /// What keeps this device from syncing, or is offered to it
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Need {
     /// Also if what there is sorts itself out with the next sync
+    #[default]
     Nothing,
     /// The account is from before sealed sync, and the server lets it be upgraded
     Upgrade {
@@ -93,6 +94,8 @@ pub struct Looked {
     pub can_replace_key: bool,
     /// What came of it, if there was something to join, or a first key to give
     pub joined: Option<JoinResult>,
+    /// Whose key that was
+    pub why: Option<PasswordFor>,
     /// What kept it from its end
     pub stop: Option<SyncStopped>,
     pub error: Option<anyhow::Error>,
@@ -102,7 +105,7 @@ pub struct Looked {
 
 impl Looked {
     fn at(need: Need) -> Self {
-        Self { need: Some(need), can_replace_key: false, joined: None, stop: None, error: None, is_under_way: false }
+        Self { need: Some(need), can_replace_key: false, joined: None, why: None, stop: None, error: None, is_under_way: false }
     }
 
     fn stopped(error: anyhow::Error, is_under_way: bool) -> Self {
@@ -230,7 +233,7 @@ fn after(conn: &Connection, why: PasswordFor, result: JoinResult) -> Looked {
         _ => (None, None),
     };
     // What it would sync is in the joining already, or can't go on before the password is there
-    Looked { stop, error, is_under_way: true, joined: Some(result), need, ..Looked::at(Need::Nothing) }
+    Looked { stop, error, is_under_way: true, joined: Some(result), why: Some(why), need, ..Looked::at(Need::Nothing) }
 }
 
 /// None if nothing is known that wasn't before.

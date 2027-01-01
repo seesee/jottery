@@ -11,7 +11,7 @@ use reqwest::blocking::Client;
 use rusqlite::Connection;
 use rust_i18n::t;
 use serde::Serialize;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -38,8 +38,12 @@ use crate::{
     },
 };
 
+use super::super::account::{self, LookFirst};
 use super::super::app::App;
+use super::sealed::{look_and_sync, SyncHeld, Synced, Syncing};
+use crate::sealed_account::OnPage;
 use crate::sealed_sync::lock::{beside_others, SyncLock};
+use crate::sealed_sync::run::StopReason;
 
 /// Changes to ask for per pull request.
 const PULL_PAGE_SIZE: i64 = 100;
@@ -120,6 +124,12 @@ pub struct SyncOutcome {
     /// Notes with nothing unsent that a first sync sends anyway, and that the server hasn't
     /// accounted for yet
     pub(crate) undelivered: BTreeSet<String>,
+    /// What ended a sealed sync although it got through
+    pub(crate) stopped: Option<StopReason>,
+    /// Notes that the server had and lost, and files that neither side has, by note. Only a sealed
+    /// sync knows, and only the first is known just once
+    pub(crate) lost_notes: BTreeSet<String>,
+    pub(crate) lacking_files: Option<BTreeMap<String, Vec<String>>>,
 }
 
 impl SyncOutcome {
@@ -398,6 +408,13 @@ impl Drop for BesideOthers<'_> {
 }
 
 impl SyncLink {
+    /// For a thread of the app's that isn't a sync of its own. `is_apart`: it takes turns at the vault
+    /// with the keys, which whoever runs it at once has already
+    pub(crate) fn of(app: &App, is_apart: bool) -> Self {
+        let gate = if is_apart { app.sync_gate.clone() } else { VaultGate::default() };
+        Self { gate, refused_uploads: app.refused_uploads.clone(), ..Self::default() }
+    }
+
     fn lock_beside_others(&self) -> MutexGuard<'_, Option<SyncLock>> {
         self.beside_others.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -2071,18 +2088,23 @@ struct SyncJob {
     force: bool,
     /// Look at the server's copy of the key once the sync is done
     check_server_key: bool,
+    /// Find out first what the account is to this device
+    look_first: Option<LookFirst>,
     link: SyncLink,
     debug_log: Option<Arc<Mutex<std::fs::File>>>,
 }
 
 impl SyncJob {
     /// Do the work, on a database connection of this thread's own.
-    fn run(self) -> Result<SyncReport> {
+    fn run(self, on_page: OnPage<'_>) -> Result<Synced> {
         let db = Database::open_another(&self.db_path, &self.password)?;
         let crypto = CryptoService::new();
         let log = |message: &str| crate::ui::app::write_debug_log(&self.debug_log, message);
 
-        let mut report = sync_vault(db.connection(), &crypto, &self.key, self.force, &log, &self.link, Instant::now())?;
+        let conn = db.connection();
+        let syncing = Syncing { conn, crypto: &crypto, key: &self.key, force: self.force, log: &log, link: &self.link, now: Instant::now() };
+        let mut synced = look_and_sync(&syncing, self.look_first.as_ref(), on_page);
+        let Some(Ok(report)) = &mut synced.report else { return Ok(synced) };
 
         if self.check_server_key || report.server_key_stale {
             match super::envelope::check_server_key(db.connection(), &crypto, &self.key, &self.password, &self.link, &log) {
@@ -2092,13 +2114,20 @@ impl SyncJob {
             }
         }
 
-        Ok(report)
+        Ok(synced)
     }
+}
+
+/// What a sync's thread tells
+enum SyncNews {
+    /// It joins the account, and has stored a page of it: so many items, and so many are left
+    Page(usize, u64),
+    Ended(Box<Result<Synced>>),
 }
 
 /// A sync running on its own thread.
 pub struct BackgroundSync {
-    receiver: Receiver<Result<SyncReport>>,
+    receiver: Receiver<SyncNews>,
     cancelled: Arc<AtomicBool>,
     force: bool,
     #[cfg(test)]
@@ -2116,7 +2145,7 @@ impl BackgroundSync {
 
     /// Wait up to `patience` for it to finish, dropping the result.
     pub fn wait(&self, patience: Duration) {
-        let _ = self.receiver.recv_timeout(patience);
+        while let Ok(SyncNews::Page(..)) = self.receiver.recv_timeout(patience) {}
     }
 }
 
@@ -2142,6 +2171,7 @@ fn start_background_sync(
         key: Zeroizing::new(key),
         force,
         check_server_key: app.server_key_check_owed,
+        look_first: account::look_first(app),
         link,
         debug_log: app.debug_log.clone(),
     };
@@ -2149,7 +2179,10 @@ fn start_background_sync(
     let thread = std::thread::Builder::new()
         .name("sync".to_string())
         .spawn(move || {
-            let _ = sender.send(job.run());
+            let result = job.run(&mut |stored, left| {
+                let _ = sender.send(SyncNews::Page(stored, left));
+            });
+            let _ = sender.send(SyncNews::Ended(Box::new(result)));
         })
         .context("Failed to start the sync thread")?;
     #[cfg(not(test))]
@@ -2195,18 +2228,20 @@ pub fn poll_background_sync(app: &mut App) {
         absorb_sync_changes(app);
     }
 
-    let Some(job) = app.sync_job.as_ref() else {
-        return;
-    };
-    let force = job.force;
-
-    let result = match job.receiver.try_recv() {
-        Ok(result) => result,
-        Err(TryRecvError::Empty) => return,
-        Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("{}", t!("sync.stopped_unexpectedly"))),
+    let (force, result) = loop {
+        let Some(job) = app.sync_job.as_ref() else {
+            return;
+        };
+        match job.receiver.try_recv() {
+            Ok(SyncNews::Page(stored, left)) => account::see_page(app, stored, left),
+            Ok(SyncNews::Ended(result)) => break (job.force, *result),
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => break (job.force, Err(anyhow::anyhow!("{}", t!("sync.stopped_unexpectedly")))),
+        }
     };
 
     app.sync_job = None;
+    let result = result.and_then(|synced| account::take_synced(app, synced));
     finish_background_sync(app, result, force);
 }
 
@@ -2227,7 +2262,7 @@ fn finish_background_sync(app: &mut App, result: Result<SyncReport>, force: bool
 
 /// Start the sync that's been asked for, if nothing stands in its way.
 pub fn start_requested_sync(app: &mut App) {
-    if app.sync_job.is_some() || app.is_editing() {
+    if app.sync_job.is_some() || app.is_editing() || account::holds_syncs(app) {
         return;
     }
     if let Some(force) = app.sync_requested.take() {
@@ -2255,6 +2290,15 @@ fn run_sync_from_ui(app: &mut App, force: bool) {
 
     if app.settings.sync_endpoint.is_none() {
         app.notify(t!("sync.endpoint_not_configured").to_string());
+        return;
+    }
+
+    // That is a sync of its own, and what was asked for goes once it's over
+    if account::holds_syncs(app) {
+        app.sync_requested = Some(force || app.sync_requested.unwrap_or(false));
+        if let Some(why) = account::cards::why_held(app) {
+            app.notify(why);
+        }
         return;
     }
 
@@ -2340,6 +2384,9 @@ fn failure_message(error: impl std::fmt::Display, force: bool) -> String {
 /// Show why a sync failed, and hold off automatic syncs if the server asked for that.
 fn report_failed_sync(app: &mut App, error: &anyhow::Error, force: bool) {
     reload_after_failed_sync(app);
+    if let Some(held) = error.downcast_ref::<SyncHeld>() {
+        return app.notify(held.to_string());
+    }
 
     match error.downcast_ref::<SyncRefused>() {
         Some(SyncRefused::Wait { seconds, .. }) => {
@@ -2443,7 +2490,10 @@ fn perform_sync_at(app: &mut App, force: bool, now: Instant) -> Result<SyncOutco
     let log = move |message: &str| crate::ui::app::write_debug_log(&debug_log, message);
 
     let link = SyncLink { refused_uploads: app.refused_uploads.clone(), ..Default::default() };
-    let report = sync_vault(db.connection(), &app.crypto, key, force, &log, &link, now)?;
+    let look_first = account::look_first(app);
+    let syncing = Syncing { conn: db.connection(), crypto: &app.crypto, key, force, log: &log, link: &link, now };
+    let synced = look_and_sync(&syncing, look_first.as_ref(), &mut |_, _| {});
+    let report = account::take_synced(app, synced)?;
     if let Some(items) = report.inbox_items {
         app.inbox_items = items;
     }

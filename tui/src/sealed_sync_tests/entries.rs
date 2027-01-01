@@ -120,13 +120,13 @@ fn a_full_sync_pulls_from_the_beginning() {
 }
 
 #[test]
-fn a_failure_is_shown_with_the_nearest_message_and_holds_off_the_next_sync() {
+fn a_failure_is_shown_with_its_own_message_and_holds_off_the_next_sync() {
     type Shown = (u16, Option<u64>, &'static str, bool);
     let cases: [Shown; 4] = [
         (503, Some(300), "sync.server_busy", true),
         (403, None, "sync.account_deactivated", true),
-        (500, None, "sync.request_failed", false),
-        (404, None, "sync.request_failed", false),
+        (500, None, "account_sync.stop.server_error.title", false),
+        (404, None, "account_sync.stop.unreadable_reply.title", false),
     ];
     for (status, retry_after, message, waits) in cases {
         let (account, device) = new();
@@ -145,7 +145,7 @@ fn a_failure_is_shown_with_the_nearest_message_and_holds_off_the_next_sync() {
     let (account, device) = new();
     account.server.vault(&account.on_server, |vault| vault.generation = 7);
     let error = device.act(|vault| sync::perform_sync(&mut vault.app, false)).unwrap_err();
-    assert_eq!(error.to_string(), rust_i18n::t!("envelope.diverged"));
+    assert_eq!(error.to_string(), rust_i18n::t!("account_sync.stop.needs_key.title"));
 }
 
 #[test]

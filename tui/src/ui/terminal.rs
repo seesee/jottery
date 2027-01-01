@@ -91,7 +91,8 @@ impl Drop for SuspendedTerminal {
 /// program from syncing. The sync knows the open note as it does one in the note view, and what it
 /// brought is on the list when this returns.
 pub fn with_terminal_suspended<T>(app: &mut App, task: impl FnOnce() -> Result<T>) -> Result<T> {
-    let has_joined = app.db.as_ref()
+    // Without an account there is nothing that wants it, and a sync of version 1 waits as it always has
+    let has_joined = app.account.is_at_work() || app.db.as_ref()
         .is_some_and(|db| SealedSyncRepository::new(db.connection()).is_joined().unwrap_or(false));
     let task = || {
         crate::secure_temp::set_child_has_terminal(true);

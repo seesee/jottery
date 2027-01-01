@@ -1,0 +1,609 @@
+//! What the app shows of an account and asks about it (`crate::ui::account`), from the keys that are
+//! pressed to what the server has in the end. Each screen is read as it is drawn.
+
+use std::cell::Cell;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use crossterm::event::{KeyCode, KeyEvent};
+use ratatui::{backend::TestBackend, Terminal};
+use rust_i18n::t;
+use serde_json::json;
+
+use super::device::{id, note_body, Account, Device};
+use super::joining::vault::old_device;
+use super::keys::{opens, set_local_password, wrap_for};
+use super::moving::{account_of, has_synced, lines, once, set, texts_of, NewWorld, OldWorld, COMMIT, ITEMS};
+use super::server::{Answer as Reply, FakeServer, Seen};
+use crate::change_tests::vault::token;
+use crate::repository::account_answers::{AccountAnswers, Answer};
+use crate::db::Database;
+use crate::sealed_sync::lock::while_a_note_is_open;
+use crate::test_support::{database_password, made_up, text_of};
+use crate::ui::account::{cards, holds_syncs, MoveView, Screen};
+use crate::ui::app::App;
+use crate::ui::operations::{auth, settings};
+use crate::ui::state::AppState;
+
+fn say(key: &str) -> String {
+    t!(format!("account_sync.{key}")).to_string()
+}
+
+/// Somebody at a device. Its keys are pressed a second apart, unless one is held
+struct Person<'d> {
+    device: &'d Device,
+    now: Cell<Instant>,
+}
+
+impl<'d> Person<'d> {
+    /// The vault is locked. `database_password` unlocks it
+    fn at(device: &'d Device) -> Self {
+        set_local_password(device, database_password());
+        device.act(|vault| {
+            vault.app.settings.sync_enabled = true;
+            settings::save_settings(&mut vault.app).unwrap();
+            vault.app.lock();
+        });
+        Self { device, now: Cell::new(Instant::now()) }
+    }
+
+    fn app<T>(&self, act: impl FnOnce(&mut App) -> T) -> T {
+        act(&mut self.device.vault.borrow_mut().app)
+    }
+
+    /// Unlock, and let what that starts come to its end
+    fn unlock(&self) -> &Self {
+        self.app(|app| {
+            app.password_input = database_password().to_string();
+            auth::unlock(app).unwrap();
+        });
+        self.tick()
+    }
+
+    fn lock(&self) -> &Self {
+        self.app(App::lock);
+        self
+    }
+
+    fn tick(&self) -> &Self {
+        // What comes of one thing can start another
+        for _ in 0..4 {
+            self.app(App::on_tick);
+        }
+        self
+    }
+
+    fn press_at_once(&self, code: KeyCode) {
+        self.app(|app| app.handle_key_at(KeyEvent::from(code), self.now.get()).unwrap());
+    }
+
+    fn press(&self, code: KeyCode) -> &Self {
+        self.now.set(self.now.get() + Duration::from_secs(1));
+        self.press_at_once(code);
+        self.tick()
+    }
+
+    fn key(&self, key: char) -> &Self {
+        self.press(KeyCode::Char(key))
+    }
+
+    fn type_in(&self, text: &str) -> &Self {
+        for letter in text.chars() {
+            self.key(letter);
+        }
+        self
+    }
+
+    fn enter(&self, password: &str) -> &Self {
+        self.type_in(password).press(KeyCode::Enter)
+    }
+
+    /// Go to a button by its name, and press it.
+    #[track_caller]
+    fn choose(&self, button: &str) -> &Self {
+        for _ in 0..12 {
+            let is_there = self.screen().contains(&format!("▶[ {button} ]"));
+            if is_there {
+                return self.press(KeyCode::Enter);
+            }
+            self.press(KeyCode::Tab);
+        }
+        panic!("no button {button}:\n{}", self.screen());
+    }
+
+    fn drawn(&self, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        self.app(|app| {
+            app.need_redraw = false;
+            terminal.draw(|frame| app.render(frame)).unwrap();
+        });
+        text_of(terminal.backend().buffer())
+    }
+
+    fn screen(&self) -> String {
+        self.drawn(100, 60)
+    }
+
+    /// Whether the screen says something, wherever its lines are broken
+    fn sees(&self, text: &str) -> bool {
+        let is_open = self.app(|app| app.account.dialog.is_some());
+        is_said(&self.screen(), text, is_open)
+    }
+
+    #[track_caller]
+    fn reads(&self, key: &str) -> &Self {
+        let text = say(key);
+        // What a text leaves open is looked at without
+        let text = text.split("%{").next().unwrap();
+        assert!(self.sees(text), "{key} isn't there:\n{}", self.screen());
+        self
+    }
+
+    #[track_caller]
+    fn reads_nothing_of(&self, key: &str) -> &Self {
+        assert!(!self.sees(&say(key)), "{key} is there:\n{}", self.screen());
+        self
+    }
+
+    fn settings(&self) -> &Self {
+        self.key('s')
+    }
+
+    fn screen_is(&self, screen: Option<&Screen>) -> bool {
+        self.app(|app| app.account.dialog.as_ref().map(|dialog| &dialog.screen) == screen)
+    }
+}
+
+/// Only letters and digits are compared, as the ends of lines come between. A dialogue is read without what
+/// is beside it
+fn is_said(screen: &str, text: &str, is_open: bool) -> bool {
+    let plain = |text: &str| text.chars().filter(|letter| letter.is_alphanumeric()).collect::<String>();
+    let inside: String = screen.lines().map(|line| line.chars().skip(12).take(76).collect::<String>()).collect();
+    plain(if is_open { &inside } else { screen }).contains(&plain(text))
+}
+
+/// An account from before sealed sync, whose password is the one of its devices
+fn old_world() -> OldWorld {
+    let mut world = OldWorld::new();
+    world.password = database_password().to_string();
+    world.wrap(&world.password);
+    world.there("note", &id(1), "groceries", json!({}));
+    world
+}
+
+fn new_world() -> NewWorld {
+    let mut world = NewWorld::new();
+    world.password = database_password().to_string();
+    wrap_for(&world.account, &world.password, 2);
+    world
+}
+
+/// A device that still syncs as before, and an account that another has given a key under a password
+fn upgraded(password: &str) -> (Account, Device) {
+    let account = Account::new();
+    wrap_for(&account, password, account.on_server.generation);
+    account.put_note(note_body(&id(1), "from elsewhere", &[&token("a")]));
+    let device = old_device(&account);
+    (account, device)
+}
+
+fn has(device: &Device, answer: Answer) -> bool {
+    AccountAnswers::new(device.conn()).has(&device.account.user_id, answer).unwrap()
+}
+
+/// Have the server answer with something that doesn't open.
+fn spoil(account: &Account) {
+    let mut bad = account.head("note", &id(1)).unwrap();
+    bad.data = bad.data.chars().rev().collect();
+    account.plant(bad);
+}
+
+fn are_down(server: &FakeServer, from: &'static str) {
+    let mut is_down = false;
+    server.before(move |seen: &Seen| {
+        is_down |= seen.is(from);
+        is_down.then(Reply::lost)
+    });
+}
+
+// ---------------------------------------------------------------- The upgrade
+
+#[test]
+fn the_upgrade_is_offered_once_and_then_only_in_settings() {
+    let world = old_world();
+    let person = Person::at(&world.device);
+    person.unlock().reads("upgrade.title");
+    assert!(person.app(|app| app.all_notes().len()) == 1, "today's sync goes on");
+
+    person.key('u').reads("upgrade.body").reads("upgrade.old_version").choose(&say("later"));
+    assert!(person.screen_is(None) && has(&world.device, Answer::OfferPutOff));
+    person.reads_nothing_of("upgrade.title").settings().reads("upgrade.title");
+    person.lock().unlock().reads_nothing_of("upgrade.title");
+    lines(&world.server);
+    person.key('y');
+    assert!(lines(&world.server).iter().any(|line| line.contains("v1/sync/push") || line.contains("v1/sync/pull")), "it still syncs as before");
+}
+
+#[test]
+fn the_upgrade_goes_from_the_offer_to_its_end() {
+    let world = old_world();
+    let person = Person::at(&world.device);
+    person.unlock().key('u').enter(&made_up()).reads("join.wrong_here");
+    assert!(!world.device.sealed().is_joined().unwrap() && !lines(&world.server).iter().any(|line| line.contains("vault/next")));
+    person.enter(database_password()).reads("move.upgrade_done").reads("move.upgrade_done_body").choose(&say("close"));
+    assert!(world.device.sealed().is_joined().unwrap());
+    assert_eq!(texts_of(&world.account()), set(["note groceries"]));
+    person.reads_nothing_of("upgrade.title").reads_nothing_of("move.upgrade_done").settings().reads_nothing_of("upgrade.title");
+}
+
+#[test]
+fn a_device_that_never_synced_is_warned_and_an_enter_too_many_upgrades_nothing() {
+    let world = old_world();
+    has_synced(&world.device, false);
+    // So that the first sync isn't what makes it one that has
+    world.server.before(|seen| seen.is("POST v1/sync/push").then(Reply::lost));
+    let person = Person::at(&world.device);
+    person.unlock().key('u').reads("upgrade.never_synced");
+    person.press(KeyCode::Enter);
+    assert!(person.screen_is(None) && has(&world.device, Answer::OfferPutOff), "the safe one comes first");
+    person.settings().key('u').choose(&say("upgrade.go_ahead")).reads("upgrade.body");
+}
+
+#[test]
+fn what_cannot_be_converted_is_shown_and_stays_behind_only_by_its_own_button() {
+    let world = old_world();
+    world.there("note", &id(2), "", json!({ "content": "nothing that opens" }));
+    world.there("note", &id(3), "", json!({ "content": "nor this" }));
+    let person = Person::at(&world.device);
+    person.unlock().key('u').enter(database_password()).reads("left.title").reads("left.old_only").reads("left.reason.unreadable");
+    assert!(!world.device.sealed().is_joined().unwrap());
+    // Enter alone agrees to nothing
+    person.press(KeyCode::Enter).reads("stop.cancelled.title");
+    assert!(has(&world.device, Answer::MoveStopped) && !world.device.sealed().is_joined().unwrap());
+
+    // What is new since is marked as such
+    person.choose(&say("carry_on")).enter(database_password());
+    world.there("note", &id(4), "", json!({ "content": "one more" }));
+    person.choose(&t!("account_sync.left.agree", count = 2)).reads("left.grown");
+    assert_eq!(person.screen().matches(&format!("[{}]", say("left.new"))).count(), 1);
+    person.choose(&t!("account_sync.left.agree", count = 3)).reads("move.upgrade_done");
+    assert!(person.sees(&t!("account_sync.move.left_behind", count = 3)));
+}
+
+#[test]
+fn a_move_that_stops_says_what_is_known_and_no_more() {
+    type Case = (&'static str, fn(&OldWorld), &'static str, &'static [&'static str], &'static [&'static str]);
+    let cases: [Case; 5] = [
+        ("offline before the switch", |world| are_down(&world.server, ITEMS), "stop.offline.title", &["move.stopped"], &["move.may_be_done", "move.switched"]),
+        ("offline at the switch", |world| are_down(&world.server, COMMIT), "stop.offline.title", &["move.may_be_done"], &["move.stopped", "move.switched"]),
+        ("offline after the switch", |world| once(&world.server, "GET vault/next", |_| {}), "move.upgrade_done", &[], &["move.stopped", "move.may_be_done"]),
+        ("no room", |world| world.server.before(|seen| seen.is(ITEMS).then(|| Reply::coded(507, "storage_quota_exceeded"))), "stop.over_quota.title", &["move.stopped"], &["move.may_be_done"]),
+        ("switched off", |world| world.server.before(|seen| seen.is("POST vault/next").then(|| Reply::coded(403, "sealed_sync_off"))), "stop.switched_off.title", &[], &["move.may_be_done", "move.switched"]),
+    ];
+    for (name, meddle, title, said, unsaid) in cases {
+        let world = old_world();
+        let person = Person::at(&world.device);
+        person.unlock().key('u');
+        meddle(&world);
+        person.enter(database_password());
+        assert!(person.sees(&say(title)), "{name}:\n{}", person.screen());
+        for key in said {
+            assert!(person.sees(&say(key)), "{name}: {key}:\n{}", person.screen());
+        }
+        for key in unsaid {
+            assert!(!person.sees(&say(key)), "{name}: {key}:\n{}", person.screen());
+        }
+    }
+}
+
+/// Point 45: the program is started again, and the server can't be reached
+#[test]
+fn nobody_reads_that_nothing_was_switched_while_that_is_uncertain() {
+    let world = old_world();
+    let person = Person::at(&world.device);
+    person.unlock().key('u');
+    are_down(&world.server, COMMIT);
+    person.enter(database_password()).reads("move.may_be_done").choose(&say("close"));
+    person.lock().unlock();
+    person.reads_nothing_of("move.stopped").settings().reads_nothing_of("move.stopped").reads_nothing_of("move.unfinished");
+    assert!(person.sees(&say("move.uncertain_title")) || person.sees(&say("stop.offline.title")), "{}", person.screen());
+    world.server.behave();
+    person.lock().unlock();
+    assert!(world.device.sealed().is_joined().unwrap(), "{}", person.screen());
+}
+
+#[test]
+fn a_move_goes_on_after_an_unlock_unless_it_was_stopped() {
+    let world = old_world();
+    let person = Person::at(&world.device);
+    person.unlock().key('u');
+    world.server.before(|seen| seen.is(ITEMS).then(Reply::lost));
+    person.enter(database_password()).reads("stop.offline.title");
+    person.lock();
+    world.server.behave();
+    person.unlock();
+    assert!(world.device.sealed().is_joined().unwrap());
+    person.reads("move.upgrade_done");
+
+    let world = old_world();
+    world.there("note", &id(2), "", json!({ "content": "nothing that opens" }));
+    let person = Person::at(&world.device);
+    person.unlock().key('u').enter(database_password()).choose(&say("left.not_now")).choose(&say("close"));
+    lines(&world.server);
+    person.lock().unlock().reads("move.unfinished_upgrade");
+    assert!(!lines(&world.server).iter().any(|line| line.contains("vault/next")), "the person had stopped it");
+    // It can be given up, and the offer comes back
+    person.key('u').choose(&say("move.give_up")).reads("move.gave_up").choose(&say("close"));
+    assert_eq!(super::moving::move_id_of(&world.device), None);
+    assert!(!has(&world.device, Answer::MoveStopped));
+    person.reads("upgrade.title");
+}
+
+#[test]
+fn another_device_that_is_at_it_is_named_and_taken_over_only_once_it_is_idle() {
+    for is_idle in [false, true] {
+        let world = old_world();
+        // The server's times are long ago, or years ahead
+        if !is_idle {
+            world.server.store().minutes = 10_000_000;
+        }
+        world.server.before(|seen| seen.is(ITEMS).then(Reply::lost));
+        world.ask().by(&world.device);
+        world.server.behave();
+        world.server.store().minutes += 16;
+        let other = world.another();
+        let person = Person::at(&other);
+        person.unlock().key('u').reads("upgrade.begun_on").enter(database_password()).reads("elsewhere.title");
+        if is_idle {
+            person.enter(database_password()).reads("move.upgrade_done");
+            assert!(other.sealed().is_joined().unwrap());
+        } else {
+            person.reads("elsewhere.wait").reads_nothing_of("elsewhere.take_over_hint");
+            assert!(!person.screen().contains(&say("elsewhere.take_over")));
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Joining
+
+#[test]
+fn a_device_gets_the_notes_with_the_account_s_password_and_says_so_only_if_that_is_another() {
+    // With this vault's own password nobody is asked
+    let (_, device) = upgraded(database_password());
+    let person = Person::at(&device);
+    person.unlock().reads_nothing_of("join.title");
+    assert!(device.sealed().is_joined().unwrap());
+    assert_eq!(person.app(|app| app.all_notes().len()), 1, "the list shows what came");
+
+    let other = made_up();
+    let (_, device) = upgraded(&other);
+    let person = Person::at(&device);
+    person.unlock().reads("join.title").key('u').reads("join.upgraded").reads("join.new_password");
+    person.reads_nothing_of("join.unknown").enter(&made_up()).reads("join.wrong");
+    assert!(!device.sealed().is_joined().unwrap());
+    person.enter(&other);
+    assert!(person.screen_is(None) && device.sealed().is_joined().unwrap());
+    person.reads("join.done_differs").reads_nothing_of("join.title");
+    person.settings().reads("password.differs_title");
+}
+
+#[test]
+fn a_key_that_opened_a_dialogue_types_nothing_into_it() {
+    let (_, device) = upgraded(&made_up());
+    let person = Person::at(&device);
+    person.unlock().key('u');
+    for _ in 0..3 {
+        person.press_at_once(KeyCode::Char('u'));
+    }
+    assert!(person.app(|app| app.account.dialog.as_ref().unwrap().inputs[0].is_empty()));
+    person.type_in("uu");
+    assert_eq!(person.app(|app| app.account.dialog.as_ref().unwrap().inputs[0].len()), 2);
+}
+
+#[test]
+fn this_device_s_password_becomes_the_account_s_only_by_the_button_that_says_so() {
+    let theirs = made_up();
+    let world = new_world();
+    wrap_for(&world.account, &theirs, 2);
+    let person = Person::at(&world.device);
+    person.unlock().settings().reads("password.cannot_open_title").reads("password.fix_hint");
+    assert!(opens(&world.account, &theirs), "looking changes nothing");
+    person.key('o').reads("join.use_own").enter(&made_up()).reads("join.wrong_here");
+    assert!(opens(&world.account, &theirs));
+    person.enter(database_password());
+    assert!(opens(&world.account, database_password()));
+    person.reads("password.fixed").reads_nothing_of("password.cannot_open_title");
+}
+
+// ---------------------------------------------------------------- A new key
+
+#[test]
+fn a_new_key_with_the_password_of_now_or_a_new_one() {
+    for changes in [false, true] {
+        let world = new_world();
+        world.device.write(&id(1), "One");
+        let person = Person::at(&world.device);
+        person.unlock().settings().key('K').reads("replace.what").reads("replace.limits").reads("replace.devices");
+        assert!(person.sees(&format!("{}/user", world.device.account.endpoint)));
+        person.enter(&made_up()).reads("join.wrong_here").reads_nothing_of("replace.choose");
+        person.enter(database_password()).reads("replace.choose").reads("replace.keep_hint");
+        let before = world.account.sync_key();
+        let new = made_up();
+        if changes {
+            person.choose(&say("replace.change")).enter("short").enter("short").reads_nothing_of("move.replace_done");
+            person.enter(&new).enter(&new);
+        } else {
+            person.choose(&say("replace.keep"));
+        }
+        person.reads("move.replace_done").reads("move.replace_done_body").reads_nothing_of("move.password_changed");
+        let after = world.moved();
+        assert!(after.sync_key() != before);
+        assert!(opens(&after, if changes { &new } else { database_password() }), "{changes}");
+        assert_eq!(texts_of(&after), set(["note One"]));
+    }
+}
+
+#[test]
+fn a_new_password_is_said_to_have_changed_although_the_key_was_not() {
+    let world = new_world();
+    let person = Person::at(&world.device);
+    person.unlock().settings().key('K').enter(database_password()).choose(&say("replace.change"));
+    world.server.before(|seen| seen.line().contains("vault/next").then(Reply::lost));
+    let new = made_up();
+    person.enter(&new).enter(&new).reads("stop.offline.title").reads("move.password_changed");
+    person.choose(&say("close"));
+    person.app(|app| assert!(auth::verify_password(app, &new).unwrap()));
+}
+
+// ---------------------------------------------------------------- The server's state
+
+#[test]
+fn an_emptied_account_gets_nothing_until_the_person_says_so() {
+    let world = new_world();
+    world.device.write(&id(1), "One");
+    world.device.sync();
+    world.server.vault(&world.account.on_server, |vault| vault.empty(0));
+    lines(&world.server);
+    let person = Person::at(&world.device);
+    person.unlock().reads("emptied.title").key('u').reads("emptied.body").reads("safe").choose(&say("emptied.keep_paused"));
+    let is_on_top = || person.app(|app| cards::top(app).is_some());
+    assert!(!is_on_top());
+    person.lock().unlock();
+    assert!(!is_on_top(), "it was answered");
+    person.key('y').reads("emptied.title");
+    assert!(!lines(&world.server).iter().any(|line| line.starts_with("POST sync/push") || line.starts_with("PUT")), "paused is paused");
+    assert_eq!(world.device.text(&id(1)), "One");
+    person.settings().reads("emptied.paused").key('u').enter(&made_up()).reads("join.wrong_here").enter(database_password());
+    assert_eq!(texts_of(&account_of(&world.server, &world.device)), set(["note One"]));
+    assert!(!person.app(|app| cards::all(app).iter().any(|card| card.title == say("emptied.title"))));
+}
+
+#[test]
+fn a_server_that_was_put_back_stops_the_sync_and_names_the_way_out() {
+    let world = new_world();
+    world.server.vault(&world.account.on_server, |vault| vault.generation = 1);
+    let person = Person::at(&world.device);
+    person.unlock().reads("stop.restored.title").key('u').reads("stop.restored.body").reads("safe");
+    assert!(person.screen().contains("jottery account delete-notes"));
+}
+
+// ---------------------------------------------------------------- Vault Health
+
+#[test]
+fn what_is_out_of_step_is_counted_and_can_be_settled() {
+    let world = new_world();
+    world.device.write(&id(1), "My list");
+    world.device.sync();
+    spoil(&world.account);
+    let person = Person::at(&world.device);
+    person.unlock().settings().reads("attention.title");
+    assert!(person.sees(&t!("account_sync.attention.count", count = 1)));
+    person.key('H').reads("health.unverified_title").reads("health.unverified.unreadable");
+    assert!(person.sees("My list"));
+    person.choose(&say("health.fetch_again")).reads("health.not_fetched");
+    person.choose(&say("health.replace")).reads("health.replace_message").choose(&say("later")).reads("health.unverified_title");
+    person.choose(&say("health.replace")).choose(&say("health.replace"));
+    person.reads("health.replaced").reads("health.healthy").choose(&say("close")).key('y');
+    assert_eq!(world.account.note(&id(1)).unwrap().content, "My list");
+    person.reads_nothing_of("attention.title");
+}
+
+#[test]
+fn a_note_whose_changes_do_not_go_says_so() {
+    let world = new_world();
+    world.device.write(&id(1), "My list");
+    world.device.sync();
+    spoil(&world.account);
+    let person = Person::at(&world.device);
+    person.unlock().reads("note.unsent").key('H').reads("health.unverified_title").press(KeyCode::Esc);
+    person.key('t').press(KeyCode::Esc).reads("note.unsent").key('H').reads("health.unverified_title");
+}
+
+// ---------------------------------------------------------------- The rest
+
+#[test]
+fn nothing_starts_while_a_note_is_open_and_the_screen_says_why() {
+    let world = new_world();
+    world.device.write(&id(1), "One");
+    // Another window of the program
+    let another = Database::open_another(&world.device.vault.borrow().path(), database_password()).unwrap();
+    let open = while_a_note_is_open(another.connection());
+    assert!(open.is_some());
+    let person = Person::at(&world.device);
+    lines(&world.server);
+    person.unlock().settings().key('K').enter(database_password()).choose(&say("replace.keep")).reads("note_open.title").reads("note_open.body");
+    assert!(!lines(&world.server).iter().any(|line| line.contains("vault/next")));
+}
+
+#[test]
+fn an_answer_that_cannot_be_stored_is_told_and_the_question_stays() {
+    let world = old_world();
+    let person = Person::at(&world.device);
+    person.unlock().key('u');
+    world.device.conn().execute_batch("CREATE TRIGGER no BEFORE INSERT ON account_answers BEGIN SELECT RAISE(ABORT, 'no'); END").unwrap();
+    person.press(KeyCode::Esc).reads("stop.failed.title");
+    assert!(person.screen_is(Some(&Screen::Upgrade)));
+}
+
+/// Point 1: what today's user of a server that doesn't offer it sees, asks for and stores
+#[test]
+fn with_a_server_that_does_not_offer_it_nothing_is_new() {
+    let world = old_world();
+    world.server.store().is_switched_off = true;
+    let person = Person::at(&world.device);
+    person.unlock();
+    person.app(|app| assert!(cards::top(app).is_none() && cards::all(app).is_empty() && !holds_syncs(app)));
+    lines(&world.server);
+    person.key('y');
+    assert!(lines(&world.server).iter().all(|line| line.contains(" v1/")), "a sync asks for nothing new");
+    let section = include_str!("../../locales/en-GB.yml").split_once("\naccount_sync:").unwrap().1;
+    let new: Vec<&str> = section.lines().filter_map(|line| line.split_once(": \"")).map(|(_, text)| text.trim_end_matches('"')).filter(|text| text.len() > 14).collect();
+    assert!(new.len() > 150);
+    for key in ['s', 'K', 'H', 'u', 'o', 'P'] {
+        person.key(key);
+        for (width, height) in [(80, 24), (160, 90)] {
+            let screen = person.drawn(width, height);
+            for text in &new {
+                assert!(!screen.contains(text), "{key}: {text}:\n{screen}");
+            }
+        }
+        if key == 'P' {
+            person.press(KeyCode::Esc);
+        }
+    }
+    person.app(|app| assert!(app.account.dialog.is_none() && matches!(app.state, AppState::Settings { .. })));
+    for table in ["account_answers", "sealed_sync WHERE sync_key IS NOT NULL", "pending_key"] {
+        assert_eq!(world.device.count(table), 0, "{table}");
+    }
+}
+
+#[test]
+fn quitting_in_the_middle_asks_once_and_goes_on_the_next_time() {
+    let world = old_world();
+    let person = Person::at(&world.device);
+    person.unlock();
+    // On a thread of its own, which waits for the server until it's told to stop
+    let (reached, is_reached) = mpsc::channel();
+    let (go_on, may_go_on) = mpsc::channel::<()>();
+    world.server.before(move |seen| {
+        if seen.is(ITEMS) {
+            let _ = reached.send(());
+            let _ = may_go_on.recv();
+        }
+        None
+    });
+    person.app(App::enable_background_sync);
+    person.key('u').type_in(database_password());
+    person.press(KeyCode::Enter);
+    is_reached.recv().unwrap();
+    person.tick().reads("move.upgrade_title").reads("move.keep_open").press(KeyCode::Esc).reads("move.show");
+    person.key('q').reads("quit.title").reads("quit.body").press(KeyCode::Enter);
+    assert!(!person.app(|app| app.should_quit()));
+    person.key('q').choose(&say("quit.go"));
+    assert!(person.app(|app| app.should_quit()));
+    drop(go_on);
+    person.app(|app| {
+        app.wait_for_sync(Duration::from_secs(10));
+        assert!(matches!(app.account.moving.as_ref().unwrap().view, MoveView::Running { .. }));
+    });
+}

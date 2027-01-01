@@ -83,6 +83,7 @@ pub fn join(joiner: &Joiner<'_>, password: Option<&str>, on_page: OnPage<'_>) ->
 
 /// Join with a key that this device has just given the account. If the password has been changed since
 /// it was wrapped, the server is owed it under the new one.
+#[cfg(test)]
 pub fn join_with(joiner: &Joiner<'_>, key: &AccountKey, on_page: OnPage<'_>) -> JoinResult {
     alone(joiner, |turn| in_turn::join_with(turn, joiner, key, on_page))
 }

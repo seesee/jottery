@@ -20,7 +20,9 @@ use anyhow::Result;
 use rusqlite::Connection;
 
 pub use files::STORAGE_QUOTA;
-pub use join::{in_turn, join, join_with, join_with_own_key, Joiner, JoinResult};
+#[cfg(test)]
+pub use join::join_with;
+pub use join::{in_turn, join, join_with_own_key, Joiner, JoinResult};
 pub use lock::{LOCK_SUFFIX, NOTE_LOCK_SUFFIX};
 pub use pull::items_at_most;
 use run::{stop_for, Run, SealedOutcome, Start, StopReason};

@@ -26,7 +26,10 @@ fn show_outcome<T>(app: &mut App, settled: Result<Settled<T>>, done: String) {
         }
         Ok(Settled::Gone) => t!("conflict.no_conflict").to_string(),
         // The screen shows the conflict as it is now, for another choice
-        Ok(Settled::Changed) => return,
+        Ok(Settled::Changed) => {
+            app.error = Some(t!("account_sync.conflict.changed").to_string());
+            return;
+        }
         Err(e) => {
             app.error = Some(format!("{}: {}", t!("conflict.resolve_failed"), e));
             return;
@@ -36,8 +39,28 @@ fn show_outcome<T>(app: &mut App, settled: Result<Settled<T>>, done: String) {
     app.sync_status_set_at = Some(Instant::now());
 }
 
+/// What can be chosen: with a deletion there is nothing to keep beside this note, and with a text that
+/// can't be read nothing but this one.
+pub fn choices(app: &App) -> Vec<(char, String)> {
+    let is_deletion = app.conflict_data.as_ref().is_some_and(|conflict| conflict.is_deletion());
+    let mut choices = vec![('1', t!("status_bar.keep_mine").to_string())];
+    if is_deletion {
+        choices.push(('2', t!("account_sync.conflict.accept_deletion").to_string()));
+    } else if !app.conflict_server_unreadable {
+        choices.push(('2', t!("status_bar.keep_server").to_string()));
+        choices.push(('3', t!("status_bar.keep_both").to_string()));
+    }
+    choices
+}
+
 /// Handle key events in conflict resolution modal
 pub fn handle_conflict_key(app: &mut App, key: KeyEvent) -> Result<()> {
+    if let KeyCode::Char(number @ '1'..='3') = key.code {
+        // A key that is held down, or pressed twice, answers no second question
+        if app.is_key_held || !choices(app).iter().any(|(key, _)| *key == number) {
+            return Ok(());
+        }
+    }
     match key.code {
         // Cancel - return to note list
         KeyCode::Esc | KeyCode::Char('q') => {

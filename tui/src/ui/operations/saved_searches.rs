@@ -18,6 +18,17 @@ pub fn open_picker(app: &mut App) -> Result<()> {
     Ok(())
 }
 
+/// Read them again if the list of them is showing, as what is in the vault has changed.
+pub fn reload(app: &mut App) {
+    if !matches!(app.view_mode, ViewMode::SavedSearches) {
+        return;
+    }
+    match load(app) {
+        Ok(()) => app.selected_saved_search = app.selected_saved_search.min(app.saved_searches.len().saturating_sub(1)),
+        Err(e) => app.debug_log(&format!("Could not reload the saved searches: {e}")),
+    }
+}
+
 fn load(app: &mut App) -> Result<()> {
     let db = app.db.as_ref().context("Database not available")?;
     let key = app.key.as_ref().context("Key not available")?;

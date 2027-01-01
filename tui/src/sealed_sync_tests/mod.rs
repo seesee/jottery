@@ -22,5 +22,6 @@ mod random;
 mod restored;
 mod rounds;
 mod rules;
+mod screens;
 mod server;
 mod stops;

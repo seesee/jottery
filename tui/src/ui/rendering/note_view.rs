@@ -28,10 +28,29 @@ pub fn render_note_view(app: &App, frame: &mut Frame) {
         .title(t!("screen.note_title", mode = mode_text).to_string())
         .borders(Borders::ALL);
 
+    // Help text, all of it: what is said of a note can be longer than a line
+    let hint = match app.input_mode {
+        _ if app.save_failed => t!("note.save_retry_hint"),
+        InputMode::Normal | InputMode::Insert | InputMode::SettingsEdit | InputMode::PasswordVerify
+            | InputMode::BulkAddTags | InputMode::BulkRemoveTags | InputMode::BulkSetColour | InputMode::BulkExportPath
+            | InputMode::SaveSearchName => t!("note.view_hint"),
+        InputMode::Tag => t!("tags.edit_hint"),
+        InputMode::AttachmentPath => t!("attachment.path_hint"),
+    };
+    let mut help: Vec<Line> = app.error.iter()
+        .map(|error| Line::styled(error.as_str(), Style::default().fg(app.color_scheme.error)))
+        .collect();
+    if let (Some(notice), InputMode::Normal) = (crate::ui::account::health::open_unsent_notice(app), &app.input_mode) {
+        help.push(Line::styled(format!("⚠ {notice}"), Style::default().fg(app.color_scheme.warning)));
+    }
+    help.push(Line::styled(hint.to_string(), Style::default().fg(app.color_scheme.muted)));
+    let help = Paragraph::new(help).alignment(Alignment::Center).wrap(Wrap { trim: true });
+    let help_height = (help.line_count(size.width.saturating_sub(2)) as u16).clamp(3, (size.height / 2).max(3));
+
     let constraints = vec![
         Constraint::Length(2),  // Tags display
         Constraint::Min(0),     // Note content
-        Constraint::Length(3),  // Help text
+        Constraint::Length(help_height),
     ];
 
     let chunks = Layout::default()
@@ -76,20 +95,6 @@ pub fn render_note_view(app: &App, frame: &mut Frame) {
         .wrap(Wrap { trim: false });
     frame.render_widget(text, chunks[1]);
 
-    // Help text
-    let hint = match app.input_mode {
-        _ if app.save_failed => t!("note.save_retry_hint"),
-        InputMode::Normal | InputMode::Insert | InputMode::SettingsEdit | InputMode::PasswordVerify
-            | InputMode::BulkAddTags | InputMode::BulkRemoveTags | InputMode::BulkSetColour | InputMode::BulkExportPath
-            | InputMode::SaveSearchName => t!("note.view_hint"),
-        InputMode::Tag => t!("tags.edit_hint"),
-        InputMode::AttachmentPath => t!("attachment.path_hint"),
-    };
-    let mut help: Vec<Line> = app.error.iter()
-        .map(|error| Line::styled(error.as_str(), Style::default().fg(app.color_scheme.error)))
-        .collect();
-    help.push(Line::styled(hint.to_string(), Style::default().fg(app.color_scheme.muted)));
-    let help = Paragraph::new(help).alignment(Alignment::Center);
     frame.render_widget(help, chunks[2]);
 
     // Show cursor

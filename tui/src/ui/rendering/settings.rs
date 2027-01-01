@@ -11,6 +11,7 @@ use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use rust_i18n::t;
 
 use crate::password_storage::StorageBackendType;
+use crate::ui::account;
 use crate::ui::app::App;
 use crate::ui::rendering::modal::render_confirmation_modal;
 use crate::ui::state::InputMode;
@@ -106,6 +107,8 @@ pub fn render_settings(app: &App, frame: &mut Frame) {
         .and_then(|db| crate::repository::NoteRepository::new(db.connection()).count_pending().ok())
         .unwrap_or(0);
 
+    // What the account needs comes before what can be set
+    let mut all_lines = account::rendering::settings_lines(app);
     let mut settings_text = vec![
         Line::from(vec![
             Span::styled(t!("settings.title"), Style::default().fg(app.color_scheme.title).add_modifier(Modifier::BOLD)),
@@ -185,6 +188,8 @@ pub fn render_settings(app: &App, frame: &mut Frame) {
         settings_text.push(Line::from(format!("  • {}", t!("settings.instructions_force_sync"))));
     }
 
+    settings_text.extend(account::rendering::settings_keys(app));
+
     settings_text.push(Line::from(""));
     settings_text.push(Line::from(vec![
         Span::styled(format!("{}: ", t!("settings.sync")), Style::default().fg(app.color_scheme.title).add_modifier(Modifier::BOLD)),
@@ -208,7 +213,7 @@ pub fn render_settings(app: &App, frame: &mut Frame) {
     }
 
     // Add status and error messages if present
-    let mut all_lines = settings_text;
+    all_lines.append(&mut settings_text);
 
     // Show user portal link if sync endpoint is configured
     if let Some(endpoint) = &app.settings.sync_endpoint {
