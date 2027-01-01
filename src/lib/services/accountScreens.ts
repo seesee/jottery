@@ -70,9 +70,11 @@ export const moveTitle = (purpose: MovePurpose): string => `accountSync.move.${p
 
 function ofMove(move: MoveView): Card {
   const show = [label('move', 'move.show')];
-  const card = (title: Words, tone: Card['tone'] = 'info', deeds = show, ...body: Words[]): Card => ({ id: 'move', tone, title, body, deeds });
+  const also = move.passwordChanged ? [own('move.passwordChanged')] : [];
+  const card = (title: Words, tone: Card['tone'] = 'info', deeds = show, ...body: Words[]): Card => ({ id: 'move', tone, title, body: [...body, ...also], deeds });
   switch (move.step) {
     case 'running': return card({ key: moveTitle(move.purpose) }, 'info', show, own('move.waits'));
+    case 'givingUp': return card(own('move.giveUpTitle'));
     case 'password': return card(own('move.passwordTitle'), 'warning');
     case 'agree': return card(own('left.title'), 'warning');
     case 'elsewhere': return card(own('elsewhere.title'));
@@ -89,6 +91,11 @@ export const passwordWords = ({ why, device }: Extract<AccountNeed, { kind: 'pas
   body: why === 'own' ? own('join.own') : device ? own(`join.${why}On`, { device }) : own(`join.${why}`),
 });
 
+/** That it isn't finished is not said while it may be */
+export const unfinishedWords = ({ purpose, mayBeDone }: Pick<Extract<AccountNeed, { kind: 'unfinished' }>, 'purpose' | 'mayBeDone'>): { title: Words; body: Words } => mayBeDone
+  ? { title: own('move.uncertainTitle'), body: own('move.uncertain') }
+  : { title: own(purpose === 'upgrade' ? 'move.unfinishedUpgrade' : 'move.unfinishedReplace'), body: own('move.unfinished') };
+
 function ofNeed(need: AccountNeed, where: 'top' | 'settings', isRefused: boolean): Card | undefined {
   const card = (title: Words, tone: Card['tone'], deeds: Card['deeds'], ...body: Words[]): Card => ({ id: 'need', tone, title, body, deeds });
   const isTop = where === 'top';
@@ -99,8 +106,10 @@ function ofNeed(need: AccountNeed, where: 'top' | 'settings', isRefused: boolean
       return card(own('upgrade.title'), isRefused ? 'warning' : 'info', [
         ...(isTop && !isRefused ? [label('later', 'later')] : []), label('upgrade', 'upgrade.start'),
       ], ...(isRefused ? [own('upgrade.refused')] : []), own('upgrade.body'));
-    case 'unfinished':
-      return card(own(need.purpose === 'upgrade' ? 'move.unfinishedUpgrade' : 'move.unfinishedReplace'), 'info', [label('carryOn', 'carryOn')], own('move.unfinished'));
+    case 'unfinished': {
+      const { title, body } = unfinishedWords(need);
+      return card(title, 'info', [label('carryOn', 'carryOn')], body);
+    }
     case 'password': {
       const { title, body } = passwordWords(need);
       return card(title, 'warning', [label('password', 'join.enter')], body);
@@ -205,6 +214,9 @@ export function sayOf(result: UploadAnswer, asked: 'account' | 'vault' = 'accoun
 
 /** Close a dialogue that is over, but not another that was opened meanwhile */
 export const closeDialog = (...own: AccountDialog[]): void => accountDialog.update(open => open && own.includes(open) ? null : open);
+
+/** From the question whether to go on, to the move that was begun or given up. If another window had ended it there is none, and nothing to show */
+export const showMove = (): void => accountDialog.update(open => open === 'carryOn' || open === 'move' ? get(moveView) && 'move' : open);
 
 /** The dialogue that goes on from where a move ended, if there is anything to go on with */
 export function dialogFor(need: AccountNeed): AccountDialog | undefined {

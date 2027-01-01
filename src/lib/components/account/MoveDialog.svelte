@@ -5,7 +5,7 @@
    */
   import { onMount } from 'svelte';
   import { _ } from 'svelte-i18n';
-  import { agreeToLeave, answerPassword, dismissMove, moveView, startMove, stopMove } from '../../services/accountMove';
+  import { agreeToLeave, answerPassword, dismissMove, moveView, startMove, stopMove, type MoveView } from '../../services/accountMove';
   import { accountDialog, closeDialog, dialogFor, moveTitle, quarterOf, stopOf } from '../../services/accountScreens';
   import { accountNeed, devicesPage } from '../../services/syncAccount';
   import { stopText, type AnyStop } from '../../services/syncTexts';
@@ -43,11 +43,17 @@
     switch (now.step) {
       case 'running':
       case 'gaveUp': return moveTitle(now.purpose);
+      case 'givingUp': return 'accountSync.move.giveUpTitle';
       case 'done': return `accountSync.move.${now.purpose === 'upgrade' ? 'upgradeDone' : 'replaceDone'}`;
       case 'stopped': return stopText(now.reason).title;
       default: return `accountSync.${TITLES[now.step]}`;
     }
   }
+
+  $: waitText = ({ seconds }: { seconds?: number }) => seconds === undefined ? $_('accountSync.move.retrying') : $_('accountSync.move.waiting', { values: { seconds } });
+  /** What became of it, where that is known */
+  const knownOf = ({ isDone, mayBeDone, wasGivingUp, isKept }: Extract<MoveView, { step: 'stopped' }>): string | undefined =>
+    isDone ? 'accountSync.move.switched' : mayBeDone ? 'accountSync.move.mayBeDone' : wasGivingUp ? 'accountSync.move.notGivenUp' : isKept ? 'accountSync.move.stopped' : undefined;
 
   const hide = () => closeDialog('move');
   /** The end was seen */
@@ -100,11 +106,13 @@
         {/if}
       </ul>
       <p class="sr-only" role="status">{quarter === undefined ? '' : $_('accountSync.move.progress', { values: { percent: quarter } })}</p>
-      {#if waiting}
-        <p class="text-sm" role="status">{waiting.seconds === undefined ? $_('accountSync.move.retrying') : $_('accountSync.move.waiting', { values: { seconds: waiting.seconds } })}</p>
-      {/if}
+      {#if waiting}<p class="text-sm" role="status">{waitText(waiting)}</p>{/if}
       <p>{$_('accountSync.move.keepOpen')}</p>
       <p class="text-sm">{$_('accountSync.move.stopHint')}</p>
+
+    {:else if view.step === 'givingUp'}
+      <p>{$_('accountSync.move.givingUp')}</p>
+      {#if view.waiting}<p class="text-sm" role="status">{waitText(view.waiting)}</p>{/if}
 
     {:else if view.step === 'password'}
       <p>{$_(view.whose === 'vault' ? 'accountSync.move.vaultPassword' : 'accountSync.move.accountPassword')}</p>
@@ -141,7 +149,8 @@
 
     {:else if view.step === 'stopped'}
       <StopMessage reason={view.reason} isTitled={false} />
-      <p>{$_(view.isDone ? 'accountSync.move.switched' : view.mayBeDone ? 'accountSync.move.mayBeDone' : 'accountSync.move.stopped')}</p>
+      {@const known = knownOf(view)}
+      {#if known}<p>{$_(known)}</p>{/if}
       {#if view.copyBytes !== undefined}
         <p class="text-sm">{$_('accountSync.move.roomUsed', { values: { size: attachmentService.formatFileSize(view.copyBytes) } })}</p>
       {/if}
@@ -159,10 +168,11 @@
       {#if view.mayHoldOldCopies}<p class="text-sm">{$_('accountSync.move.oldCopies')}</p>{/if}
     {/if}
 
+    {#if view.passwordChanged}<p class="font-medium">{$_('accountSync.move.passwordChanged')}</p>{/if}
     {#if problem}<StopMessage reason={problem} />{/if}
 
     <svelte:fragment slot="buttons">
-      {#if view.step === 'running'}
+      {#if view.step === 'running' || view.step === 'givingUp'}
         <DialogButton disabled={view.isStopping} onClick={stopMove}>{$_(view.isStopping ? 'accountSync.move.stopping' : 'accountSync.move.stop')}</DialogButton>
         <DialogButton tone="main" onClick={hide}>{$_('accountSync.move.background')}</DialogButton>
       {:else if view.step === 'password'}

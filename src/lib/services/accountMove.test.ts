@@ -11,9 +11,9 @@ import { isLocked, notes, settings } from '../stores/appStore';
 import { vaultReloads } from '../stores/storeHelpers';
 import type { UserSettings } from '../types';
 import {
-  agreeToLeave, answerPassword, dismissMove, followUp, forgetMove, giveUp, moveView, replaceKeyWithNewPassword, startMove, stopMove, whenIdle, type MoveView,
+  agreeToLeave, answerPassword, dismissMove, followUp, forgetMove, giveUp, moveView, replaceKeyWithNewPassword, seeToAccount, startMove, stopMove, whenIdle, type MoveView,
 } from './accountMove';
-import { verifyUnlockPassword } from './initService';
+import { changePassword, verifyUnlockPassword } from './initService';
 import { accountNeed, forgetAccount, lookAtAccount, passwordCase, setWait } from './syncAccount';
 import { alone } from './syncLock';
 import { syncRepository } from './syncRepository';
@@ -44,6 +44,22 @@ async function agreed(copyNotes = false): Promise<MoveView> {
   agreeToLeave({ copyNotes });
   await settled();
   return get(moveView)!;
+}
+const offline = async (): Promise<never> => { throw new TypeError('offline'); };
+/** The answer to the commit gets lost, and then the connection is. @param isMade - Whether the server had switched */
+function loseCommit({ server }: Pick<JoinedVault, 'server'>, isMade: boolean) {
+  server.before = async request => {
+    if (!isCommit(request)) return undefined;
+    if (isMade) { server.after = async () => { server.before = offline; server.after = undefined; throw new TypeError('lost'); }; return undefined; }
+    server.before = offline;
+    throw new TypeError('lost');
+  };
+}
+/** It tries for as long as that is of use, and the person has had enough */
+async function stopWaiting(): Promise<MoveView> {
+  await vi.waitFor(() => expect(get(moveView)).toMatchObject({ waiting: expect.anything() as object }));
+  stopMove();
+  return until('stopped');
 }
 /** Keep an answer back until the test lets it go */
 function hold({ server }: Pick<JoinedVault, 'server'>, is: (request: FakeRequest) => boolean) {
@@ -132,7 +148,7 @@ describe('upgrading', () => {
     stopMove();
     expect(get(moveView)).toMatchObject({ step: 'running', isStopping: true });
     go();
-    expect(await until('stopped')).toMatchObject({ reason: 'cancelled' });
+    expect(await until('stopped')).toEqual({ purpose: 'upgrade', step: 'stopped', reason: 'cancelled', isKept: true });
     await vi.waitFor(() => expect(get(accountNeed)).toEqual({ kind: 'unfinished', purpose: 'upgrade' }));
     dismissMove();
 
@@ -206,7 +222,44 @@ describe('upgrading', () => {
     const world = await oldWorld();
     world.server.isSealedSyncOff = true;
     await startMove('upgrade', PASSWORD);
-    expect(await until('stopped')).toMatchObject({ reason: 'switchedOff' });
+    expect(await until('stopped')).toEqual({ purpose: 'upgrade', step: 'stopped', reason: 'switchedOff' }); // nothing was prepared that could be kept
+  });
+
+  it('says nothing of what was switched if another window has done it already', async () => {
+    const world = await oldWorld();
+    await startMove('upgrade', PASSWORD);
+    await until('done');
+    await whenIdle();
+    dismissMove();
+    await startMove('upgrade', PASSWORD);
+    expect(await until('stopped')).toEqual({ purpose: 'upgrade', step: 'stopped', reason: 'alreadyMoved' });
+    expect(world.server.vaultOf(world.account).state).toBe('ready');
+  });
+
+  it('never says that the account isn\'t switched once it is, whatever keeps this device from following', async () => {
+    const world = await oldWorld();
+    world.server.after = async (request, response) => {
+      if (!isCommit(request) || !response.ok) return undefined;
+      world.server.after = undefined;
+      await changePassword(PASSWORD, OTHER_PASSWORD);
+      return undefined;
+    };
+    await startMove('upgrade', PASSWORD);
+    expect(await until('password')).toMatchObject({ whose: 'vault' });
+    stopMove();
+    expect(await until('stopped')).toEqual({ purpose: 'upgrade', step: 'stopped', reason: 'cancelled', isDone: true });
+  });
+
+  it('shows the copies that it stored before it was stopped', async () => {
+    const world = await oldWorld();
+    await plantBad(world);
+    await startMove('upgrade', PASSWORD);
+    await until('agree');
+    world.server.before = async request => isItems(request) || isCommit(request) ? new Response(JSON.stringify({ error: 'no', code: 'account_disabled' }), { status: 403 }) : undefined;
+    await agreed(true);
+    await settled();
+    expect(get(moveView)).toMatchObject({ step: 'stopped' });
+    expect(get(notes).filter(({ content }) => content.startsWith('# Kept'))).toHaveLength(1);
   });
 
   it('says how much room it took of a full account', async () => {
@@ -229,7 +282,61 @@ describe('upgrading', () => {
     await vi.waitFor(() => expect(get(moveView)).toMatchObject({ waiting: { seconds: 3600 } }));
     stopMove();
     await settled();
-    expect(get(moveView)).toMatchObject({ step: 'stopped', mayBeDone: true });
+    expect(get(moveView)).toEqual({ purpose: 'upgrade', step: 'stopped', reason: 'cancelled', mayBeDone: true });
+    await whenIdle();
+    expect(get(accountNeed)).toEqual({ kind: 'unfinished', purpose: 'upgrade', mayBeDone: true });
+  });
+
+  it('nor after a restart, nor as it can\'t be given up', async () => {
+    const world = await oldWorld();
+    loseCommit(world, false);
+    await startMove('upgrade', PASSWORD);
+    await stopWaiting();
+    await whenIdle();
+    forgetMove();
+    forgetAccount(); // the app starts again
+    world.server.before = undefined;
+    expect(await lookAtAccount(PASSWORD)).toEqual({ kind: 'unfinished', purpose: 'upgrade', mayBeDone: true });
+    world.server.before = offline;
+    const isOver = giveUp();
+    expect(await stopWaiting()).toEqual({ purpose: 'upgrade', step: 'stopped', reason: 'cancelled', mayBeDone: true, wasGivingUp: true });
+    await isOver;
+    world.server.before = undefined;
+    await giveUp();
+    expect(get(moveView)).toMatchObject({ step: 'gaveUp' });
+  });
+
+  it('isn\'t given up if the server had switched', async () => {
+    const world = await oldWorld();
+    loseCommit(world, true);
+    await startMove('upgrade', PASSWORD);
+    await stopWaiting();
+    await whenIdle();
+    world.server.before = undefined;
+    await giveUp();
+    expect(get(moveView)).toEqual({ purpose: 'upgrade', step: 'stopped', reason: 'committed', isDone: true });
+    expect(world.server.vaultOf(world.account).state).toBe('ready');
+  });
+
+  it('can be stopped while it is given up, which isn\'t called upgrading, and then doesn\'t go on by itself', async () => {
+    const world = await oldWorld();
+    await plantBad(world);
+    await startMove('upgrade', PASSWORD);
+    await until('agree');
+    forgetMove(); // closed there, and not stopped
+    await lookAtAccount();
+    world.server.before = offline;
+    const isOver = giveUp();
+    await vi.waitFor(() => expect(get(moveView)).toMatchObject({ step: 'givingUp', waiting: expect.anything() as object }));
+    expect(get(moveView)).not.toHaveProperty('isStopping');
+    stopMove();
+    await isOver;
+    expect(get(moveView)).toEqual({ purpose: 'upgrade', step: 'stopped', reason: 'cancelled', isKept: true, wasGivingUp: true });
+    dismissMove();
+    world.server.before = undefined;
+    await followUp(PASSWORD);
+    expect(get(moveView)).toBeNull();
+    expect(get(accountNeed)).toMatchObject({ kind: 'unfinished' });
   });
 });
 
@@ -243,6 +350,14 @@ describe('another device is at work', () => {
     if (!canTakeOver) return;
     await startMove('upgrade', PASSWORD, { takeOver: true });
     await until('done');
+  });
+
+  it('and isn\'t on the account any more: nobody has to wait for it', async () => {
+    const world = await oldWorld();
+    world.server.before = async ({ method, path }) => method === 'POST' && path === MOVE
+      ? new Response(JSON.stringify({ error: 'no', code: 'move_in_progress', device: null, lastActivity: new Date().toISOString() }), { status: 409 }) : undefined;
+    await startMove('upgrade', PASSWORD);
+    expect(await until('elsewhere')).toMatchObject({ device: null, canTakeOver: true });
   });
 
   it('and takes over from this one', async () => {
@@ -289,6 +404,21 @@ describe('replacing the key', () => {
     await openAccount(vault.server, vault.account, OTHER_PASSWORD);
   });
 
+  it('with a new one, and it doesn\'t come to it: nobody goes back to the old one in good faith', async () => {
+    const { server } = await sealedWorld();
+    server.isSealedSyncOff = true;
+    await replaceKeyWithNewPassword(PASSWORD, OTHER_PASSWORD);
+    expect(await until('stopped')).toEqual({ purpose: 'replaceKey', step: 'stopped', reason: 'switchedOff', passwordChanged: true });
+    expect(await verifyUnlockPassword(PASSWORD)).toBe(false);
+  });
+
+  it('with a new one that is then stopped at a question, too', async () => {
+    const world = await sealedWorld();
+    world.server.beginMove(world.server.account(world.account));
+    await replaceKeyWithNewPassword(PASSWORD, OTHER_PASSWORD);
+    expect(await until('elsewhere')).toMatchObject({ passwordChanged: true });
+  });
+
   it('where the account has another password by now', async () => {
     const vault = await sealedWorld();
     Object.assign(vault.server.vaultOf(vault.account), { wrappedKey: await wrappedFor(OTHER_PASSWORD), keyUpdatedAt: 'later' });
@@ -314,4 +444,22 @@ it('closing the window is asked about once while it runs, and not after', async 
   go();
   await settled();
   expect(isAsked()).toBe(false);
+});
+
+it('the first sync of a device of version 1 waits until the account was looked at, and that of one in the account doesn\'t', async () => {
+  const world = await oldWorld();
+  const { isHeld, go } = hold(world, ({ path }) => path === '/api/v2/vault');
+  let isOver = false;
+  const seen = seeToAccount().then(() => { isOver = true; });
+  await isHeld;
+  await new Promise(resolve => setTimeout(resolve, 5));
+  expect(isOver).toBe(false);
+  go();
+  await seen;
+  await closeVault();
+
+  const joined = await sealedWorld();
+  const answer = hold(joined, ({ path }) => path === '/api/v2/vault');
+  await seeToAccount();
+  answer.go();
 });

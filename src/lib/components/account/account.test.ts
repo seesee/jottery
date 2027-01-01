@@ -12,6 +12,7 @@ import { oldWorld, openAccount, plantBad, quickPasswords, sealedWorld } from '..
 import { oldVault, wrappedFor } from '../../../test/oldVault';
 import { OTHER_KEY_ID, OTHER_PASSWORD, PASSWORD, THIRD_PASSWORD } from '../../../test/secrets';
 import { closeVault, ID } from '../../../test/sealedVault';
+import { discardMove } from '../../services/sealedMoveRecord';
 import { forgetMove, moveView, whenIdle, type MoveView } from '../../services/accountMove';
 import { forgetScreens } from '../../services/accountScreens';
 import * as initService from '../../services/initService';
@@ -180,6 +181,25 @@ describe('the upgrade', () => {
     press('Give up');
     await shows('Your synced notes stay as they were.');
     expect(await syncRepository.getMove()).toBeUndefined();
+  });
+
+  it.each(['Give up', 'Carry on'])('that another window gave up already leaves no empty dialogue behind "%s"', async button => {
+    const world = await oldWorld();
+    await plantBad(world);
+    await lookAtAccount(PASSWORD);
+    press('Upgrade', banner());
+    type(PASSWORD);
+    press('Upgrade');
+    await shows('Some things can\'t be converted');
+    press('Not now');
+    await vi.waitFor(() => press('Carry on'));
+    await discardMove((await syncRepository.getMove())!.wrappedPendingKey);
+    world.server.vaultOf(world.account).move = null;
+    type(PASSWORD);
+    press(button);
+    await isClosed();
+    await vi.waitFor(() => expect(textOf(banner())).toContain('Upgrade your synced notes'));
+    expect(world.server.vaultOf(world.account).state).toBe('legacy');
   });
 });
 
@@ -398,8 +418,13 @@ it.each<[string, MoveView, string[], string[]]>([
   ['another device that has just done something', { purpose: 'upgrade', step: 'elsewhere', device: 'Phone', lastActivity: '2026-12-30T10:00:00Z', canTakeOver: false }, ['Phone is preparing your synced notes.', 'once it has done nothing for 15 minutes', 'Last heard of: '], ['Close']],
   ['another device that went quiet', { purpose: 'upgrade', step: 'elsewhere', device: null, lastActivity: 'nonsense', canTakeOver: true }, ['no longer on your account', 'the other one stops'], ['Close', 'Take over']],
   ['another device that took over', { purpose: 'upgrade', step: 'lost', device: null }, ['Another device is preparing your synced notes now. Nothing is lost here.'], ['Close']],
-  ['a server that can\'t be reached', { purpose: 'upgrade', step: 'stopped', reason: 'offline' }, ['The server can\'t be reached', 'Your notes are safe on this device.', 'Nothing has been switched over'], ['Close']],
+  ['a server that can\'t be reached', { purpose: 'upgrade', step: 'stopped', reason: 'offline', isKept: true }, ['The server can\'t be reached', 'Your notes are safe on this device.', 'Nothing has been switched over'], ['Close']],
   ['an end that isn\'t known', { purpose: 'replaceKey', step: 'stopped', reason: 'offline', mayBeDone: true }, ['It isn\'t certain yet'], ['Close']],
+  ['an account that is upgraded already', { purpose: 'upgrade', step: 'stopped', reason: 'alreadyMoved' }, ['There\'s nothing left to do'], ['Close']],
+  ['a switch that was made', { purpose: 'upgrade', step: 'stopped', reason: 'offline', isDone: true }, ['Your account has been switched over already'], ['Close']],
+  ['a giving up that waits', { purpose: 'upgrade', step: 'givingUp', waiting: { seconds: 5 } }, ['Giving up', 'You can go on writing', 'Trying again in 5 seconds'], ['Stop', 'Hide']],
+  ['a giving up that was stopped', { purpose: 'upgrade', step: 'stopped', reason: 'cancelled', isKept: true, wasGivingUp: true }, ['It isn\'t given up yet'], ['Close']],
+  ['a new key that didn\'t come to it, after the password', { purpose: 'replaceKey', step: 'elsewhere', device: 'Phone', canTakeOver: false, passwordChanged: true }, ['Your notes password has changed already. Use the new one on this device.'], ['Close']],
   ['a full account', { purpose: 'upgrade', step: 'stopped', reason: 'overQuota', copyBytes: 5 * 1024 * 1024 }, ['Your account is full', 'So far it takes 5'], ['Close']],
   ['a move that waits for the server', { purpose: 'upgrade', step: 'running', progress: { read: 3, of: 12, sent: 2, files: 1 }, waiting: { seconds: 30 } }, ['Read: 3 of 12', 'Uploaded: 2', 'Files uploaded: 1', 'Trying again in 30 seconds', 'You can stop at any time'], ['Stop', 'Hide']],
   ['what was left behind', { purpose: 'upgrade', step: 'done', leftBehind: 4, mayHoldOldCopies: true, passwordDiffers: true }, ['Left behind: 4', 'still removing earlier copies', 'its own password'], ['Close']],
@@ -409,8 +434,9 @@ it.each<[string, MoveView, string[], string[]]>([
   accountDialog.set('move');
   flushSync();
   for (const text of texts) expect(textOf(dialog())).toContain(text);
+  if (view.step === 'givingUp') expect(textOf(dialog())).not.toContain('Upgrading');
   // That is never said where it isn't so, or isn't known
-  if (view.step !== 'stopped' || view.mayBeDone) expect(textOf(dialog())).not.toContain('Nothing has been switched');
+  if (view.step !== 'stopped' || !view.isKept || view.wasGivingUp) expect(textOf(dialog())).not.toContain('Nothing has been switched');
   expect(buttonsIn(dialog()).map(({ textContent }) => textContent?.trim())).toEqual(buttons);
 });
 

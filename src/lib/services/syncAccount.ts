@@ -13,7 +13,7 @@
 import { get, writable } from 'svelte/store';
 import { isLocked, syncStopped } from '../stores/appStore';
 import { reloadVault } from '../stores/storeHelpers';
-import type { AccountNotes, PasswordCase } from '../types';
+import type { AccountNotes, MoveRecord, PasswordCase } from '../types';
 import { verifyUnlockPassword } from './initService';
 import { keyManager } from './keyManager';
 import { SealedDataError, unwrapSyncKey } from './sealedFormat';
@@ -35,7 +35,8 @@ export type AccountNeed =
   /** `isNew`: it wasn't offered before. `neverSynced`: this device can't know whether another has done it already */
   | { kind: 'upgrade'; isNew: boolean; neverSynced: boolean; noteCount?: number }
   /** A move of this device's own that was stopped, or that the app was closed in */
-  | { kind: 'unfinished'; purpose: MovePurpose }
+  /** `mayBeDone`: its commit was sent, and nobody knows what came of that */
+  | { kind: 'unfinished'; purpose: MovePurpose; mayBeDone?: true }
   /** The password of the account's key. `isIn`: this device is in the account already */
   | { kind: 'password'; why: 'upgraded' | 'replaced' | 'own'; device?: string; isIn: boolean; hasOwnKey: boolean; trouble?: JoinStop }
   | { kind: 'emptied'; isPaused: boolean }
@@ -44,6 +45,10 @@ export type AccountNeed =
   | { kind: 'oldServer' };
 
 const NONE: AccountNeed = { kind: 'none' };
+
+/** Of a move as it is stored. A first key is none that anybody has to go on with */
+export const unfinished = (record?: MoveRecord): AccountNeed | undefined =>
+  record && record.purpose !== 'firstKey' ? { kind: 'unfinished', purpose: record.purpose, ...(record.isCommitSent && { mayBeDone: true }) } : undefined;
 
 export const accountNeed = writable<AccountNeed>(NONE);
 /** Whether the encryption key can be replaced: this device is in the account, and the server lets accounts move */
@@ -146,11 +151,10 @@ async function needOf(asker: Asker, found: AccountSituation, password?: string):
   }), asker);
   canReplaceKey.set(situation === 'current' && !!vault?.sealedSync);
 
-  const record = await syncRepository.getMove();
-  const isMoving = !!record && record.purpose !== 'firstKey';
-  if (isMoving && record.purpose !== 'firstKey' && (situation === 'current' || situation === 'needsUpgrade')) {
+  const begun = unfinished(await syncRepository.getMove());
+  if (begun && (situation === 'current' || situation === 'needsUpgrade')) {
     await showCase(notes);
-    return { kind: 'unfinished', purpose: record.purpose };
+    return begun;
   }
 
   switch (situation) {

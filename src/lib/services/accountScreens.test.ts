@@ -27,6 +27,8 @@ const CASES: [string, Partial<AccountState>, string[], string[]][] = [
   ['an upgrade, after "Later"', { need: upgrade(false) }, [], ['need upgrade']],
   ['an upgrade that the server insists on', { need: upgrade(false), stopped: { reason: 'updateRequired' } }, ['need upgrade'], ['need upgrade']],
   ['a move that was stopped', { need: { kind: 'unfinished', purpose: 'replaceKey' } }, ['need carryOn'], ['need carryOn']],
+  ['a move that may have gone through', { need: { kind: 'unfinished', purpose: 'upgrade', mayBeDone: true } }, ['need carryOn'], ['need carryOn']],
+  ['a move that is given up', { move: { purpose: 'upgrade', step: 'givingUp' } }, ['move move'], ['move move']],
   ['the account was upgraded elsewhere', { need: password({ device: 'phone' }), stopped: { reason: 'needsKey' } }, ['need password'], ['need password']],
   ['the key was replaced', { need: password({ why: 'replaced' }) }, ['need password'], ['need password']],
   ['this device made the key', { need: password({ why: 'own' }) }, ['need password'], ['need password']],
@@ -72,6 +74,14 @@ describe('the cards at the top and in the settings', () => {
     expect(card.deeds.map(({ deed }) => deed)).toEqual(['move']);
     expect(lookUpText(card.title.key)).toBeTruthy();
   });
+});
+
+it('a card for a move that may have gone through says so, and one for a password that has changed does too', () => {
+  const words = (over: Partial<AccountState>) => wordsOf(cardsOf({ ...QUIET, ...over }, 'top')).map(({ key }) => key);
+  const uncertain = words({ need: { kind: 'unfinished', purpose: 'upgrade', mayBeDone: true } });
+  expect(uncertain).toEqual(expect.arrayContaining(['accountSync.move.uncertainTitle', 'accountSync.move.uncertain']));
+  expect(uncertain).not.toContain('accountSync.move.unfinishedUpgrade');
+  expect(words({ move: { purpose: 'replaceKey', step: 'stopped', reason: 'offline', passwordChanged: true } })).toContain('accountSync.move.passwordChanged');
 });
 
 describe('the buttons', () => {
