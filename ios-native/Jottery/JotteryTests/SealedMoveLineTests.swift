@@ -589,22 +589,38 @@ struct SealedMoveLineTests {
 
     // MARK: - Who it belongs to
 
-    @Test("A password that was changed here and not yet at the server is the account's after the move", arguments: [true, false])
-    func aWaitingChangeOfThePasswordComesFirst(isTaken: Bool) async throws {
+    @Test("A password that was changed here and not yet at the server is the account's after the move", arguments: [nil, 400, 426, 500])
+    func aWaitingChangeOfThePasswordComesFirst(refusal: Int?) async throws {
         let device = try SealedDevice.toUpgrade()
         try device.isLocked(with: Quick.nextPassword)
         try device.sync.savePendingWrappedKey(try device.oldKey(with: Quick.nextPassword))
-        if !isTaken { device.server.change { $0.before = { $0.step == "PUT v1/auth/wrapped-key" ? Fake.refuse(400) : nil } } }
-        let outcome = await device.upgrades(Quick.nextPassword).said
-        guard isTaken else {
-            // Then it is as if another had changed the account's, and nothing was sent
-            #expect(outcome == "needsPassword" && device.count(\.isStart) == 0)
-            #expect(await device.upgrades().said == "done: joined, password differs")
-            return
-        }
-        #expect(outcome == "done: joined")
+        if let refusal { device.server.change { $0.before = { $0.step == "PUT v1/auth/wrapped-key" ? Fake.refuse(refusal) : nil } } }
+        // The one that was given up opens what the server has, if that took nothing
+        #expect(await device.upgrades().said == "wrongPassword")
+        #expect(device.count(\.isStart) == 0)
+        #expect(await device.upgrades(Quick.nextPassword).said == "done: joined")
         _ = try await device.opened(with: Quick.nextPassword)
         #expect(try device.lockState() == "the same")
+    }
+
+    enum Text: CaseIterable, Sendable { case known, unknown, anothers }
+
+    /// The server takes no change of a password any more, and this device still owes it one.
+    @Test("Only the password of an account as this device last knew it gives way to the vault's own", arguments: Text.allCases)
+    func whatTheServerHasDecides(_ text: Text) async throws {
+        let device = try SealedDevice.toUpgrade()
+        // It says which text of the server's the vault's password opened
+        if text != .unknown { try device.sync.markServerKeyOpened(with: try #require(device.oldAccount.key?.blob)) }
+        try device.changesPassword(to: Quick.nextPassword)
+        if text == .anothers { try device.changeOld { $0.write(try device.oldKey(with: Quick.thirdPassword)) } }
+        device.server.change { $0.before = { $0.step == "PUT v1/auth/wrapped-key" ? Fake.refuse(426) : nil } }
+        #expect(await device.upgrades().said == "wrongPassword")
+        let own = await device.upgrades(Quick.nextPassword).said
+        #expect(own == (text == .anothers ? "needsPassword" : "done: joined"))
+        guard text == .anothers else { return _ = try await device.opened(with: Quick.nextPassword) }
+        #expect(device.count(\.isStart) == 0)
+        #expect(await device.upgrades(Quick.thirdPassword).said == "done: joined, password differs")
+        _ = try await device.opened(with: Quick.thirdPassword)
     }
 
     /// The change was made offline, and the key is replaced as soon as there's a connection.

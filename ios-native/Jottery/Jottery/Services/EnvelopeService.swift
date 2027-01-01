@@ -18,7 +18,9 @@ enum EnvelopeService {
     /// wrapped with it could be opened by the server operator; the notes
     /// password never leaves the device.
     ///
-    /// Wrapping takes a while. If `isCurrent` says no after it, nothing is sent and this throws.
+    /// Wrapping takes a while. If `isCurrent` says no after it, nothing is sent and this throws. Returns what the server
+    /// has then.
+    @discardableResult
     static func uploadWrappedKey(
         syncClient: SyncClient,
         userId: String,
@@ -26,10 +28,11 @@ enum EnvelopeService {
         masterKeyData: Data,
         as write: WrappedKeyWrite,
         isCurrent: @MainActor () -> Bool = { true }
-    ) async throws {
+    ) async throws -> String {
         let blob = try wrappedKeyBlob(password: password, userId: userId, masterKeyData: masterKeyData)
         guard await isCurrent() else { throw AppStateError.vaultBusy }
         try await upload(blob: blob, syncClient: syncClient, as: write)
+        return blob
     }
 
     /// `masterKeyData`, wrapped as it is on the server.
@@ -97,8 +100,8 @@ enum EnvelopeService {
     /// afresh, except that a blob that has appeared or changed under this device
     /// is no old blob, whoever wrote it, so it's never repaired.
     ///
-    /// `isCurrent` says whether the vault still has this password and this key: see `uploadWrappedKey`.
-    @discardableResult
+    /// `isCurrent` says whether the vault still has this password and this key: see `uploadWrappedKey`. Returns what the
+    /// server has too, if the password opens that.
     static func reconcileWrappedKey(
         syncClient: SyncClient,
         userId: String,
@@ -107,7 +110,7 @@ enum EnvelopeService {
         hasSyncedWithAccount: Bool,
         hasOpenedServerKey: Bool,
         isCurrent: @MainActor () -> Bool = { true }
-    ) async throws -> WrappedKeyOutcome {
+    ) async throws -> (outcome: WrappedKeyOutcome, opens: String?) {
         var keyChangedUnderUs = false
         for _ in 0..<2 {
             let write: WrappedKeyWrite
@@ -118,22 +121,22 @@ enum EnvelopeService {
             } catch _ where keyChangedUnderUs {
                 // The refusal was the proof. Losing it to a failed read would
                 // let the next unlock repair over another device's new password.
-                return .changedUnderThisDevice
+                return (.changedUnderThisDevice, nil)
             }
             switch found {
-            case .opened:
-                return .leftAlone
+            case .opened(_, let blob):
+                return (.leftAlone, blob)
             case .absent:
                 write = .firstUpload
                 outcome = .published
             case .unreadable(let updatedAt):
-                guard !hasOpenedServerKey, !keyChangedUnderUs else { return .passwordChangedElsewhere }
-                guard hasSyncedWithAccount else { return .unreadable }
+                guard !hasOpenedServerKey, !keyChangedUnderUs else { return (.passwordChangedElsewhere, nil) }
+                guard hasSyncedWithAccount else { return (.unreadable, nil) }
                 write = .repair(updatedAt: updatedAt)
                 outcome = .repaired
             }
             do {
-                try await uploadWrappedKey(
+                let blob = try await uploadWrappedKey(
                     syncClient: syncClient,
                     userId: userId,
                     password: password,
@@ -141,14 +144,14 @@ enum EnvelopeService {
                     as: write,
                     isCurrent: isCurrent
                 )
-                return outcome
+                return (outcome, blob)
             } catch SyncClientError.wrappedKeyConflict {
                 keyChangedUnderUs = true
             }
         }
         // It changed twice in a row. The next unlock looks again, as a device
         // that knows better than to repair it.
-        return .changedUnderThisDevice
+        return (.changedUnderThisDevice, nil)
     }
 
     // MARK: - Migrate Legacy → Envelope
@@ -168,8 +171,9 @@ enum EnvelopeService {
     ) async throws -> Bool {
         let connection = syncRepo.db.syncTurns.connection
         let masterKeyData = masterKey.withUnsafeBytes { Data($0) }
+        let blob: String
         do {
-            try await uploadWrappedKey(
+            blob = try await uploadWrappedKey(
                 syncClient: syncClient, userId: userId, password: password, masterKeyData: masterKeyData,
                 as: write, isCurrent: isCurrent
             )
@@ -185,7 +189,7 @@ enum EnvelopeService {
         }
         // If it isn't, the server has the old key now. It doesn't count as opened, so it can be repaired.
         guard isCurrent() else { return false }
-        try syncRepo.markServerKeyOpened(ifStill: connection)
+        try syncRepo.markServerKeyOpened(with: blob, ifStill: connection)
         _ = try adoptServerKey(masterKeyData, encryptionRepo: encryptionRepo, localPassword: password, replacing: vault)
         Log.debug("[Envelope] Migration complete")
         return true
@@ -217,7 +221,7 @@ enum EnvelopeService {
     ) async throws -> Data? {
         switch try await readServerKey(syncClient: syncClient, userId: userId, password: password) {
         case .absent: return nil
-        case .opened(let key): return key
+        case .opened(let key, _): return key
         case .unreadable: throw EnvelopeError.cannotUnwrapServerKey
         }
     }
@@ -225,7 +229,7 @@ enum EnvelopeService {
     /// What's on the server, as far as `password` can tell.
     private enum ServerKeyRead {
         case absent
-        case opened(Data)
+        case opened(Data, blob: String)
         /// `updatedAt` identifies this read, for a repair of what it found.
         case unreadable(updatedAt: String?)
     }
@@ -249,7 +253,7 @@ enum EnvelopeService {
         guard unwrapped.count == CryptoService.keyLength else {
             throw EnvelopeError.invalidMasterKeyLength
         }
-        return .opened(unwrapped)
+        return .opened(unwrapped, blob: response.blob)
     }
 
     /// For a device with no vault yet, connecting with `notesPassword`: the
@@ -541,7 +545,7 @@ enum EnvelopeService {
         // leaves every other device unable to connect, or one that older
         // builds wrapped with the account password.
         if vault?.envelopeVersion != nil {
-            let outcome = try await reconcileWrappedKey(
+            let (outcome, opens) = try await reconcileWrappedKey(
                 syncClient: syncClient,
                 userId: userId,
                 password: password,
@@ -554,7 +558,7 @@ enum EnvelopeService {
             guard isCurrent() else { return false }
             switch outcome {
             case .published, .leftAlone, .repaired, .changedUnderThisDevice:
-                try syncRepo.markServerKeyOpened(ifStill: connection)
+                try syncRepo.markServerKeyOpened(with: opens, ifStill: connection)
             case .passwordChangedElsewhere:
                 // Set here too for a key that changed under a repair: that
                 // blob is no old one, so this device must leave it for good.
@@ -575,8 +579,9 @@ enum EnvelopeService {
         let found = try await readServerKey(syncClient: syncClient, userId: userId, password: password)
         guard isCurrent() else { return false }
         switch found {
-        case .opened(let key):
+        case .opened(let key, let blob):
             serverKeyData = key
+            try syncRepo.markServerKeyOpened(with: blob, ifStill: connection)
         case .absent:
             serverKeyData = nil
         case .unreadable where syncMeta.serverKeyOpened:
@@ -596,7 +601,6 @@ enum EnvelopeService {
 
         if let serverKeyData {
             Log.debug("[Envelope] Server has wrapped key — onboarding from server")
-            try syncRepo.markServerKeyOpened(ifStill: connection)
             let localKeyData = masterKey.withUnsafeBytes { Data($0) }
             if serverKeyData == localKeyData {
                 _ = try adoptServerKey(
@@ -714,7 +718,7 @@ enum EnvelopeService {
             _ = try await syncRepo.unlessJoined {
                 guard syncRepo.isStill(connection), let blob = try syncRepo.getMetadata()?.pendingWrappedKey else { return }
                 try await upload(blob: blob, syncClient: syncClient, as: .passwordChange)
-                try syncRepo.markServerKeyOpened(ifStill: connection)
+                try syncRepo.markServerKeyOpened(with: blob, ifStill: connection)
                 try syncRepo.forgetPendingWrappedKey(blob, ifStill: connection)
             }
         }

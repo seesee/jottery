@@ -229,7 +229,7 @@ struct EnvelopeServiceTests {
             masterKeyData: masterKey,
             hasSyncedWithAccount: hasSynced,
             hasOpenedServerKey: hasOpened
-        )
+        ).outcome
     }
 
     @Test func publishUploadsTheKeyWrappedWithTheNotesPassword() async throws {
@@ -392,6 +392,34 @@ struct EnvelopeServiceTests {
         #expect(FakeKeyServerProtocol.putCount == 1)
         #expect(FakeKeyServerProtocol.storedBlob == later)
         #expect(state.accountKeyNotice == .passwordChangedElsewhere)
+    }
+
+    /// An upgrade goes by that while a change of the password can't reach the server.
+    @Test("Another device's change of the password is told from the text that this device knew", arguments: [true, false])
+    func theAccountsKeyIsKnownAgain(isLegacy: Bool) async throws {
+        let state = try await isLegacy ? makeSyncedLegacyVault() : makeSyncedState()
+        let (sync, key) = (try #require(state.syncRepo), try #require(TestVaults.keyData(state)))
+        func owes() throws -> Bool {
+            let blob = try #require(FakeKeyServerProtocol.storedBlob)
+            try sync.savePendingWrappedKey("waiting")
+            defer { try? sync.savePendingWrappedKey(nil) }
+            return try sync.db.dbPool.read { try SyncRepository.owesOldKey(over: blob, in: $0) }
+        }
+        FakeKeyServerProtocol.reset(blob: try wrap(CryptoService.generateMasterKey(), with: serverPassword))
+        try sync.updateLastSync(at: "2026-12-31T10:00:00Z")
+        #expect(try await runEnvelopeSetup(on: state, password: notesPassword)) // repaired
+        #expect(try FakeKeyServerProtocol.putCount == 1 && owes())
+        FakeKeyServerProtocol.storedBlob = try wrap(key, with: notesPassword)
+        #expect(try !owes())
+        #expect(try await runEnvelopeSetup(on: state, password: notesPassword)) // opened
+        #expect(try owes())
+        #expect(try await sendKey(key, of: state, under: nextPassword)) // sent
+        #expect(try owes())
+        FakeKeyServerProtocol.storedBlob = try wrap(key, with: "changed-on-another-device")
+        #expect(try await runEnvelopeSetup(on: state, password: nextPassword))
+        #expect(try !owes())
+        try sync.beginAccount(userId: userId)
+        #expect(try owes(), "of another account nothing is known")
     }
 
     /// The flag belongs to one account: another account's blob is a new blob.

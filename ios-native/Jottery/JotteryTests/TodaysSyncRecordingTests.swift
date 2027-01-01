@@ -119,7 +119,7 @@ private struct Transcript {
                     case .blob(let data): columns.append("\(column) \(shown(String(decoding: data, as: UTF8.self)))")
                     case .string(let text):
                         // Salts, and the vault's key under the password, which aren't the notes'
-                        let isRandom = ["salt", "device_salt", "local_wrapped_master"].contains(column)
+                        let isRandom = ["salt", "device_salt", "local_wrapped_master", "server_key_seen"].contains(column)
                         columns.append("\(column) \(isRandom ? "(random)" : shown(text))")
                     }
                 }
@@ -199,6 +199,8 @@ struct TodaysSyncRecordingTests {
         "note_versions.sent 0",
         // What a deletion is to other devices of a sealed account, and whether joining has brought the item
         "notes.deleted_elsewhere 0", "notes.only_binned 0", "notes.is_brought 0", "saved_searches.is_brought 0",
+        // By which a device knows the account's key again that it still owes a change of the password
+        "sync_metadata.server_key_seen (random)",
     ]
 
     @Test(.timeLimit(.minutes(5))) func aDeviceThatHasNotJoinedSendsAndStoresWhatItAlwaysHas() async throws {

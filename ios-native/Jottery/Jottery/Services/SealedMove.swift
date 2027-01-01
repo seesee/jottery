@@ -279,6 +279,8 @@ actor SealedMove {
         var updatedAt: String?
         /// Of an account from before sealed sync.
         var oldKey: SymmetricKey?
+        /// Nothing has shown yet that it's the account's.
+        var isUnproven = false
     }
 
     /// A move that the server and this device have. Only this actor touches it.
@@ -364,10 +366,10 @@ actor SealedMove {
 
     /// What a change of this vault's password still owes the account as it is, before a password is held against that: or
     /// the one that somebody had a reason to give up would open it, and the one of now wouldn't. So a replacement ends if
-    /// it can't be sent. Returns whether the account has to be read again.
+    /// it can't be sent. An upgrade goes on (`openPresent`), as its server may take none any more. Returns whether the account has to be read again.
     private func finishPasswordChange() async throws -> Bool {
         if options.pendingPurpose == .upgrade {
-            if lock != nil { await around.finishPasswordChange() }
+            await around.finishPasswordChange()
             return false
         }
         return try await patiently { try await vault(asking).sendOwedKey(password: options.password) } != .nothingOwed
@@ -502,7 +504,7 @@ actor SealedMove {
             // The notes are then under the key of whoever has synced them
             guard try await isVaults(options.password) else { throw Ended(.wrongPassword) }
             guard try read(SyncRepository.hasSynced) else { throw Ended(.noKey) }
-            present = Present(oldKey: around.key)
+            present = Present(oldKey: around.key, isUnproven: true)
             return
         }
         if present?.wrapped?.hasSameBytes(as: there.blob) == true {
@@ -512,6 +514,13 @@ actor SealedMove {
         guard there.kdfVersion == CryptoService.wrappingKdfVersion,
               (Int(CryptoService.wrappingIterations)...Self.maxOldIterations).contains(there.kdfIterations),
               let box = try? CryptoService.parseEncryptedJSON(there.blob) else { throw Ended(.unreadableKey) }
+        if present?.wrapped == nil, try read({ try SyncRepository.owesOldKey(over: there.blob, in: $0) }) {
+            // The server lacks the change of the password, and the one that was given up still opens what it has. That one
+            // is no good any more, and the vault's own is, which the account then ends under
+            guard try await isVaults(options.password) else { throw Ended(.wrongPassword) }
+            present = Present(wrapped: there.blob, updatedAt: there.updatedAt, oldKey: around.key, isUnproven: true)
+            return
+        }
         let (password, salt) = (options.password, Data(userId.utf8))
         let opened = await Task.detached(priority: .userInitiated) {
             try? CryptoService.unwrapMasterKey(box, with: CryptoService.deriveKey(
@@ -630,7 +639,7 @@ actor SealedMove {
     /// A move of this device's, and the key that belongs to it.
     private func begin(_ account: SealedVault, takesOver: Bool) async throws -> Moving {
         // Where the password opened the account's key, it is the right one, whatever became of the notes
-        if options.pendingPurpose == .upgrade, present?.wrapped == nil, try read(SyncRepository.storedMove) == nil {
+        if options.pendingPurpose == .upgrade, present?.isUnproven == true, try read(SyncRepository.storedMove) == nil {
             let items = SealedItems(key: around.key, keys: try Self.newKey().keys)
             guard try await opensAnything(source(of: account, to: items)) else { throw Ended(.foreignKey) }
         }

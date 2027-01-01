@@ -154,6 +154,7 @@ struct SyncRepository: Sendable {
                     last_pull_at = NULL,
                     pull_cursor = NULL,
                     server_key_opened = 0,
+                    server_key_seen = NULL,
                     pending_wrapped_key = NULL
                 WHERE id = 1
             """, arguments: [userId])
@@ -174,6 +175,7 @@ struct SyncRepository: Sendable {
                     last_pull_at = NULL,
                     pull_cursor = NULL,
                     server_key_opened = 0,
+                    server_key_seen = NULL,
                     pending_wrapped_key = NULL
                 WHERE id = 1
             """)
@@ -184,9 +186,13 @@ struct SyncRepository: Sendable {
 
     // MARK: - Wrapped Key
 
-    func markServerKeyOpened(ifStill connection: Int? = nil) throws {
+    /// `blob`: what the server has, if this vault's password opens it. A later text there is another device's.
+    func markServerKeyOpened(with blob: String? = nil, ifStill connection: Int? = nil) throws {
         try write(ifStill: connection) { db in
-            try db.execute(sql: "UPDATE sync_metadata SET server_key_opened = 1 WHERE id = 1")
+            try db.execute(
+                sql: "UPDATE sync_metadata SET server_key_opened = 1, server_key_seen = COALESCE(?, server_key_seen) WHERE id = 1",
+                arguments: [blob.map(MadeKeys.digest)]
+            )
         }
     }
 

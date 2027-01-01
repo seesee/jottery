@@ -375,6 +375,8 @@ final class DatabaseManager: Sendable {
         // `is_brought`: whether the pull of that joining has brought the item.
         // `lacked_token`: the token of a state that is only unsent because the account lacks it.
         // `lost_token`: the same, if the account had it before. It says so for as long as the two are equal.
+        // `server_key_seen`: a digest of the last wrapped key on a server of version 1 that opened with this vault's
+        // password. Null if that was before this column was there.
         try db.execute(sql: """
             ALTER TABLE sealed_sync ADD COLUMN unrecorded INTEGER NOT NULL DEFAULT 0;
             ALTER TABLE sealed_sync ADD COLUMN key_updated_at TEXT;
@@ -388,6 +390,7 @@ final class DatabaseManager: Sendable {
             ALTER TABLE notes ADD COLUMN lacked_token TEXT;
             ALTER TABLE saved_searches ADD COLUMN lacked_token TEXT;
             ALTER TABLE notes ADD COLUMN lost_token TEXT;
+            ALTER TABLE sync_metadata ADD COLUMN server_key_seen TEXT;
             """)
 
         // `sealed_accounts` outlives the connection to an account: it's what gives away a server that was

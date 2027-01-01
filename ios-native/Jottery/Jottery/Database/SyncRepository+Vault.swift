@@ -60,7 +60,7 @@ struct MadeKeys: Sendable, Equatable {
         return MadeKeys(digests: Array((digests.filter { $0 != digest } + [digest]).suffix(Self.limit)))
     }
 
-    private static func digest(of wrapped: String) -> String { Data(SHA256.hash(data: Data(wrapped.utf8))).base64EncodedString() }
+    static func digest(of wrapped: String) -> String { Data(SHA256.hash(data: Data(wrapped.utf8))).base64EncodedString() }
 
     init() {}
     private init(digests: [String]) { self.digests = digests }
@@ -123,6 +123,18 @@ extension SyncRepository {
     static func requireLock(_ lock: EncryptionMetadata, of key: SymmetricKey, in db: Database) throws {
         try requireLock(lock, in: db)
         guard lock.isOpened(by: key) != false else { throw VaultLockChanged() }
+    }
+
+    // MARK: - The key of an account from before
+
+    /// Whether the server still lacks a change of this vault's password, and has nothing of another device's since:
+    /// `blob`, which it has, is what this device last knew there. Before that was noted down nobody can say, and the
+    /// change goes over whatever is there, as version 1 sends it.
+    static func owesOldKey(over blob: String, in db: Database) throws -> Bool {
+        guard let row = try Row.fetchOne(db, sql: "SELECT pending_wrapped_key, server_key_seen FROM sync_metadata WHERE id = 1"),
+              let owed: String = row["pending_wrapped_key"], !owed.hasSameBytes(as: blob) else { return false }
+        let seen: String? = row["server_key_seen"]
+        return seen == nil || seen == MadeKeys.digest(of: blob)
     }
 
     // MARK: - Where an account stands
