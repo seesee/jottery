@@ -17,6 +17,7 @@ import { forgetMove, moveView, whenIdle, type MoveView } from '../../services/ac
 import { forgetScreens, startJoin } from '../../services/accountScreens';
 import * as initService from '../../services/initService';
 import { changePassword, unlock } from '../../services/initService';
+import { encryptionRepository } from '../../services/encryptionRepository';
 import { keyManager } from '../../services/keyManager';
 import { noteService } from '../../services/noteService';
 import { forgetAccount, joinView, lookAtAccount, passwordCase, setWait } from '../../services/syncAccount';
@@ -601,6 +602,33 @@ it.each([['changedElsewhere', true], ['cannotOpen', false], ['damaged', false]] 
   [...document.querySelectorAll('button')].find(({ textContent }) => textContent?.includes('Change Password'))!.click();
   flushSync();
   expect(!!document.querySelector('[data-testid="password-takes-over"]')).toBe(isTold);
+});
+
+it.each([
+  ['what is known of it can\'t be read', () => vi.spyOn(syncAccount, 'showPassword'), enGB.settings.syncTab.changePassword.success],
+  ['the server\'s copy can\'t be looked at', () => vi.spyOn(syncRepository, 'getMetadata'), enGB.settings.syncTab.changePassword.serverKeyFailed],
+])('a password that has changed isn\'t said to have failed as %s', async (_what, failing, said) => {
+  await oldWorld();
+  views.push(mount(ChangePasswordPanel, { target: document.body }));
+  press('Change Password', document.body);
+  for (const [id, value] of [['current', PASSWORD], ['new', THIRD_PASSWORD], ['confirm', THIRD_PASSWORD]]) {
+    const input = document.querySelector<HTMLInputElement>(`#change-${id}-password`)!;
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  // From the moment that the new password opens the vault
+  const change = encryptionRepository.setMetadataIn.bind(encryptionRepository);
+  vi.spyOn(encryptionRepository, 'setMetadataIn').mockImplementation(async (...args) => {
+    await change(...args);
+    failing().mockRejectedValue(new Error('the storage is gone'));
+  });
+  flushSync();
+  [...document.querySelectorAll<HTMLButtonElement>('button')].filter(({ textContent }) => textContent?.trim() === enGB.settings.syncTab.changePassword.button).at(-1)!.click();
+
+  await vi.waitFor(() => { flushSync(); expect(document.querySelector('#change-new-password')).toBeNull(); });
+  expect([...vi.mocked(toast.success).mock.calls, ...vi.mocked(toast.error).mock.calls]).toEqual([[said]]);
+  vi.mocked(syncRepository.getMetadata).mockRestore?.();
+  expect(await initService.verifyUnlockPassword(THIRD_PASSWORD)).toBe(true);
 });
 
 it('the offer of the upgrade names the device that has begun it, in its dialogue too', async () => {
