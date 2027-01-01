@@ -1679,9 +1679,7 @@
     },
     "join": {
       "title": "É necessária a palavra-passe das notas",
-      "upgradedOn": "As suas notas sincronizadas foram convertidas em {device}. Introduza a palavra-passe das notas para continuar a sincronizar.",
       "upgraded": "As suas notas sincronizadas foram convertidas noutro dispositivo. Introduza a palavra-passe das notas para continuar a sincronizar.",
-      "replacedOn": "A sua chave de encriptação foi substituída em {device}. Introduza a palavra-passe das notas para continuar a sincronizar.",
       "replaced": "A sua chave de encriptação foi substituída. Introduza a palavra-passe das notas para continuar a sincronizar.",
       "own": "Este dispositivo deu à sua conta a chave de encriptação. Introduza a palavra-passe das notas para terminar.",
       "newPassword": "Se escolheu lá uma nova palavra-passe das notas, introduza essa.",

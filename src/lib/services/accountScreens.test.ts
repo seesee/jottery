@@ -35,7 +35,7 @@ const CASES: [string, Partial<AccountState>, string[], string[]][] = [
   ['a move that was stopped', { need: { kind: 'unfinished', purpose: 'replaceKey' } }, ['need carryOn'], ['need carryOn']],
   ['a move that may have gone through', { need: { kind: 'unfinished', purpose: 'upgrade', mayBeDone: true } }, ['need carryOn'], ['need carryOn']],
   ['a move that is given up', { move: { purpose: 'upgrade', step: 'givingUp' } }, ['move move'], ['move move']],
-  ['the account was upgraded elsewhere', { need: password({ device: 'phone' }), stopped: { reason: 'needsKey' } }, ['need password'], ['need password']],
+  ['the account was upgraded elsewhere', { need: password(), stopped: { reason: 'needsKey' } }, ['need password'], ['need password']],
   ['the key was replaced', { need: password({ why: 'replaced' }) }, ['need password'], ['need password']],
   ['this device made the key', { need: password({ why: 'own' }) }, ['need password'], ['need password']],
   ['an emptied server', { need: { kind: 'emptied', isPaused: false }, stopped: { reason: 'serverEmpty' } }, ['need keepPaused upload'], ['need keepPaused upload']],

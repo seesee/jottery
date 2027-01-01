@@ -1679,9 +1679,7 @@
     },
     "join": {
       "title": "Serve la password delle note",
-      "upgradedOn": "Le tue note sincronizzate sono state convertite su {device}. Inserisci la password delle note per continuare a sincronizzare.",
       "upgraded": "Le tue note sincronizzate sono state convertite su un altro dispositivo. Inserisci la password delle note per continuare a sincronizzare.",
-      "replacedOn": "La tua chiave di cifratura è stata sostituita su {device}. Inserisci la password delle note per continuare a sincronizzare.",
       "replaced": "La tua chiave di cifratura è stata sostituita. Inserisci la password delle note per continuare a sincronizzare.",
       "own": "Questo dispositivo ha dato al tuo account la sua chiave di cifratura. Inserisci la password delle note per finire.",
       "newPassword": "Se lì hai scelto una nuova password delle note, inserisci quella.",

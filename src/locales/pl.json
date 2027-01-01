@@ -1679,9 +1679,7 @@
     },
     "join": {
       "title": "Potrzebne jest hasło do notatek",
-      "upgradedOn": "Zsynchronizowane notatki uaktualniono na urządzeniu {device}. Wpisz hasło do notatek, aby dalej synchronizować.",
       "upgraded": "Zsynchronizowane notatki uaktualniono na innym urządzeniu. Wpisz hasło do notatek, aby dalej synchronizować.",
-      "replacedOn": "Klucz szyfrowania wymieniono na urządzeniu {device}. Wpisz hasło do notatek, aby dalej synchronizować.",
       "replaced": "Klucz szyfrowania został wymieniony. Wpisz hasło do notatek, aby dalej synchronizować.",
       "own": "To urządzenie nadało Twojemu kontu klucz szyfrowania. Wpisz hasło do notatek, aby dokończyć.",
       "newPassword": "Jeśli wybrano tam nowe hasło do notatek, wpisz właśnie je.",

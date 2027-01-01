@@ -1679,9 +1679,7 @@
     },
     "join": {
       "title": "Le mot de passe de vos notes est nécessaire",
-      "upgradedOn": "Vos notes synchronisées ont été mises à niveau sur {device}. Saisissez le mot de passe de vos notes pour continuer à synchroniser.",
       "upgraded": "Vos notes synchronisées ont été mises à niveau sur un autre appareil. Saisissez le mot de passe de vos notes pour continuer à synchroniser.",
-      "replacedOn": "Votre clé de chiffrement a été remplacée sur {device}. Saisissez le mot de passe de vos notes pour continuer à synchroniser.",
       "replaced": "Votre clé de chiffrement a été remplacée. Saisissez le mot de passe de vos notes pour continuer à synchroniser.",
       "own": "Cet appareil a donné à votre compte sa clé de chiffrement. Saisissez le mot de passe de vos notes pour terminer.",
       "newPassword": "Si vous y avez choisi un nouveau mot de passe des notes, saisissez celui-là.",

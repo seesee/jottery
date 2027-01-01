@@ -1679,9 +1679,7 @@
     },
     "join": {
       "title": "Not parolanız gerekiyor",
-      "upgradedOn": "Eşitlenen notlarınız şu cihazda yükseltildi: {device}. Eşitlemeye devam etmek için not parolanızı girin.",
       "upgraded": "Eşitlenen notlarınız başka bir cihazda yükseltildi. Eşitlemeye devam etmek için not parolanızı girin.",
-      "replacedOn": "Şifreleme anahtarınız şu cihazda değiştirildi: {device}. Eşitlemeye devam etmek için not parolanızı girin.",
       "replaced": "Şifreleme anahtarınız değiştirildi. Eşitlemeye devam etmek için not parolanızı girin.",
       "own": "Hesabınıza şifreleme anahtarını bu cihaz verdi. Bitirmek için not parolanızı girin.",
       "newPassword": "Orada yeni bir not parolası seçtiyseniz onu girin.",

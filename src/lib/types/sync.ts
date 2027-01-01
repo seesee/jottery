@@ -43,8 +43,6 @@ export interface AccountNotes {
   emptied?: 'asked' | 'paused';
   /** The person stopped this device's move, so it isn't to go on by itself */
   isMoveStopped?: true;
-  /** The name of the device that was last seen moving the account */
-  movedBy?: string;
   /** Why this vault's password isn't the account's, while it is marked so. Without one, no more is known */
   passwordCase?: PasswordCase;
 }

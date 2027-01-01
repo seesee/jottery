@@ -258,7 +258,7 @@ Today the devices aren't told, their notes stay marked as synced, and only later
 
 It shows progress in items and files. "Later" leaves sync paused and everything else working.
 
-**Another device**: "Your synced notes were upgraded on *Chris's iPhone*. Enter your notes password to carry on syncing."
+**Another device**: "Your synced notes were upgraded on another device. Enter your notes password to carry on syncing." (It doesn't say which: the server doesn't, and one that was seen at it can have given up before another did it.)
 
 **Change password** gains a line: "Old backups, and anyone who already has your encryption key, aren't affected. If you think your password has leaked, replace the encryption key instead."
 

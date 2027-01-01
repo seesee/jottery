@@ -1679,9 +1679,7 @@
     },
     "join": {
       "title": "Je notitiewachtwoord is nodig",
-      "upgradedOn": "Je gesynchroniseerde notities zijn omgezet op {device}. Voer je notitiewachtwoord in om verder te synchroniseren.",
       "upgraded": "Je gesynchroniseerde notities zijn op een ander apparaat omgezet. Voer je notitiewachtwoord in om verder te synchroniseren.",
-      "replacedOn": "Je versleutelingssleutel is vervangen op {device}. Voer je notitiewachtwoord in om verder te synchroniseren.",
       "replaced": "Je versleutelingssleutel is vervangen. Voer je notitiewachtwoord in om verder te synchroniseren.",
       "own": "Dit apparaat heeft je account zijn versleutelingssleutel gegeven. Voer je notitiewachtwoord in om het af te ronden.",
       "newPassword": "Heb je daar een nieuw notitiewachtwoord gekozen, voer dan dat in.",

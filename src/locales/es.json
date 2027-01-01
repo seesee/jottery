@@ -1679,9 +1679,7 @@
     },
     "join": {
       "title": "Hace falta la contraseña de las notas",
-      "upgradedOn": "Tus notas sincronizadas se convirtieron en {device}. Introduce la contraseña de las notas para seguir sincronizando.",
       "upgraded": "Tus notas sincronizadas se convirtieron en otro dispositivo. Introduce la contraseña de las notas para seguir sincronizando.",
-      "replacedOn": "Tu clave de cifrado se sustituyó en {device}. Introduce la contraseña de las notas para seguir sincronizando.",
       "replaced": "Tu clave de cifrado se ha sustituido. Introduce la contraseña de las notas para seguir sincronizando.",
       "own": "Este dispositivo dio a tu cuenta su clave de cifrado. Introduce la contraseña de las notas para terminar.",
       "newPassword": "Si allí elegiste una nueva contraseña de las notas, introduce esa.",

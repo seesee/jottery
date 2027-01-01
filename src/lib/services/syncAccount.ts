@@ -37,8 +37,11 @@ export type AccountNeed =
   /** A move of this device's own that was stopped, or that the app was closed in */
   /** `mayBeDone`: its commit was sent, and nobody knows what came of that */
   | { kind: 'unfinished'; purpose: MovePurpose; mayBeDone?: true }
-  /** The password of the account's key. `isIn`: this device is in the account already */
-  | { kind: 'password'; why: 'upgraded' | 'replaced' | 'own'; device?: string; isIn: boolean; hasOwnKey: boolean; trouble?: JoinStop }
+  /**
+   * The password of the account's key. `isIn`: this device is in the account already. Which device made
+   * the key nobody can know: the server doesn't say, and one that was seen at it can have given up
+   */
+  | { kind: 'password'; why: 'upgraded' | 'replaced' | 'own'; isIn: boolean; hasOwnKey: boolean; trouble?: JoinStop }
   | { kind: 'emptied'; isPaused: boolean }
   /** `canDelete`: deleting the server's notes is the way back */
   | { kind: 'behind'; canDelete: boolean }
@@ -154,8 +157,6 @@ async function needOf(asker: Asker, found: AccountSituation, password?: string):
     ...before,
     // What isn't asked any more, or has anything again, isn't to be waited for
     emptied: isEmptied ? before.emptied : undefined,
-    // Of a move that is gone, unless it is what gave the account its key
-    movedBy: move ? begunBy ?? undefined : situation === 'needsKey' ? before.movedBy : undefined,
   }), asker);
   canReplaceKey.set(situation === 'current' && !!vault?.sealedSync);
 
@@ -229,7 +230,7 @@ async function shown(result: JoinResult): Promise<JoinResult> {
 
 /** This device is in the account now, whoever brought it there */
 export async function rememberJoined({ passwordDiffers }: Pick<Extract<JoinResult, { state: 'joined' }>, 'passwordDiffers'>): Promise<void> {
-  await remember(before => ({ ...before, movedBy: undefined, passwordCase: passwordDiffers ? 'changedElsewhere' : undefined }));
+  await remember(before => ({ ...before, passwordCase: passwordDiffers ? 'changedElsewhere' : undefined }));
   await showCase();
 }
 
@@ -243,10 +244,9 @@ async function needAfter(asker: Asker, situation: 'needsKey' | 'committed', resu
   if (result?.state === 'joined') return NONE;
   if (result?.state === 'stopped' && result.isInNow) return NONE;
   const isIn = result ? result.isIn : asker.joining !== undefined;
-  const { movedBy } = (await syncRepository.getMetadata())?.account ?? {};
   const why = situation === 'committed' ? 'own' : asker.joining !== undefined ? 'replaced' : 'upgraded';
   return {
-    kind: 'password', why, ...(movedBy && why !== 'own' && { device: movedBy }), isIn, hasOwnKey: !!(result && 'hasOwnKey' in result && result.hasOwnKey),
+    kind: 'password', why, isIn, hasOwnKey: !!(result && 'hasOwnKey' in result && result.hasOwnKey),
     ...(result?.state === 'stopped' && { trouble: result.reason }),
   };
 }

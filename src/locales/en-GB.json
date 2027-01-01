@@ -1665,9 +1665,7 @@
     },
     "join": {
       "title": "Your notes password is needed",
-      "upgradedOn": "Your synced notes were upgraded on {device}. Enter your notes password to carry on syncing.",
       "upgraded": "Your synced notes were upgraded on another device. Enter your notes password to carry on syncing.",
-      "replacedOn": "Your encryption key was replaced on {device}. Enter your notes password to carry on syncing.",
       "replaced": "Your encryption key was replaced. Enter your notes password to carry on syncing.",
       "own": "This device gave your account its encryption key. Enter your notes password to finish.",
       "newPassword": "If you chose a new notes password there, enter that one.",

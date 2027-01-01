@@ -1679,9 +1679,7 @@
     },
     "join": {
       "title": "Ihr Notizen-Passwort wird benötigt",
-      "upgradedOn": "Ihre synchronisierten Notizen wurden auf {device} umgestellt. Geben Sie Ihr Notizen-Passwort ein, um weiter zu synchronisieren.",
       "upgraded": "Ihre synchronisierten Notizen wurden auf einem anderen Gerät umgestellt. Geben Sie Ihr Notizen-Passwort ein, um weiter zu synchronisieren.",
-      "replacedOn": "Ihr Verschlüsselungsschlüssel wurde auf {device} ersetzt. Geben Sie Ihr Notizen-Passwort ein, um weiter zu synchronisieren.",
       "replaced": "Ihr Verschlüsselungsschlüssel wurde ersetzt. Geben Sie Ihr Notizen-Passwort ein, um weiter zu synchronisieren.",
       "own": "Dieses Gerät hat Ihrem Konto seinen Verschlüsselungsschlüssel gegeben. Geben Sie zum Abschluss Ihr Notizen-Passwort ein.",
       "newPassword": "Falls Sie dort ein neues Notizen-Passwort gewählt haben, geben Sie dieses ein.",

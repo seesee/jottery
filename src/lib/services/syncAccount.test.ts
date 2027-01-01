@@ -219,13 +219,16 @@ describe('another device has upgraded the account', () => {
     expect(get(canReplaceKey)).toBe(false); // known from the next look on
   });
 
-  it('asks, with the name of the device where that was seen', async () => {
+  it('asks without naming a device: the one that was seen at it can have given up, and another have done it', async () => {
     const world = await oldWorld();
-    const other = world.server.account(world.account);
-    world.server.beginMove(other);
-    await lookAtAccount(PASSWORD);
+    const seen = world.server.account(world.account);
+    world.server.beginMove(seen);
+    expect(await lookAtAccount(PASSWORD)).toMatchObject({ kind: 'upgrade', begunBy: `Device ${seen.apiKey}` });
+    // The server gives the next move the same number, and says of a finished one only that it was
     Object.assign(world.server.vaultOf(world.account), { state: 'ready', generation: 1, highest: 1, move: null, wrappedKey: await wrappedFor(OTHER_PASSWORD) });
-    expect(await lookAtAccount()).toMatchObject({ kind: 'password', why: 'upgraded', device: `Device ${other.apiKey}`, isIn: false });
+    const need = await lookAtAccount();
+    expect(need).toMatchObject({ kind: 'password', why: 'upgraded', isIn: false });
+    expect(JSON.stringify([need, await syncRepository.getMetadata()])).not.toContain(seen.apiKey);
   });
 
   it('asks if that password isn\'t the account\'s, and joins with the one that is. This device keeps its own', async () => {

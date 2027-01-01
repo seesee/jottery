@@ -89,9 +89,9 @@ function ofMove(move: MoveView): Card {
 }
 
 /** Why the account's password is asked for */
-export const passwordWords = ({ why, device }: Extract<AccountNeed, { kind: 'password' }>): { title: Words; body: Words } => ({
+export const passwordWords = ({ why }: Extract<AccountNeed, { kind: 'password' }>): { title: Words; body: Words } => ({
   title: own('join.title'),
-  body: why === 'own' ? own('join.own') : device ? own(`join.${why}On`, { device }) : own(`join.${why}`),
+  body: own(`join.${why}`),
 });
 
 /** Another device that is at it. The person can have forgotten */
