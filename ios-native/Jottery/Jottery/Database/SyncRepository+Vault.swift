@@ -36,6 +36,16 @@ struct OwedKey: Sendable, Equatable {
     func isSame(as other: String) -> Bool { wrapped.hasSameBytes(as: other) }
 }
 
+/// The same of the pending key, with what its row says of it.
+struct OwedPendingKey: Sendable {
+    let keyId: String
+    let generation: Int
+    let wrapped: String
+    let made: MadeKeys
+
+    func isSame(as other: String) -> Bool { wrapped.hasSameBytes(as: other) }
+}
+
 /// The last wrapped keys that this device made, by their digests: the texts themselves would still open
 /// with a password that was given up. One of these on the server is this device's own, sent before. Any
 /// other is from a device that changed the password.
@@ -259,9 +269,37 @@ extension SyncRepository {
         try db.execute(sql: "DELETE FROM sealed_move; DELETE FROM sealed_move_items;")
     }
 
-    /// Whether the server is owed the pending key under the password of now.
-    func isPendingKeyOwed() throws -> Bool {
-        try db.dbPool.read { try Bool.fetchOne($0, sql: "SELECT owed_key IS NOT NULL FROM sealed_move") == true }
+    /// The pending key under the password of now, if the server is owed it.
+    static func owedPendingKey(in db: Database) throws -> OwedPendingKey? {
+        try Row.fetchOne(db, sql: "SELECT key_id, generation, owed_key, made_keys FROM sealed_move WHERE owed_key IS NOT NULL").map {
+            OwedPendingKey(
+                keyId: $0["key_id"], generation: $0["generation"], wrapped: $0["owed_key"], made: MadeKeys(stored: $0["made_keys"])
+            )
+        }
+    }
+
+    /// `owed` is about to be sent over `there`. However often that fails, `there` is still known to be this
+    /// device's.
+    static func willSend(_ owed: OwedPendingKey, over there: String, in db: Database) throws {
+        let made = MadeKeys(stored: try String.fetchOne(
+            db, sql: "SELECT made_keys FROM sealed_move WHERE key_id = ?", arguments: [owed.keyId]
+        ))
+        // Last, and after the later one of a change meanwhile: of 20, the first go
+        try db.execute(
+            sql: "UPDATE sealed_move SET made_keys = ? WHERE key_id = ?",
+            arguments: [made.adding(there).adding(owed.wrapped).stored(), owed.keyId]
+        )
+    }
+
+    /// The account has `owed`, written at `time`. Returns whether that was still what it was owed.
+    static func hasArrived(_ owed: OwedPendingKey, writtenAt time: String, in db: Database) throws -> Bool {
+        try hasSeen(owed.generation, in: db)
+        try db.execute(
+            sql: "UPDATE sealed_move SET key_updated_at = ? WHERE key_id = ?", arguments: [time, owed.keyId]
+        )
+        guard let now = try owedPendingKey(in: db), now.keyId == owed.keyId, now.isSame(as: owed.wrapped) else { return false }
+        try db.execute(sql: "UPDATE sealed_move SET owed_key = NULL")
+        return true
     }
 
     /// Owe the server the pending key under a new password. What it's sent over stays as it was: a text of

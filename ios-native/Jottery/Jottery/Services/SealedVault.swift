@@ -345,6 +345,60 @@ struct SealedVaultService: Sendable {
         return try await db.syncTurns.sendInLine(of: account) { try await send(password: password) }
     }
 
+    /// The same for the pending key, if the account has that by now. This device may not have joined with it
+    /// yet, but new devices go by what the server has. It only goes over a text that this device made.
+    /// `vaultChanged` if the account doesn't have the key: then it waits, for whoever puts it there.
+    func sendPendingKey(password: String? = nil) async throws -> KeySending {
+        guard try read(SyncRepository.owedPendingKey) != nil else { return .nothingOwed }
+        let account = try read(SyncRepository.userId) ?? ""
+        return try await db.syncTurns.sendInLine(of: account) {
+            for _ in 1...Self.tries {
+                let standing = try await readSituation()
+                guard let owed = try read(SyncRepository.owedPendingKey) else { return .nothingOwed }
+                switch standing.situation {
+                case .committed: break
+                case .lowerGeneration: throw SealedSyncStop.lowerGeneration
+                case .oldServer: throw SealedSyncStop.oldServer
+                case .current, .needsKey, .needsUpgrade, .serverEmpty, .newAccount: return .vaultChanged
+                }
+                guard let there = standing.vault?.key, there.id == owed.keyId else { continue }
+                let isThere: Bool = if owed.isSame(as: there.wrapped) {
+                    true
+                } else if let password, !owed.made.contains(there.wrapped) {
+                    try await open(there.wrapped, and: owed, password: password)
+                } else {
+                    false
+                }
+                if !isThere {
+                    guard owed.made.contains(there.wrapped) else { return .passwordChangedElsewhere }
+                    try write { try SyncRepository.willSend(owed, over: there.wrapped, in: $0) }
+                }
+                do {
+                    let time = isThere ? there.updatedAt : try await client.putKey(
+                        owed.wrapped, keyId: owed.keyId, generation: owed.generation, over: .written(at: there.updatedAt)
+                    )
+                    // If the password has been changed again since, the newer text is still to be sent
+                    if try write({ try SyncRepository.hasArrived(owed, writtenAt: time, in: $0) }) { return .sent }
+                } catch let error as SealedSyncError where [.keyChanged, .vaultChanged].contains(error) {
+                    continue
+                }
+            }
+            throw SealedSyncError.unexpected(status: 409)
+        }
+    }
+
+    /// Whether both are the pending key under this password. What is owed can be of a later one.
+    private func open(_ there: String, and owed: OwedPendingKey, password: String) async throws -> Bool {
+        let (pending, userId) = try read { (try SyncRepository.pendingKey(key: key, in: $0), try SyncRepository.userId(in: $0)) }
+        guard let pending, pending.keyId == owed.keyId, let userId else { return false }
+        for wrapped in [there, owed.wrapped] {
+            guard await Self.opens(
+                wrapped, to: pending.syncKey, password: password, userId: userId, generation: owed.generation
+            ) else { return false }
+        }
+        return true
+    }
+
     private func send(password: String?) async throws -> KeySending {
         // Again if the server has one that this device sent before, or had no reason to refuse it
         for _ in 1...Self.tries {

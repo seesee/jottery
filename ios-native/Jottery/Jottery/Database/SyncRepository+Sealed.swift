@@ -164,6 +164,9 @@ extension SyncRepository {
     /// is the pending key, what the server is owed of it is still owed after this. What it was owed of any
     /// other, that of the account until now too, is dropped. `mark` is for a key that opened with
     /// another password than this vault's: that one stays the server's, and nothing is owed.
+    ///
+    /// A device that has joined with this key at this generation already stays as it is, with what is owed.
+    /// Only if it can't read its copy of the key does it get that again.
     func join(
         syncKey: Data, generation: Int, keyId: String, keyUpdatedAt: String?, key: SymmetricKey,
         lock: EncryptionMetadata, mark: KeyMark? = nil
@@ -174,6 +177,13 @@ extension SyncRepository {
         try db.dbPool.write { db in
             guard !turns.isVersion1Running else { throw SyncIsRunning() }
             try Self.requireLock(lock, of: key, in: db)
+            if let joined = try Self.joining(in: db), joined.generation == generation, joined.keyId == keyId {
+                guard (try? Self.syncKey(key: key, in: db)) != syncKey else { return }
+                return try db.execute(
+                    sql: "UPDATE sealed_sync SET sync_key = ?, key_updated_at = ?, key_mark = ?",
+                    arguments: [stored, keyUpdatedAt, mark?.rawValue]
+                )
+            }
             // If it's the pending key, this device knows the wrapped ones that it made of it
             let pending = try Row.fetchOne(
                 db, sql: "SELECT generation, made_keys, owed_key, key_updated_at FROM sealed_move WHERE key_id = ?",

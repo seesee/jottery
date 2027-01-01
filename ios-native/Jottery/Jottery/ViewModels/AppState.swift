@@ -2866,14 +2866,14 @@ final class AppState {
             do {
                 guard let syncService else { throw SealedSyncStop.offline }
                 let vault = try await syncService.sealedVault()
-                let result = try await vault.sendOwedKey(password: newPassword)
+                var result = try await vault.sendOwedKey(password: newPassword)
+                // The account may have the pending key instead
+                if [.vaultChanged, .nothingOwed].contains(result) {
+                    let ofPending = try await vault.sendPendingKey(password: newPassword)
+                    if ofPending != .nothingOwed { result = ofPending }
+                }
                 guard sealedKeySendings == self.sealedKeySendings else { return }
                 sealedKeySending = result
-                // The account may have the pending key instead. That goes there under this password once joined
-                guard result == .vaultChanged, try syncRepo?.isPendingKeyOwed() == true,
-                      [.committed, .serverEmpty].contains(try await vault.readSituation().situation),
-                      sealedKeySendings == self.sealedKeySendings else { return }
-                reportError(L.changePasswordServerKeyPending, duration: .seconds(8))
             } catch SealedSyncStop.left {
                 // Nothing is owed to an account that was left
             } catch {

@@ -192,6 +192,10 @@ extension FakeSealedServer {
         .parts(status, [try! JSONEncoder().encode(value)])
     }
 
+    static func isSuccess(_ reply: Reply) -> Bool {
+        if case .parts(200..<300, _, _) = reply { true } else { false }
+    }
+
     static func refuse(_ status: Int, _ code: String? = nil) -> Reply {
         json(["error": "refused"].merging(code.map { ["code": $0] } ?? [:]) { $1 }, status: status)
     }

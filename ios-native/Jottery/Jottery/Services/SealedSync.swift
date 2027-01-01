@@ -223,8 +223,12 @@ actor SealedSync {
         case .lowerGeneration: throw SealedSyncStop.lowerGeneration
         case .needsUpgrade: throw SealedSyncStop.needsUpgrade
         case .serverEmpty, .newAccount: throw SealedSyncStop.serverEmpty
-        // The key that a move of this device made, or one that it has to join with
-        case .committed, .needsKey: throw SealedSyncStop.needsKey
+        // The key that a move of this device made. Until this has joined with it, new devices need the password
+        // that the server has it under
+        case .committed:
+            if let sent = try? await account.sendPendingKey(), sent != .nothingOwed { outcome.keySending = sent }
+            throw SealedSyncStop.needsKey
+        case .needsKey: throw SealedSyncStop.needsKey
         }
     }
 

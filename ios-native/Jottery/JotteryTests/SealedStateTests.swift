@@ -22,9 +22,11 @@ struct SealedStateTests {
 
     private func key(_ state: AppState) throws -> SymmetricKey { try #require(state.keyManager.masterKey) }
 
-    private func join(_ state: AppState) throws {
+    private func join(_ state: AppState, generation: Int = 3) throws {
         if try state.syncRepo?.getMetadata()?.userId == nil { try state.syncRepo?.beginAccount(userId: MadeUp.userId) }
-        try #require(state.syncRepo).join(syncKey: syncKey, generation: 3, keyId: keyId, keyUpdatedAt: nil, key: key(state))
+        try #require(state.syncRepo).join(
+            syncKey: syncKey, generation: generation, keyId: keyId, keyUpdatedAt: nil, key: key(state)
+        )
     }
 
     /// Synchronous, so GRDB's blocking `write` is used rather than its async overload.
@@ -119,10 +121,10 @@ struct SealedStateTests {
         try join(state)
         try fillSealedState(state, noteId: note.id)
 
-        try join(state)
+        try join(state, generation: 4)
 
         let repo = try #require(state.syncRepo)
-        #expect(try repo.sealedState() == SealedSyncState(generation: 3, keyId: keyId, cursor: nil, lastFullPull: nil))
+        #expect(try repo.sealedState() == SealedSyncState(generation: 4, keyId: keyId, cursor: nil, lastFullPull: nil))
         #expect(try repo.unverifiedItems().isEmpty)
         #expect(try repo.heldBackItems().isEmpty)
     }
@@ -155,6 +157,8 @@ struct SealedStateTests {
 
         try mark()
         try join(state)
+        #expect(try uploaded() == [1, 2, 0], "joined already")
+        try join(state, generation: 4)
         #expect(try uploaded() == [0, 0, 0], "joining again")
 
         try mark()
