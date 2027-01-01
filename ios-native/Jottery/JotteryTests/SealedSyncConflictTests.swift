@@ -43,6 +43,42 @@ struct SealedSyncConflictTests {
         #expect(await device.service.pendingConflicts.isEmpty)
     }
 
+    // MARK: - Two sides under one token
+
+    /// Version 1 gave a note no new hash for the bin, a pin, a lock or the archive, so both sides can have the same. Then the
+    /// server sends its own again, as in a full pull or after the app was closed in the middle of a page.
+    @Test("A conflict ends with nobody asked, and the phone shows a note that is in the bin everywhere else", arguments: ["bin", "pin", "text", nil])
+    func theSameTokenAgain(difference: String?) async throws {
+        let (device, other, id) = try await inConflict()
+        var own = try #require(try other.stored(id))
+        switch difference {
+        case "bin": (own.deleted, own.deletedAt, own.localDeletedAt) = (true, own.modifiedAt, own.modifiedAt)
+        case "pin": own.pinned = true
+        case "text": own.content = try ChangeVault.sealed("mine")
+        default: break
+        }
+        own.needsSync = true
+        try device.write { [own] in try own.update($0) }
+        let there = device.server.held("note", id, in: device.account)
+        for _ in 1...2 {
+            device.clock.pass(days: 31)
+            try await device.synced()
+        }
+        guard difference != nil else {
+            // Nothing to choose between
+            #expect(try device.conflict(id) == nil && device.stored(id)?.needsSync == false && device.text(id) == "theirs")
+            return
+        }
+        #expect(try device.conflict(id)?.serverContent == "theirs" && device.stored(id)?.needsSync == true)
+        #expect(device.server.held("note", id, in: device.account)?.rev == there?.rev)
+
+        try await settle(id, .keepLocal, on: device)
+        for each in [device, other, device] { try await each.synced() }
+        let (mine, theirs) = (try #require(try device.stored(id)), try #require(try other.stored(id)))
+        #expect((mine.deleted, mine.pinned) == (own.deleted, own.pinned) && (theirs.deleted, theirs.pinned) == (own.deleted, own.pinned))
+        #expect(try device.text(id) == other.text(id) && mine.contentHash == theirs.contentHash)
+    }
+
     // MARK: - From one end to the other
 
     /// Both devices end with the same, and nobody is asked again.

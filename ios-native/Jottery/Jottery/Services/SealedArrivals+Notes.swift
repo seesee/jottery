@@ -16,13 +16,18 @@ extension SealedArrivals {
             note, isUnsent: note != nil && NoteRepository.isUnsent(id: id, in: db), isWaiting: isWaiting, deletion: deletion
         )
 
-        // The server has taken this side of a conflict, so the other one is over
+        // The server has taken this side of a conflict, so the other one is over. Not if the other one has the very same token,
+        // as version 1 gave a note no new one for the bin, a pin, a lock or the archive: then it was only sent again
+        var isSameAgain = false
         if isWaiting, let note, local.token == remote.token, case .live = remote {
-            return try end(conflict, over: note, local, remote)
+            let other = try ConflictRepository.shown(noteId: id, key: key, in: db)?.serverContentHash
+            guard other == remote.token else { return try end(conflict, over: note, local, remote) }
+            guard isSameNote(note, body) else { return }
+            isSameAgain = true
         }
 
         let decided = PullRules.decide(local: local, remote: remote, isJoining: isJoining)
-        let isSame = try isSameNote(note, body, decided, conflict, remote)
+        let isSame = isSameAgain || isToAsk(decided, conflict, remote) && isSameNote(note, body)
         switch isSame ? .take : decided {
         case .report: return
         case .ignore:
@@ -37,7 +42,7 @@ extension SealedArrivals {
                 // Every push comes back like this. Anything else under the token that is held is
                 // taken, or two devices could differ for ever. The chain too: version 1 left the same hash with
                 // different ones, and the next edit on each device would carry that on
-                if local.token == remote.token, !note.isMarkedUnsent, isAsHeld(note, arrived), note.hasSameChain(as: arrived),
+                if !isWaiting, local.token == remote.token, !note.isMarkedUnsent, isAsHeld(note, arrived), note.hasSameChain(as: arrived),
                    Date(iso8601: note.modifiedAt) == Date(iso8601: arrived.modifiedAt) { return }
                 try keepOtherSide(of: conflict, over: note, remote)
                 try keepUnlessKnown(note, local, over: arrived, remote)
@@ -86,16 +91,18 @@ extension SealedArrivals {
         }
     }
 
-    /// Whether the person would be asked to choose between two that differ in nothing but dates and chain
-    /// (`PullRules.isSameNote`): two devices can have made the same of a note, as with the copies that each makes of
-    /// one in a move.
-    private func isSameNote(
-        _ note: NoteRecord?, _ body: SealedBody, _ action: PullAction, _ conflict: ConflictInfo?, _ remote: RemoteItem
-    ) throws -> Bool {
-        let isToAsk = action == .conflict || action == .push && conflict.map { hasMovedOn(from: $0, remote) } == true
-        guard isToAsk, let note, case .note(let theirs) = body, let own = try? items.body(of: note) else { return false }
-        // As this device would send it
-        return PullRules.isSameNote(own, try items.body(of: items.note(from: theirs, held: note, at: now)))
+    /// Whether the person would be asked to choose.
+    private func isToAsk(_ action: PullAction, _ conflict: ConflictInfo?, _ remote: RemoteItem) -> Bool {
+        action == .conflict || action == .push && conflict.map { hasMovedOn(from: $0, remote) } == true
+    }
+
+    /// Whether the two differ in nothing but dates and chain (`PullRules.isSameNote`): two devices can have made the same
+    /// of a note, as with the copies that each makes of one in a move.
+    private func isSameNote(_ note: NoteRecord?, _ body: SealedBody) -> Bool {
+        guard let note, case .note(let theirs) = body, let own = try? items.body(of: note),
+              // As this device would send it
+              let other = try? items.body(of: items.note(from: theirs, held: note, at: now)) else { return false }
+        return PullRules.isSameNote(own, other)
     }
 
     /// The note isn't pushed then, and only whoever pushes one is told what the server lacks of it. It can have removed a
