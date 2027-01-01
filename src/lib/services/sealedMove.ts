@@ -121,7 +121,10 @@ export type MoveStop = JoinStop
 
 /** What the server says to whoever moves an account, or that it can't be had */
 type Result =
-  /** The account has the new copy. `join` says whether this device is in it, and if not, to be called again */
+  /**
+   * The account has the new copy. `join` says whether this device is in it. If not, this is to be called again:
+   * with this vault's password of now if it says `needsPassword`
+   */
   | { state: 'done'; join: JoinResult; leftBehind: number; mayHoldOldCopies?: true }
   | { state: 'needsAgreement'; items: LeftItem[] }
   /** Another than was given, as another device has changed it. Everything is kept */
@@ -315,7 +318,7 @@ function misfitOf(purpose: MovePurpose, { situation }: AccountSituation): MoveSt
 
 /** See to it that the password opens what the account has now. Nothing is sent before that is known */
 async function openPresent(run: Run, vault: Vault | null): Promise<Present> {
-  const { options: { purpose, password }, asker: { userId } } = run;
+  const { options: { purpose, password, newPassword }, asker: { userId } } = run;
   /** The vault's own is no mistake: another device has changed the account's */
   const refuse = async () => new Ended({ state: await envelopeOpenedBy(password) ? 'needsPassword' : 'wrongPassword' });
   const before = run.present;
@@ -323,8 +326,10 @@ async function openPresent(run: Run, vault: Vault | null): Promise<Present> {
   if (purpose === 'replaceKey') {
     if (vault?.state !== 'ready') throw stopped('needsKey');
     const { wrappedKey, keyUpdatedAt } = vault;
-    // One that this device has sent itself meanwhile, after a change of the password here
-    const isKnown = before && (before.wrappedKey === wrappedKey || await isOwnText(wrappedKey));
+    // One that this device has sent itself meanwhile, after a change of the password here. The new key
+    // then needs a password of its own: one that was chosen, or the changed one, if that is known
+    const hasOther = async () => newPassword !== undefined || !!(await syncRepository.getMove())?.owedWrappedKey;
+    const isKnown = before && (before.wrappedKey === wrappedKey || (await isOwnText(wrappedKey) && await hasOther()));
     if (!isKnown && !await opensWith(vault, password, userId)) throw await refuse();
     return run.present = { wrappedKey, keyUpdatedAt };
   }
@@ -947,6 +952,7 @@ async function finish(run: Run, found: AccountSituation, { leftBehind = 0, isCon
   const chosen = purpose === 'replaceKey' ? newPassword ?? password : password;
   const done = (joined: JoinResult): Result => ({ state: 'done', join: joined, leftBehind, ...(mayHoldOldCopies && { mayHoldOldCopies: true }) });
 
+  const isVaults = !!(run.text?.envelope ?? await envelopeOpenedBy(chosen));
   let made: Awaited<ReturnType<typeof settleOwnKey>>;
   try {
     made = await patiently(run, () => settleOwnKey(asker, chosen, found));
@@ -960,6 +966,8 @@ async function finish(run: Run, found: AccountSituation, { leftBehind = 0, isCon
   } else if (!made.needsPassword) {
     throw new SyncStopped('moving');
   }
+  // It was this vault's, and has been changed since. What the account has can be under the new one already, and only that says so
+  if (isVaults && !await envelopeOpenedBy(chosen) && !(await syncRepository.getMove())?.owedWrappedKey) return done({ state: 'needsPassword' });
   // Under a password that isn't this vault's. That stays, and this device remembers that they differ
   return done(await joinWithOwnKey(inThisTurn));
 }
