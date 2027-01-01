@@ -118,7 +118,7 @@ const serverItem = (body: NoteBody | SearchBody | DeletionBody) =>
 /** Store an item that a server has, by the rules for its kind */
 async function applyOpened(run: SealedRun, { id, kind }: Opened['item'], body: Body, isHeld: boolean): Promise<void> {
   if (body.type === 'version') return applyVersion(run, body);
-  if (run.isJoining && kind !== 'version' && await settleFirst(run, kind, id, serverItem(body), body.hashChain)) return;
+  if (run.isJoining && kind !== 'version') await settleFirst(run, kind, id, serverItem(body), body.hashChain);
   if (kind === 'search') return applySearch(run, id, body as SearchBody | DeletionBody);
   if (body.type === 'note') mayHaveArrived(run, body.attachments.map(attachment => attachment.id));
   await applyNote(run, id, body as NoteBody | DeletionBody, { isHeld });

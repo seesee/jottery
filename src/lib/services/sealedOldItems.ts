@@ -76,12 +76,11 @@ export async function prepare(run: SealedRun): Promise<void> {
 
 /**
  * Settle what waited here from before for an item that the pull brought, so that the rules of
- * any pull can go on with it.
- * @returns Whether that is all: a deletion that goes up is this device's answer to the item
+ * any pull can go on with it. A deletion that goes up is then built on the item, which those pass over.
  */
-export async function settleFirst(run: SealedRun, kind: 'note' | 'search', id: string, server: Exclude<ServerItem, { state: 'absent' }>, chain: string[] = []): Promise<boolean> {
+export async function settleFirst(run: SealedRun, kind: 'note' | 'search', id: string, server: Exclude<ServerItem, { state: 'absent' }>, chain: string[] = []): Promise<void> {
   if (kind === 'note') await change(run, noteIn(id), held => endingOldConflict(run, held, chain));
-  return settleDeletion(run, kind, id, server);
+  await settleDeletion(run, kind, id, server);
 }
 
 /**
@@ -114,14 +113,11 @@ function isOfTheFuture({ deletedAt }: DeletionRecord): boolean {
   return !!deleted && Date.parse(deleted) > Date.now() + MS_PER_DAY;
 }
 
-/** @returns Whether it goes up */
-async function settleDeletion(run: SealedRun, kind: 'note' | 'search', id: string, server: ServerItem): Promise<boolean> {
-  let isSent = false;
+async function settleDeletion(run: SealedRun, kind: 'note' | 'search', id: string, server: ServerItem): Promise<void> {
   await change(run, async tx => {
     const held: { note?: Note; search?: SavedSearch; deletion?: DeletionRecord } = await (kind === 'note' ? noteIn(id) : searchIn(id))(tx);
     return { isHere: !!(held.note ?? held.search), deletion: held.deletion };
   }, async ({ isHere, deletion }) => {
-    isSent = false;
     if (!isOld(deletion)) return undefined;
     const settled = isHere || isOfTheFuture(deletion)
       ? { outcome: 'drop' } as const
@@ -129,10 +125,8 @@ async function settleDeletion(run: SealedRun, kind: 'note' | 'search', id: strin
     if (settled.outcome === 'drop') return { write: async tx => { await tx.objectStore(STORES.DELETIONS).delete(id); } };
     const [token] = settled.chain;
     const acceptedToken = server.state === 'live' ? server.chain[0] : undefined;
-    isSent = true;
     return { write: async tx => { await tx.objectStore(STORES.DELETIONS).put({ ...deletion, kind, token, chain: settled.chain, acceptedToken }); } };
   });
-  return isSent;
 }
 
 // ---------------------------------------------------------------- After the pull
