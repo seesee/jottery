@@ -35,8 +35,8 @@ struct HouseholdTexts {
         var wentUnseen = false
         /// It was only on a device that was lost.
         var isLeft = false
-        /// Its version was only on a device that was lost before it joined. Version 1 sends those after the note,
-        /// so the account can have a state that is built on this one, and not its text.
+        /// Its version was only on a device that was lost. Version 1 sends those after the note, and never one that it
+        /// made as an upload got no answer. So the account can have a state that is built on this one, and not its text.
         var isVersionLeft = false
         /// The app was closed in the middle of the sitting.
         var isCutOff = false
@@ -135,11 +135,11 @@ struct HouseholdTexts {
 
     /// A device is lost that had these texts, and these in a history. The others still have `elsewhere`,
     /// and `inHistory` in one.
-    mutating func loses(_ texts: [Int], inHistory old: [Int], elsewhere: Set<Int>, inHistory: Set<Int>, hadJoined: Bool) {
+    mutating func loses(_ texts: [Int], inHistory old: [Int], elsewhere: Set<Int>, inHistory: Set<Int>, neverSent: (Int) -> Bool) {
         for text in texts where !elsewhere.contains(text) { typed[text].isLeft = true }
         // The history may have been nowhere else, and the backup have the text all the same
         for text in old where !inHistory.contains(text) {
-            (typed[text].inHistoryOf, typed[text].isSent, typed[text].isVersionLeft) = ([], false, !hadJoined)
+            (typed[text].inHistoryOf, typed[text].isSent, typed[text].isVersionLeft) = ([], false, neverSent(text))
         }
     }
 
@@ -173,7 +173,7 @@ struct HouseholdTexts {
             }
             guard let unkept = text.unkept else {
                 if text.isVersionLeft {
-                    Household.count("allowed: an old version that was only on a device that was lost before it joined")
+                    Household.count("allowed: an old version from version 1 that was only on a device that was lost")
                     return nil
                 }
                 guard text.wentUnderVersionOne else { return Self.mark(index) }

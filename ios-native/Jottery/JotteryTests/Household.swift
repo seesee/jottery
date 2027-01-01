@@ -62,6 +62,9 @@ final class Household: @unchecked Sendable {
     private var texts = HouseholdTexts()
     /// Notes that somebody deleted for good. One that others had changed meanwhile can be back.
     private(set) var deleted: Set<String> = []
+    /// Notes that were deleted for good, and that somebody took out of the bin where they were held. They come back as
+    /// they were there, and the rest of their history has gone with the deletion.
+    private var takenBack: Set<String> = []
     /// Files that were only on a device that was lost: a note can go up before its file has.
     private(set) var lostFiles: Set<String> = []
     /// Files that somebody deleted with their note before they had gone up. If the note or a version that
@@ -487,6 +490,8 @@ final class Household: @unchecked Sendable {
         cutOff(member)
         let old = member.device
         let hadJoined = try old.sync.isJoined()
+        // Those aren't in a backup, and nobody else ever had them
+        let onlyThere = try Set(old.read { try NoteVersionRecord.fetchAll($0) }.filter(\.isDeviceLocal).flatMap { try marks(sealed: $0.content) })
         member.editor = nil
         member.device = try SealedDevice(on: old.server, as: old.account, joined: isJoinedFirst)
         if isFromBefore {
@@ -513,7 +518,7 @@ final class Household: @unchecked Sendable {
         for case .version(let version) in try onServer().values { inHistory.formUnion(marks(version.content)) }
         texts.loses(
             here.flatMap(\.texts), inHistory: here.filter(\.isVersion).flatMap(\.texts), elsewhere: try everyText(), inHistory: inHistory,
-            hadJoined: hadJoined
+            neverSent: { !hadJoined || onlyThere.contains($0) }
         )
     }
 
@@ -922,6 +927,7 @@ final class Household: @unchecked Sendable {
                     say("\(choice == 0 ? "restores" : "deletes") \(short(note.id)), which is held", member)
                     if choice == 0 {
                         try member.device.notes.restore(id: note.id, key: key)
+                        takenBack.insert(note.id)
                     } else {
                         try purge([note.id], member) { try member.device.notes.permanentlyDelete(id: note.id, key: key) }
                     }
@@ -1100,7 +1106,9 @@ final class Household: @unchecked Sendable {
     func lostTexts() throws -> [String] {
         let server = try onServer()
         return texts.lost(there: try everyText()) { id in
-            if deleted.contains(id), case .deletion? = server["note \(id)"] { true } else { false }
+            guard deleted.contains(id) else { return false }
+            if case .deletion? = server["note \(id)"] { return true }
+            return takenBack.contains(id)
         }
     }
 
