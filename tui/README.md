@@ -260,6 +260,19 @@ Press `s` to open the settings panel:
 - **Auto-sync Interval** - Minutes between auto-sync (default: 5)
 - **Remember Password** - Auto-unlock on startup (see [Password Storage](#password-storage) below)
 
+### If a Password Change Was Cut Off
+
+Up to version 1.6.2, the macOS release could leave a vault that neither password opened, if
+the program ended while it was changing the password (the window was closed while it waited
+for the server, for instance). Nothing in the vault is lost. Don't use `--reset`: update
+Jottery, start it without a command, and enter the **old** password. It says that a password
+change was cut off and asks for the **new** one, finishes the change, and from then on the
+new password is the one. That takes about as much free space on the disk as the vault itself.
+
+If it still refuses the new password, and you're sure of it, the key in the vault is damaged.
+Move the vault's file aside (don't delete it) and restore a backup with
+`jottery restore-backup`.
+
 ### Password Storage
 
 The "Remember Password" feature stores your database password locally for auto-unlock. The storage method depends on your platform:

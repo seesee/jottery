@@ -75,6 +75,9 @@ pub struct App {
     pub password_confirm: String,
     /// Saved unlock password (for envelope encryption when server password differs from notes password)
     pub unlock_password: Option<Zeroizing<String>>,
+    /// What opens the database file, while the lock screen asks for the other password of a
+    /// vault whose change of password was cut off
+    pub file_password: Option<Zeroizing<String>>,
     /// Whether database is being created (vs unlocked)
     pub is_new_database: bool,
     /// Which password field is active (false = password, true = confirm)
@@ -377,6 +380,7 @@ impl App {
             password_input: String::new(),
             password_confirm: String::new(),
             unlock_password: None,
+            file_password: None,
             is_new_database,
             password_confirm_focused: false,
             remember_password_checkbox: false,
@@ -876,6 +880,11 @@ impl App {
                 // server that's down will pass, and the user would have to set it again.
                 if crate::vault::is_wrong_password(&e) {
                     let _ = self.password_storage.delete();
+                }
+                // That the change of password was cut off has to be said before the other
+                // password can be asked for
+                if self.file_password.is_some() {
+                    crate::ui::operations::auth::show_unlock_error(self, &e);
                 }
                 Err(e).context("Auto-unlock failed")
             }
