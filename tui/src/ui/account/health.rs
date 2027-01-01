@@ -8,7 +8,7 @@ use super::job::Task;
 use super::texts::{device_name, held_text, say, say_count, stop_text, unverified_text};
 use super::view::{kind_text, Deed, Row, Tone, View};
 use super::{open, say_stopped, start, Dialog, Facts, Screen};
-use crate::models::get_note_title;
+use crate::models::{get_note_title, Attachment};
 use crate::repository::sealed::{HeldBackItem, ItemKind, SealedSyncRepository, UnverifiedItem};
 use crate::repository::attachment::AttachmentRepository;
 use crate::repository::{NoteRepository, SavedSearchRepository};
@@ -77,7 +77,15 @@ fn name_of(app: &App, kind: ItemKind, id: &str, note_id: Option<&str>) -> String
                 }
             }
             ItemKind::Search => SavedSearchRepository::new(conn).list(key).ok()?.into_iter().find(|search| search.id == id).map(|search| search.name.clone()),
-            ItemKind::File => AttachmentRepository::new(conn).filename(id, key).ok()?,
+            // The note knows the name of a file that isn't here
+            ItemKind::File => AttachmentRepository::new(conn).filename(id, key).ok().flatten().or_else(|| {
+                let note_id = note_id?;
+                let of = |files: &[Attachment]| files.iter().find(|file| file.id == id).map(|file| file.filename.clone());
+                match app.notes.iter().find(|note| note.id == note_id) {
+                    Some(note) => of(&note.attachments),
+                    None => of(&NoteRepository::new(conn).get_if_readable(note_id, key).ok()??.attachments),
+                }
+            }),
         }
     })();
     let title = device_name(title.as_deref()).unwrap_or_else(|| say("left.untitled"));
@@ -138,7 +146,7 @@ pub(super) fn view(app: &App, dialog: &Dialog) -> View {
         add_section(&mut view.rows, "health.missing_title", "health.missing_hint");
         for (note_id, files) in &facts.lacking {
             view.rows.push(line(name_of(app, ItemKind::Note, note_id, None)));
-            view.rows.extend(files.iter().map(|id| Row { indent: 3, ..line(name_of(app, ItemKind::File, id, None)) }));
+            view.rows.extend(files.iter().map(|id| Row { indent: 3, ..line(name_of(app, ItemKind::File, id, Some(note_id))) }));
         }
     }
     if view.rows.is_empty() && !has_error {

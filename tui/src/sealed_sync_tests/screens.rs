@@ -538,6 +538,39 @@ fn a_note_whose_changes_do_not_go_says_so() {
     person.key('t').press(KeyCode::Esc).reads("note.unsent").key('H').reads("health.unverified_title");
 }
 
+#[test]
+fn what_the_server_refuses_has_lost_or_never_had_is_named_with_its_reason() {
+    let world = new_world();
+    world.device.write(&id(1), "Refused list");
+    world.device.write(&id(2), "Lost list");
+    world.device.write(&id(3), "List without its file");
+    world.device.sync();
+    let person = Person::at(&world.device);
+    person.unlock().key('H').reads_nothing_of("health.title");
+
+    world.server.store().is_bad = Box::new(|item| item.id == id(1));
+    world.device.edit(&id(1), "Refused list, changed");
+    // The server was put back, and another device went on from what it had then
+    let before = world.device.token(&id(2));
+    world.device.edit(&id(2), "Lost list, changed");
+    world.device.sync();
+    let mut chain: Vec<String> = (0..48).map(|number| token(&format!("s{number}"))).collect();
+    chain.extend([before, token("older")]);
+    world.account.put_note(note_body(&id(2), "Lost list of another branch", &chain.iter().map(String::as_str).collect::<Vec<_>>()));
+    let file = world.account.put_file("photo.jpg");
+    world.server.vault(&world.account.on_server, |vault| vault.blobs.remove(&file.id));
+    world.account.change_there(&id(3), |body| body.attachments.push(file));
+
+    person.key('y').settings().reads("attention.title").key('H');
+    let screen = person.drawn(100, 60);
+    for (title, name) in [("held_title", "Refused list, changed"), ("lost_title", "Lost list of another branch"), ("missing_title", "List without its file")] {
+        let (_, below) = screen.split_once(&say(&format!("health.{title}"))).unwrap_or_else(|| panic!("{title}:\n{screen}"));
+        assert!(below.contains(name), "{title}:\n{screen}");
+    }
+    assert!(screen.contains("photo.jpg") && !screen.contains(&say("health.healthy")), "{screen}");
+    assert!(!screen.contains(&say("health.replace")), "nothing here can be replaced:\n{screen}");
+}
+
 // ---------------------------------------------------------------- The rest
 
 #[test]
@@ -594,6 +627,156 @@ fn with_a_server_that_does_not_offer_it_nothing_is_new() {
     for table in ["account_answers", "sealed_sync WHERE sync_key IS NOT NULL", "pending_key"] {
         assert_eq!(world.device.count(table), 0, "{table}");
     }
+}
+
+/// Let the next request of this kind wait until the sender is dropped. The receiver hears of it
+fn hold_back(server: &FakeServer, is_it: impl Fn(&Seen) -> bool + Send + 'static) -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
+    let (reached, is_reached) = mpsc::channel();
+    let (go_on, may_go_on) = mpsc::channel::<()>();
+    server.before(move |seen| {
+        if is_it(seen) {
+            let _ = reached.send(());
+            let _ = may_go_on.recv();
+        }
+        None
+    });
+    (go_on, is_reached)
+}
+
+/// A device whose joining is under way on a thread of its own, one of three notes in
+fn halfway_in(password: &str) -> (Account, Device) {
+    let (account, device) = upgraded(password);
+    for number in 2..4 {
+        account.put_note(note_body(&id(number), &format!("number {number}"), &[&token("a")]));
+    }
+    account.server.store().page_limit = 1;
+    (account, device)
+}
+
+/// Point 41
+#[test]
+fn a_joining_whose_password_was_right_can_be_hidden_and_its_end_is_told() {
+    let theirs = made_up();
+    let (account, device) = halfway_in(&theirs);
+    let person = Person::at(&device);
+    person.unlock().key('u');
+    let (go_on, is_reached) = hold_back(&account.server, |seen| seen.is("POST sync/pull") && seen.json()["cursor"] != "");
+    person.app(App::enable_background_sync);
+    person.type_in(&theirs).press(KeyCode::Enter);
+    is_reached.recv().unwrap();
+    person.tick().reads("join.getting_title").reads("move.keep_open").press(KeyCode::Esc);
+    assert!(person.screen_is(None));
+    person.reads("join.getting_title").settings();
+    assert!(person.sees(&t!("account_sync.move.read_of", read = 1, of = 3)), "{}", person.screen());
+    person.key('u').reads("join.getting_title").press(KeyCode::Esc);
+    drop(go_on);
+    while person.app(|app| app.account.is_at_work()) {
+        person.tick();
+    }
+    person.reads("join.done_differs").reads_nothing_of("join.getting_title");
+    assert_eq!(person.app(|app| app.all_notes().len()), 3);
+}
+
+#[test]
+fn a_joining_that_a_lock_ends_goes_on_with_the_next_unlock() {
+    let theirs = made_up();
+    let (account, device) = halfway_in(&theirs);
+    let person = Person::at(&device);
+    person.unlock().key('u');
+    let (go_on, is_reached) = hold_back(&account.server, |seen| seen.is("POST sync/pull") && seen.json()["cursor"] != "");
+    person.app(App::enable_background_sync);
+    person.type_in(&theirs).press(KeyCode::Enter);
+    is_reached.recv().unwrap();
+    person.lock();
+    drop(go_on);
+    while !account.server.is_at_rest() {
+        std::thread::yield_now();
+    }
+    account.server.behave();
+    person.app(|app| app.sync_in_background = false);
+    person.unlock().reads_nothing_of("join.title");
+    assert_eq!(person.app(|app| app.all_notes().len()), 3, "{}", person.screen());
+}
+
+#[test]
+fn with_two_passwords_the_other_way_out_is_this_device_s() {
+    let theirs = made_up();
+    let world = new_world();
+    world.device.sync();
+    // Another device has given the account a new key, under a password that nobody here remembers
+    wrap_for(&world.account, &theirs, 2);
+    let person = Person::at(&world.device);
+    person.unlock().settings().key('o').enter(database_password()).reads("password.fixed");
+    assert!(opens(&world.account, database_password()) && !opens(&world.account, &theirs));
+}
+
+#[test]
+fn an_upgrade_that_the_server_insists_on_is_offered_again_with_the_reason() {
+    let world = old_world();
+    let person = Person::at(&world.device);
+    person.unlock().key('u').choose(&say("later"));
+    world.server.before(|seen| seen.line().contains("v1/sync").then(|| Reply::coded(426, "upgrade_required")));
+    person.key('y').reads("upgrade.title").settings().reads("upgrade.refused");
+}
+
+#[test]
+fn changing_the_password_says_what_it_does_not_do() {
+    let world = new_world();
+    let person = Person::at(&world.device);
+    person.unlock().settings().key('P').reads("password.limits_replace").press(KeyCode::Esc);
+    wrap_for(&world.account, &made_up(), 2);
+    person.key('q').lock().unlock().settings().key('P').reads("password.takes_over");
+
+    let old = old_world();
+    let person = Person::at(&old.device);
+    person.unlock().settings().key('P').reads_nothing_of("password.limits_replace").reads_nothing_of("password.limits");
+}
+
+#[test]
+fn a_conflict_that_changes_on_the_screen_is_not_answered_by_a_key_for_the_one_before() {
+    let world = new_world();
+    world.device.write(&id(1), "base");
+    world.device.sync();
+    world.account.change_there(&id(1), |body| body.content = "theirs".to_string());
+    world.device.edit(&id(1), "mine");
+    let person = Person::at(&world.device);
+    person.unlock().key('x');
+    assert!(person.sees("theirs"));
+    // Another copy of the program syncs
+    world.account.change_there(&id(1), |body| body.content = "newer".to_string());
+    world.device.sync();
+
+    person.key('1').reads("conflict.changed");
+    assert!(person.sees("newer"));
+    assert_eq!(world.device.conflict_text(&id(1)).as_deref(), Some("newer"), "nothing was done");
+    // Held down, it answers nothing
+    person.press_at_once(KeyCode::Char('1'));
+    person.press_at_once(KeyCode::Char('1'));
+    assert!(world.device.conflict(&id(1)).is_some());
+    person.key('1');
+    assert!(world.device.conflict(&id(1)).is_none());
+    assert_eq!(world.account.note(&id(1)).unwrap().content, "mine");
+}
+
+#[test]
+fn a_conflict_with_a_deletion_offers_only_what_there_is() {
+    let world = new_world();
+    world.device.write(&id(1), "base");
+    world.device.sync();
+    let person = Person::at(&world.device);
+    person.unlock().key('x');
+    assert!(person.sees(&t!("conflict.no_conflict")), "{}", person.screen());
+    world.account.change_there(&id(1), |body| body.content = "theirs".to_string());
+    world.device.edit(&id(1), "mine");
+    world.device.sync();
+    world.account.delete_there(&id(1));
+    world.device.sync();
+    person.key('x').reads("conflict.deleted").reads("conflict.accept_deletion");
+    assert!(!person.sees(&t!("status_bar.keep_both")) && !person.sees(&t!("status_bar.keep_server")), "{}", person.screen());
+    person.key('3');
+    assert!(world.device.conflict(&id(1)).is_some());
+    person.key('2');
+    assert!(world.device.find(&id(1)).is_none_or(|note| note.deleted));
 }
 
 #[test]

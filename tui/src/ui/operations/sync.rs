@@ -2552,10 +2552,8 @@ pub fn open_conflict_resolution(app: &mut App, note_id: &str) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("Note not found"))?;
 
     // Get conflict data from sync metadata
-    let note_sync = sync_repo.get_note_sync(note_id)?
-        .ok_or_else(|| anyhow::anyhow!("No sync metadata for note"))?;
-
-    let conflict_data = note_sync.conflict_data
+    let conflict_data = sync_repo.get_note_sync(note_id)?
+        .and_then(|note_sync| note_sync.conflict_data)
         .ok_or_else(|| anyhow::anyhow!("No conflict data available"))?;
 
     // Decrypt server content. If it doesn't open, the user can still keep their own
