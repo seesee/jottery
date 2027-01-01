@@ -88,6 +88,55 @@ fn the_file_of_such_a_note_that_only_this_device_has_goes_up_in_the_same_sync_an
     }
 }
 
+/// That its files are still to go is stored with the note. In a step of its own it could be lost, and nobody
+/// would send them any more.
+#[test]
+fn a_sync_that_ends_anywhere_still_leaves_the_file_of_such_a_note_to_be_sent() {
+    for nth in 0.. {
+        let account = Account::new();
+        let device = account.device();
+        device.write(&id(1), "a note");
+        let file = device.attach(&id(1), "only here");
+        device.files().mark_pushed(&file).unwrap();
+        account.put_note(as_sent_by_another(&device));
+        let (passed, cancelled) = (std::rc::Rc::new(std::cell::Cell::new(0)), device.link.cancelled.clone());
+        let counted = passed.clone();
+        Device::at_points(move |_| {
+            if counted.get() == nth {
+                cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            counted.set(counted.get() + 1);
+        });
+        device.try_sync();
+        Device::at_no_points();
+        device.link.cancelled.store(false, std::sync::atomic::Ordering::SeqCst);
+        device.sync();
+        let other = account.device();
+        other.sync();
+        assert_eq!(other.file_text(&file).as_deref(), Some("only here"), "ended at point {nth}");
+        if passed.get() <= nth {
+            assert!(nth > 3);
+            return;
+        }
+    }
+}
+
+/// The order is how the note shows them, so somebody has changed it.
+#[test]
+fn the_same_files_in_another_order_are_a_difference_to_ask_about() {
+    let account = Account::new();
+    let device = account.device();
+    device.write(&id(1), "a note");
+    let files = [device.attach(&id(1), "one"), device.attach(&id(1), "other")];
+    let mut theirs = as_sent_by_another(&device);
+    theirs.attachments.reverse();
+    account.put_note(theirs);
+    let outcome = device.sync();
+    assert_eq!(outcome.conflicts.len(), 1);
+    assert!(device.conflict(&id(1)).is_some() && device.is_unsent(&id(1)));
+    assert_eq!(device.note(&id(1)).attachments.iter().map(|file| file.id.clone()).collect::<Vec<_>>(), files);
+}
+
 /// A version of another device's can still name it, and this is the only copy.
 #[test]
 fn such_a_file_is_not_tidied_away_before_the_server_has_it() {
