@@ -24,8 +24,10 @@ import { noteService } from './noteService';
 import { legacyDate } from './sealedBody';
 import { deriveSyncKeys, legacyToken } from './sealedFormat';
 import { join } from './sealedJoin';
+import { savedSearchRepository } from './savedSearchRepository';
 import { fetchAgain } from './sealedRepair';
 import { syncSealed } from './sealedSync';
+import { putFirstKey } from './sealedVault';
 import { isInConflict, syncRepository } from './syncRepository';
 
 vi.mock('./db', async importOriginal => (await import('../../test/points')).watched(await importOriginal<typeof import('./db')>()));
@@ -387,6 +389,188 @@ describe('a saved search', () => {
     expect((await serverBody<'search'>(vault, 'search', ID(22)))!.name).toBe('search 22');
     expect(pushes(vault).flat().sort()).toEqual([22, 24, 26].map(n => `search ${ID(n)}`));
     expect(await serverBody<'search'>(vault, 'search', ID(26))).toMatchObject({ deleted: true });
+  });
+});
+
+describe('what goes up only because the account lacks it', () => {
+  /** What another device that had the same uploaded since, and then deleted for good */
+  async function deletedByAnother(searchToken: string): Promise<void> {
+    await goneThere(1, [token('gone'), hash('note 1')]);
+    await goneThere(5, [token('gone too'), searchToken], 'search');
+  }
+  const legacySearch = () => legacyToken(vault.keys, 'search', ID(5), legacyDate(EARLIER));
+  const clean = async (): Promise<OldRows> => ({ notes: [await oldNote(1)], searches: [await oldSearch(5)] });
+  const isGone = async () => [await note(1), await search(5), ...(['note', 'search'] as const).map((kind, at) => vault.server.held(vault.account, kind, ID([1, 5][at]))?.gone)];
+  const GONE = [undefined, undefined, true, true];
+
+  /** Joined, but for the push, as the server isn't reached for that */
+  async function marked(rows?: OldRows): Promise<void> {
+    await putRows(rows ?? await clean());
+    vault.server.before = async ({ path }) => { if (path === '/api/v2/sync/push') throw new TypeError('lost'); return undefined; };
+    await join(PASSWORD);
+    vault.server.before = undefined;
+    expect((await device())!.joinStage).toBeUndefined();
+  }
+  const synced = async () => expect((await syncSealed(vault.account)).stopped).toBeUndefined();
+
+  it('goes with a deletion that comes before it is sent, wherever the app was closed', async () => {
+    const stages = new Set<string>();
+    for (let stop = 1, isStopped = true; isStopped; stop++) {
+      if (stop > 1) { await closeVault(); reset(); vault = await oldVault(); }
+      await putRows(await clean());
+      vault.server.after = async () => { await points.pass?.('request'); return undefined; };
+      closeAt(stop);
+      await join(PASSWORD);
+      isStopped = points.isClosed;
+      reset();
+      vault.server.after = undefined;
+      await reopen();
+      const held = await device();
+      stages.add(held ? `${held.joinStage} ${(await note(1))!.needsSync}` : 'out');
+      await deletedByAnother(await legacySearch());
+      if (held) await synced(); else await joined();
+      expect([stop, await isGone()]).toEqual([stop, GONE]);
+    }
+    expect([...stages]).toEqual(['out', 'prepare false', 'pull false', 'compare false', 'compare true', 'undefined true', 'undefined false']);
+  });
+
+  it('goes with it after the account was emptied and given its first key too', async () => {
+    await joined(await clean());
+    const own = [(await note(1))!.contentHash!, (await search(5))!.contentHash!];
+    vault.server.empty(vault.account);
+    const made = await putFirstKey(PASSWORD);
+    if (!made.isStored) throw new Error('not stored');
+    vault.keys = await deriveSyncKeys(made.syncKey);
+    await marked({});
+    expect([(await note(1))!.needsSync, (await search(5))!.needsSync]).toEqual([true, true]);
+    await goneThere(1, [token('gone'), own[0]]);
+    await goneThere(5, [token('gone too'), own[1]], 'search');
+    await synced();
+    expect(await isGone()).toEqual(GONE);
+  });
+
+  it('goes into the bin with a deletion that knows nothing of it, as any other', async () => {
+    await marked();
+    await goneThere(1, [token('gone')]);
+    await synced();
+    expect(await note(1)).toMatchObject({ deleted: true, deletionHeld: true, needsSync: false });
+    expect(vault.server.held(vault.account, 'note', ID(1))).toMatchObject({ gone: true });
+  });
+
+  it('is replaced by what another device has made of it, and nobody is asked', async () => {
+    await marked({ notes: [await oldNote(1), await oldNote(2)], searches: [await oldSearch(5)] });
+    await there(1, [token('newer'), hash('note 1')]);
+    await there(2, [token('another')]);
+    plant(await sealed(vault.keys, searchBody({ id: ID(5), name: 'theirs 5', hashChain: [token('newer'), await legacySearch()] })));
+    const { conflictNoteIds, lostByServer, stopped } = await syncSealed(vault.account);
+    expect([conflictNoteIds, lostByServer, stopped]).toEqual([[], [], undefined]);
+    expect([await textOf(1), await textOf(2), await opened((await search(5))!.name)]).toEqual(['theirs 1', 'theirs 2', 'theirs 5']);
+    expect([await historyOf(1), await historyOf(2)]).toEqual([[], ['text 2']]);
+  });
+
+  it('outlives the deletion if it was edited since, as any edit does', async () => {
+    await marked();
+    await reopen();
+    await noteService.updateNote(ID(1), { content: 'typed' });
+    await savedSearchRepository.update(ID(5), { name: 'renamed' });
+    await deletedByAnother(await legacySearch());
+    await synced();
+    expect(await theirText(1)).toBe('typed');
+    expect((await serverBody<'search'>(vault, 'search', ID(5)))!.name).toBe('renamed');
+    expect([await textOf(1), await opened((await search(5))!.name)]).toEqual(['typed', 'renamed']);
+  });
+
+  it.each<[string, () => Promise<unknown>]>([
+    ['a pin', () => noteService.togglePin(ID(1))],
+    ['its tags', () => noteService.updateNote(ID(1), { tags: ['one'] })],
+    ['taking it out of the bin', () => noteService.restoreNote(ID(1))],
+  ])('outlives it after %s as well', async (what, act) => {
+    const isBinned = what === 'taking it out of the bin';
+    await marked({ notes: [await oldNote(1, isBinned ? { deleted: true, deletedAt: EARLIER } : {})] });
+    await act();
+    await goneThere(1, [token('gone'), hash('note 1')]);
+    await synced();
+    expect(await note(1)).toMatchObject({ deleted: false, needsSync: false });
+    expect(await theirText(1)).toBe('text 1');
+  });
+
+  it('and was edited after this device left, outlives it when it joins again', async () => {
+    await marked();
+    await syncRepository.leave();
+    await noteService.togglePin(ID(1)); // moves no hash of version 1's
+    await savedSearchRepository.update(ID(5), { name: 'renamed' });
+    await deletedByAnother(await legacySearch());
+    await joined();
+    expect(await serverBody(vault, 'note', ID(1))).toMatchObject({ pinned: true });
+    expect((await serverBody<'search'>(vault, 'search', ID(5)))!.name).toBe('renamed');
+  });
+
+  it('and wasn\'t touched since this device left, goes with it when it joins again', async () => {
+    await marked();
+    await syncRepository.leave();
+    await deletedByAnother(await legacySearch());
+    await joined();
+    expect(await isGone()).toEqual(GONE);
+  });
+
+  it('put in the bin, goes with the deletion as any that is put there', async () => {
+    const act = async () => { await noteService.deleteNote(ID(1)); await noteService.deleteNote(ID(2)); };
+    const ends: unknown[] = [];
+    for (const isMarked of [false, true]) {
+      if (isMarked) { await closeVault(); vault = await oldVault(); }
+      const rows = { notes: [await oldNote(1), await oldNote(2)] };
+      if (isMarked) await marked(rows);
+      else {
+        for (const n of [1, 2]) await there(n, [hash(`note ${n}`)], { content: `text ${n}`, tags: [] });
+        await joined(rows);
+      }
+      await act();
+      await goneThere(1, [token('gone'), hash('note 1')]);
+      await goneThere(2, [token('gone')]); // knows nothing of it
+      await synced();
+      const two = (await note(2))!;
+      ends.push([await note(1), two.deleted, two.deletionHeld, two.needsSync, vault.server.held(vault.account, 'note', ID(2))?.gone]);
+    }
+    expect(ends[1]).toEqual(ends[0]);
+    expect(ends[0]).toEqual([undefined, true, true, false, true]);
+  });
+
+  it('in the bin since before this device joined, and not told, goes with the deletion too', async () => {
+    await marked({ notes: [await oldNote(1, { deleted: true, deletedAt: LATER, needsSync: true, serverHash: hash('note 1') })] });
+    await goneThere(1, [token('gone'), hash('note 1')]);
+    await synced();
+    expect(await note(1)).toBeUndefined();
+    expect(vault.server.held(vault.account, 'note', ID(1))).toMatchObject({ gone: true });
+  });
+
+  it('edited while it was being sent, outlives a deletion of what was sent', async () => {
+    await marked();
+    vault.server.after = async ({ path }) => {
+      if (path !== '/api/v2/sync/push') return undefined;
+      vault.server.after = undefined;
+      await noteService.updateNote(ID(1), { content: 'typed' });
+      return undefined;
+    };
+    vault.server.before = async ({ path }) => { if (path === '/api/v2/sync/push' && !vault.server.after) throw new TypeError('lost'); return undefined; };
+    await syncSealed(vault.account);
+    vault.server.before = undefined;
+    await goneThere(1, [token('gone'), hash('note 1')]);
+    await synced();
+    expect(await theirText(1)).toBe('typed');
+  });
+
+  it('in the state of a server that was put back, goes with a deletion, and into the bin if that knew another text', async () => {
+    const chain = (n: number) => ({ hashChain: [hash(`note ${n}`), hash('before')] });
+    await there(1, [hash('before')]);
+    await there(2, [hash('before')]);
+    await marked({ notes: [await oldNote(1, chain(1)), await oldNote(2, chain(2))] });
+    expect((await note(1))!.needsSync).toBe(true);
+    await goneThere(1, [token('gone'), hash('note 1'), hash('before')]);
+    await goneThere(2, [token('gone'), hash('before')]);
+    await synced();
+    expect(await note(1)).toBeUndefined();
+    expect(await note(2)).toMatchObject({ deleted: true, deletionHeld: true });
+    expect(await textOf(2)).toBe('text 2');
   });
 });
 

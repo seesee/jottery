@@ -319,7 +319,7 @@ function searchAccepted(run: SealedRun, id: string, token: string, chain: string
       write: async tx => {
         await clearRecordsIn(tx, 'search', id);
         if (search && isSame) await putSearch(tx, { ...search, ...asServers(token, chain) });
-        else if (search && needsPush(search)) await putSearch(tx, { ...search, serverHash: token, syncedAt: new Date().toISOString() });
+        else if (search && needsPush(search)) await putSearch(tx, { ...search, serverHash: token, lackedToken: undefined, syncedAt: new Date().toISOString() });
         else if (!search && deletion && !deletion.synced) await tx.objectStore(STORES.DELETIONS).put({ ...deletion, acceptedToken: token });
       },
     };
@@ -348,7 +348,7 @@ function noteAccepted(run: SealedRun, id: string, pushed: Note, token: string, c
           await putNote(tx, { ...note, ...noteAsServers(token, chain) });
           await updateNoteStateIn(tx, id, { ...SETTLED, lastSyncStatus: 'synced', syncedAt: new Date().toISOString() });
         } else if (needsPush(note)) {
-          await putNote(tx, { ...note, serverHash: token, syncedAt: new Date().toISOString(), onlyBinned: isBinning });
+          await putNote(tx, { ...note, serverHash: token, lackedToken: undefined, syncedAt: new Date().toISOString(), onlyBinned: isBinning });
         }
       },
     };

@@ -11,7 +11,7 @@ import type { LocalItem, RemoteItem } from './pullRules';
 import { legacyDate, type DeletionBody, type NoteBody, type SearchBody } from './sealedBody';
 import { legacyToken, type SyncKeys } from './sealedFormat';
 import { readIn, storeIn, type ReadTransaction, type RunTransaction, type SealedRun } from './sealedRun';
-import { acceptedTokenOf, isInConflict, isUnsent, needsPush, sentKey } from './syncRepository';
+import { acceptedTokenOf, isChanged, isInConflict, sentKey } from './syncRepository';
 
 /** What is known here under a note's id */
 export interface HeldNote {
@@ -127,7 +127,7 @@ export async function noteAsLocal(keys: SyncKeys, { note, state, deletion }: Hel
     state: 'live',
     token,
     chain: repairChain({ ...note, contentHash: token, acceptedToken: acceptedTokenOf({ ...note, contentHash: token }, state) }),
-    unsent: isUnsent(note, state),
+    unsent: isChanged(note, state),
     onlyBinned: !!note.onlyBinned && !isInConflict(state),
     deletedElsewhere: !!note.deletionHeld,
   };
@@ -140,7 +140,7 @@ export async function searchAsLocal(keys: SyncKeys, { search, deletion }: HeldSe
     state: 'live',
     token,
     chain: repairChain({ ...search, contentHash: token, acceptedToken: acceptedTokenOf({ ...search, contentHash: token }) }),
-    unsent: needsPush(search),
+    unsent: isChanged(search),
     onlyBinned: false,
     deletedElsewhere: false,
   };
@@ -163,6 +163,7 @@ export const asServers = (token: string, chain: string[]) => ({
   hashChain: chain,
   serverHash: token,
   needsSync: false,
+  lackedToken: undefined,
   syncedAt: new Date().toISOString(),
 }) satisfies Partial<Note & SavedSearch>;
 
@@ -170,6 +171,19 @@ export const asServers = (token: string, chain: string[]) => ({
 export const noteAsServers = (token: string, chain: string[]) => ({
   ...asServers(token, chain), onlyBinned: false, deletionHeld: undefined,
 }) satisfies Partial<Note>;
+
+/**
+ * The marks of a note that the server lacks as it is here, so that it goes up. That alone is no change
+ * of it: what was unchanged, or only put in the bin, still gives way to a deletion that comes first.
+ * @param accepted - What a server had of it last
+ */
+export function lackedByServer(
+  note: Pick<Note, 'lackedToken'>, token: string, accepted: string | null, { unsent, onlyBinned }: { unsent: boolean; onlyBinned: boolean }
+): Partial<Note> {
+  const isBinned = unsent && onlyBinned;
+  const before = isBinned ? note.lackedToken ?? accepted ?? undefined : undefined;
+  return { contentHash: token, needsSync: true, onlyBinned: isBinned, lackedToken: unsent ? before : token };
+}
 
 /** The sync state of a note that has no conflict */
 export const SETTLED = { errorMessage: undefined, conflictData: undefined } satisfies Partial<NoteSyncMetadata>;

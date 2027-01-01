@@ -42,6 +42,16 @@ export function isUnsent(item: Pick<Note, 'needsSync' | 'syncedAt'>, syncState?:
 }
 
 /**
+ * Whether what is unsent of an item is a change that was made here, if only that the note was put in
+ * the bin. One that goes up because the server lacks it is unsent without that: a deletion made
+ * elsewhere, or another device's change, wins over it as over an item that the server has.
+ */
+export function isChanged(item: Pick<Note, 'needsSync' | 'syncedAt' | 'contentHash' | 'lackedToken'>, syncState?: NoteSyncMetadata): boolean {
+  if (isInConflict(syncState)) return true;
+  return needsPush(item) && !(item.lackedToken && item.lackedToken === item.contentHash);
+}
+
+/**
  * The last hash or token of a note or a search that a server accepted, or that was taken
  * from one. `serverHash` is kept only while something is unsent, and is out of date once
  * nothing is: the item's own hash is then the accepted one.
@@ -76,7 +86,7 @@ export function acceptedTokenOf(
 export function standingAlone(note: Note, syncState: NoteSyncMetadata | undefined): Note {
   if (!isInConflict(syncState)) return note;
   // What is left to tell the accepted hash by, once the conflict is gone
-  return { ...note, needsSync: true, serverHash: acceptedTokenOf(note, syncState) ?? undefined };
+  return { ...note, needsSync: true, serverHash: acceptedTokenOf(note, syncState) ?? undefined, lackedToken: undefined };
 }
 
 /** Where the state of a joined device is, in the store for sealed sync */

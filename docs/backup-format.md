@@ -156,7 +156,7 @@ vault with another key encrypts it again, as it does the content. Released clien
 
 Optional: `archivedAt`, `lockedAt`, `deletedAt`, `syncedAt`, `wordWrap`, `syntaxLanguage`,
 `showPreview`, `color`, `needsSync`, `extra`, and these, which a reader can ignore. All
-three clients write the first three, and only web writes `binnedAt`:
+three clients write the first three, and only web writes the others:
 
 | Field | Meaning |
 |---|---|
@@ -164,6 +164,7 @@ three clients write the first three, and only web writes `binnedAt`:
 | `onlyBinned` | Putting the note in the bin is its only unsent change |
 | `deletionHeld` | Another device deleted the note. It is in the bin, or the user has taken it out again and no server has accepted that yet. The sync design calls this `deletedElsewhere` |
 | `binnedAt` | When this device found the note in the bin |
+| `lackedToken` | The note is unsent only because the server lacks the state with this token. Nobody has changed it, unless by putting it in the bin |
 
 A backup doesn't hold conflicts that wait for a choice. A note in one is written with
 `needsSync: true`, so that a sync after a restore can't replace its text.

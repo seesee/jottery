@@ -16,9 +16,9 @@ import { settleFirst } from './sealedOldItems';
 import { giveUp, isAboutPush, nameOf, pullAnswered, reportUnverified } from './sealedRecords';
 import { putRecords, readIn, storeIn, SyncStopped, type SealedRun } from './sealedRun';
 import { applySearch } from './sealedSearches';
-import { asRemote, change, markVersionsUnsent, noteAsLocal, noteIn, putNote, type HeldNote } from './sealedState';
+import { asRemote, change, lackedByServer, markVersionsUnsent, noteAsLocal, noteIn, putNote, type HeldNote } from './sealedState';
 import { applyVersion } from './sealedVersions';
-import { broughtKey, saveProgressIn, syncRepository, unverifiedKey } from './syncRepository';
+import { broughtKey, isUnsent, saveProgressIn, syncRepository, unverifiedKey } from './syncRepository';
 
 /** A server says at first how much is left. It may get more meanwhile, but a pull ends, whatever it says later */
 const itemsAtMost = (remaining: number) => 2 * remaining + 10_000;
@@ -146,8 +146,9 @@ export async function pullOne(run: SealedRun, kind: SealedKind, id: string): Pro
 
 /** The token of a note that is as the server took it, by what is stored here */
 async function cleanToken(run: SealedRun, held: HeldNote): Promise<string | undefined> {
+  if (!held.note || isUnsent(held.note, held.state)) return undefined;
   const local = await noteAsLocal(run.keys, held);
-  return local.state === 'live' && !local.unsent && !local.deletedElsewhere ? local.token ?? undefined : undefined;
+  return local.state === 'live' && !local.deletedElsewhere ? local.token ?? undefined : undefined;
 }
 
 /** The server skipped a version, which it does if it lacks the note or holds its deletion */
@@ -184,7 +185,7 @@ export async function askForSkipped(run: SealedRun): Promise<void> {
     }
     await change(run, noteIn(id), async held => {
       if (!held.note || await cleanToken(run, held) !== token) return undefined;
-      const unsent = { ...held.note, contentHash: token, needsSync: true, serverHash: undefined, onlyBinned: false };
+      const unsent = { ...held.note, ...lackedByServer(held.note, token, null, { unsent: false, onlyBinned: false }), serverHash: undefined };
       return {
         write: async tx => {
           await putNote(tx, unsent);

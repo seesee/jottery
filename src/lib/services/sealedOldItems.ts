@@ -22,9 +22,9 @@ import { newToken } from './sealedFormat';
 import { afterFullPull, prepareToJoin, readOldDate, settleOldDeletion, tokenBeforeJoining, type ServerItem } from './sealedJoinRules';
 import { lostSide } from './sealedNotes';
 import { storeIn, type SealedRun } from './sealedRun';
-import { change, changeEach, noteIn, putNote, putSearch, searchIn, SETTLED, type Change, type HeldNote } from './sealedState';
+import { change, changeEach, lackedByServer, noteIn, putNote, putSearch, searchIn, SETTLED, type Change, type HeldNote } from './sealedState';
 import { namesUnder, noteIdsOf, searchIdsOf, waitingDeletionsOf } from './sealedWork';
-import { acceptedTokenOf, broughtKey, isInConflict, isUnsent, keysUnder, needsPush, saveProgressIn, standingAlone, updateNoteStateIn } from './syncRepository';
+import { acceptedTokenOf, broughtKey, isChanged, isInConflict, keysUnder, needsPush, saveProgressIn, standingAlone, updateNoteStateIn } from './syncRepository';
 import { keepReplacedIn } from './versionRepository';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -37,7 +37,7 @@ const asOld = <Kind extends 'note' | 'search'>(kind: Kind, { id, modifiedAt, con
 
 // ---------------------------------------------------------------- Before the pull
 
-type Marks = Partial<Pick<Note, 'contentHash' | 'parentHash' | 'hashChain' | 'needsSync' | 'serverHash' | 'syncedAt'>>;
+type Marks = Partial<Pick<Note, 'contentHash' | 'parentHash' | 'hashChain' | 'needsSync' | 'serverHash' | 'syncedAt' | 'lackedToken'>>;
 
 /** What changes of an item before the pull, or undefined: nothing */
 async function preparedMarks(run: SealedRun, kind: 'note' | 'search', item: Note | SavedSearch, unsent: boolean, accepted: string | null): Promise<Marks | undefined> {
@@ -50,23 +50,23 @@ async function preparedMarks(run: SealedRun, kind: 'note' | 'search', item: Note
   }
   const acceptedToken = isRealToken(accepted) ? accepted : undefined;
   const revision = await prepareToJoin({ ...old, acceptedToken, unsent: true }, newToken(), run.keys);
-  return { ...revision, needsSync: true, serverHash: acceptedToken };
+  return { ...revision, needsSync: true, serverHash: acceptedToken, ...(!unsent && { lackedToken: revision?.contentHash }) };
 }
 
 /** Give every unsent note and search a token that nothing else has: its hash may not have moved with the change */
 export async function prepare(run: SealedRun): Promise<void> {
   await changeEach(run, await noteIdsOf(run), noteIn, async ({ note, state }) => {
     if (!note) return undefined;
-    const marks = await preparedMarks(run, 'note', note, isUnsent(note, state), acceptedTokenOf(note, state));
+    const marks = await preparedMarks(run, 'note', note, isChanged(note, state), acceptedTokenOf(note, state));
     // Some releases left that on a note that was taken out of the bin again
     const isHeld = !!note.deletionHeld && note.deleted;
     if (!marks && isHeld === !!note.deletionHeld) return undefined;
     // That was told by the hashes, of which one is another now
-    const onlyBinned = !isInConflict(state) && needsPush(note) && (note.onlyBinned || isOnlyBinned(note));
+    const onlyBinned = !isInConflict(state) && isChanged(note) && (note.onlyBinned || isOnlyBinned(note));
     return { write: tx => putNote(tx, { ...note, ...marks, onlyBinned, deletionHeld: isHeld || undefined }) };
   });
   await changeEach(run, await searchIdsOf(run), searchIn, async ({ search }) => {
-    const marks = search && await preparedMarks(run, 'search', search, needsPush(search), acceptedTokenOf(search));
+    const marks = search && await preparedMarks(run, 'search', search, isChanged(search), acceptedTokenOf(search));
     return marks && { write: tx => putSearch(tx, { ...search, ...marks }) };
   });
   await storeIn(run, tx => saveProgressIn(tx, { joinStage: 'pull' }));
@@ -139,18 +139,21 @@ export async function compare(run: SealedRun): Promise<void> {
   await changeEach(run, notes, noteIn, held => endingOldConflict(run, held, []));
   await changeEach(run, notes, noteIn, async ({ note, state }) => {
     if (!note || isInConflict(state)) return undefined;
-    const unsent = needsPush(note);
-    const store = (marks: Marks): Change => ({ write: tx => putNote(tx, { ...note, ...marks, onlyBinned: false }) });
-    if (afterFullPull({ brought: false, unsent, onlyBinned: !!note.onlyBinned, deletedElsewhere: !!note.deletionHeld }) === 'leave') {
+    const changed = { unsent: isChanged(note), onlyBinned: !!note.onlyBinned };
+    if (afterFullPull({ ...changed, brought: false, deletedElsewhere: !!note.deletionHeld }) === 'leave') {
       // It was put into the bin here too, which is all that the other device's deletion asks for
-      return unsent ? store({ needsSync: false, syncedAt: new Date().toISOString() }) : undefined;
+      const settled = { needsSync: false, syncedAt: new Date().toISOString(), onlyBinned: false, lackedToken: undefined };
+      return needsPush(note) ? { write: tx => putNote(tx, { ...note, ...settled }) } : undefined;
     }
-    const marks = await marksToSend(run, 'note', note);
-    return marks || note.onlyBinned ? store(marks ?? {}) : undefined;
+    if (isMarked(note)) return undefined;
+    const marks = lackedByServer(note, await tokenToSend(run, 'note', note), acceptedTokenOf(note), changed);
+    return { write: tx => putNote(tx, { ...note, ...marks, serverHash: undefined }) };
   });
   await changeEach(run, (await searchIdsOf(run)).filter(id => !brought.search.has(id)), searchIn, async ({ search }) => {
-    const marks = search && await marksToSend(run, 'search', search);
-    return marks && { write: tx => putSearch(tx, { ...search, ...marks }) };
+    if (!search || isMarked(search)) return undefined;
+    const contentHash = await tokenToSend(run, 'search', search);
+    const lackedToken = isChanged(search) ? undefined : contentHash;
+    return { write: tx => putSearch(tx, { ...search, contentHash, lackedToken, needsSync: true, serverHash: undefined }) };
   });
 
   for (const deletion of await waitingDeletionsOf(run)) {
@@ -166,8 +169,9 @@ export async function compare(run: SealedRun): Promise<void> {
   run.isJoining = false;
 }
 
-/** What marks an item as one that no server has, or undefined if that is how it is */
-async function marksToSend(run: SealedRun, kind: 'note' | 'search', item: Note | SavedSearch): Promise<Marks | undefined> {
-  const contentHash = isRealToken(item.contentHash) ? item.contentHash : await tokenBeforeJoining(asOld(kind, item), run.keys) ?? newToken();
-  return item.needsSync && !item.serverHash && item.contentHash === contentHash ? undefined : { contentHash, needsSync: true, serverHash: undefined };
-}
+/** Whether an item goes up already as one that no server has */
+const isMarked = ({ needsSync, serverHash, contentHash }: Note | SavedSearch) => !!needsSync && !serverHash && isRealToken(contentHash);
+
+/** The token under which an item goes up that no server has */
+const tokenToSend = async (run: SealedRun, kind: 'note' | 'search', item: Note | SavedSearch): Promise<string> =>
+  isRealToken(item.contentHash) ? item.contentHash : await tokenBeforeJoining(asOld(kind, item), run.keys) ?? newToken();

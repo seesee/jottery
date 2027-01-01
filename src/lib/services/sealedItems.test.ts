@@ -204,7 +204,7 @@ describe('a note', () => {
   it('keeps what only this device has, and nothing else from the one held', async () => {
     const held = await fullNote({
       showPreview: true, binnedAt: '2026-01-01T00:00:00.000Z', serverHash: PARENT, needsSync: true, syncedAt: '2025-01-01T00:00:00.000Z',
-      onlyBinned: true, deletionHeld: true, attachments: [await file({ thumbnailData: FILE_ID, data: 'a0000000-0000-4000-8000-000000000001' })],
+      onlyBinned: true, lackedToken: TOKEN, deletionHeld: true, attachments: [await file({ thumbnailData: FILE_ID, data: 'a0000000-0000-4000-8000-000000000001' })],
     });
     const body = await bodyOfNote(await bareNote({ contentHash: TOKEN, attachments: [await file()] }), keys);
 
@@ -216,7 +216,7 @@ describe('a note', () => {
     for (const field of [
       'archivedAt', 'lockedAt', 'deletedAt', 'binnedAt', 'wordWrap', 'syntaxLanguage', 'color', 'extra',
       // Whether it is sent is for whoever stores it to say
-      'serverHash', 'needsSync', 'syncedAt', 'onlyBinned', 'deletionHeld',
+      'serverHash', 'needsSync', 'syncedAt', 'onlyBinned', 'lackedToken', 'deletionHeld',
     ] as const) {
       expect(taken[field], field).toBeUndefined();
     }

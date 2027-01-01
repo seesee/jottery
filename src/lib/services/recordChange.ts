@@ -25,7 +25,7 @@ import { keyManager } from './keyManager';
 import { isSameSave, isSameValue, stampChange } from './noteRepository';
 import { legacyDate } from './sealedBody';
 import { deriveSyncKeys, legacyToken, newToken } from './sealedFormat';
-import { acceptedTokenOf, isJoinedIn, isUnsent, syncRepository } from './syncRepository';
+import { acceptedTokenOf, isChanged, isJoinedIn, syncRepository } from './syncRepository';
 import { deleteVersionsIn, isKeyedByNumber, versionRepository } from './versionRepository';
 
 type ChangeStore = 'notes' | 'note_versions' | 'saved_searches' | 'sync_metadata' | 'sealed_sync' | 'deletions';
@@ -362,7 +362,7 @@ export function revise(
   { token, ownToken }: PreparedChange,
   syncState?: NoteSyncMetadata,
   settled?: ConflictData
-): Revision & Pick<Note, 'serverHash' | 'needsSync'> {
+): Revision & Pick<Note, 'serverHash' | 'needsSync' | 'lackedToken'> {
   const item = { ...current, contentHash: ownToken };
   const acceptedToken = acceptedTokenOf(item, syncState);
   const revision = settled
@@ -371,7 +371,7 @@ export function revise(
   // Settled, it is built on the server's side, which has to stay in the chain from then on.
   // No server has the other side if that is a copy which this device had stored
   const isOnServers = settled && settled.serverAcceptedHash === undefined;
-  return { ...revision, serverHash: (isOnServers && revision.parentHash) || acceptedToken || undefined, needsSync: true };
+  return { ...revision, serverHash: (isOnServers && revision.parentHash) || acceptedToken || undefined, needsSync: true, lackedToken: undefined };
 }
 
 const syncStateOf = async (tx: ChangeTransaction, id: string) =>
@@ -397,9 +397,8 @@ export async function recordChange(
     clearSealedMarks(updated);
   } else if (prepared.isChange) {
     const syncState = await syncStateOf(tx, current.id);
-    Object.assign(updated, revise(current, prepared, syncState), {
-      onlyBinned: prepared.isBinning && !isUnsent(current, syncState),
-    });
+    Object.assign(updated, revise(current, prepared, syncState), { onlyBinned: false });
+    if (prepared.isBinning && !isChanged(current, syncState)) Object.assign(updated, { onlyBinned: true, lackedToken: current.lackedToken });
     updated.modifiedAt = dated ?? new Date().toISOString();
   } else if (updated.showPreview !== current.showPreview) {
     updated = { ...current, showPreview: updated.showPreview };
@@ -413,10 +412,11 @@ export async function recordChange(
 
 /**
  * Not joined: end what was marked when this device was. With `onlyBinned` a deletion made
- * elsewhere would take a change along, and with `deletionHeld` it would be ignored.
+ * elsewhere would take a change along, as with `lackedToken`, and with `deletionHeld` it would be ignored.
  */
 function clearSealedMarks(note: Note): void {
   if (note.onlyBinned) note.onlyBinned = false;
+  if (note.lackedToken) note.lackedToken = undefined;
   if (note.deletionHeld && !note.deleted) note.deletionHeld = undefined;
 }
 
@@ -613,6 +613,7 @@ export async function recordSearchChange(id: string, updates: Partial<SavedSearc
         modifiedAt: new Date().toISOString(),
         version: read.version + 1,
         needsSync: true,
+        ...(read.lackedToken && { lackedToken: undefined }),
         ...(joined && revise(read, prepared)),
       };
       await tx.objectStore(STORES.SAVED_SEARCHES).put(updated);

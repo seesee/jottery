@@ -17,11 +17,11 @@ import { newToken } from './sealedFormat';
 import { bodyOfNote, bodyOfVersion, deletionFrom, noteFrom, UnwritableItem, versionFrom } from './sealedItems';
 import { readIn, type SealedRun } from './sealedRun';
 import {
-  asRemote, change, markVersionsUnsent, noteAsLocal, noteAsServers, noteIn, putNote, removeNote, SETTLED,
+  asRemote, change, lackedByServer, markVersionsUnsent, noteAsLocal, noteAsServers, noteIn, putNote, removeNote, SETTLED,
   type Change, type HeldNote,
 } from './sealedState';
 import { countLive, filesOf } from './sealedWork';
-import { acceptedTokenOf, isInConflict, updateNoteStateIn } from './syncRepository';
+import { acceptedTokenOf, isInConflict, needsPush, updateNoteStateIn } from './syncRepository';
 import { storageToSync } from './tagConversionService';
 import { deleteVersionsIn, keepReplacedIn } from './versionRepository';
 
@@ -150,12 +150,14 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
     // What the server had taken last. If the other side doesn't know it though it should, the server lost it since: it lied, or was put back to a backup.
     // One that knows this very state is built on it. The server took that then, and its answer was lost
     const accepted = note && local.state === 'live' ? acceptedTokenOf({ ...note, contentHash: local.token ?? undefined }, state) : null;
+    // The state that nobody here has changed but by putting it in the bin. The server may lack that, and have an older one
+    const unchanged = local.state === 'live' && local.unsent ? note?.lackedToken ?? accepted : null;
     const isUnknown = local.state === 'live' && (!local.unsent || local.onlyBinned)
-      && ![accepted, local.token].some(token => token && remote.chain.includes(token));
+      && ![unchanged, local.token].some(token => token && remote.chain.includes(token));
     const isLost = isUnknown && !isCut(remote.chain, local.chain);
     // A note from a backup counts as clean, but comes without a sync state: this account may never have had it.
     // Nor need it have had what another server took, before this device joined
-    const isToTell = isLost && !!state && !run.isJoining;
+    const isToTell = isLost && !!state && !run.isJoining && !note?.lackedToken;
 
     switch (action) {
       case 'report':
@@ -213,12 +215,11 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
       case 'push': {
         // What is chosen in a conflict goes up on top of the side it was with
         if (!note || local.state !== 'live' || isWaiting) return undefined;
-        const isKnown = accepted === remote.token;
-        if (isKnown && local.unsent) {
+        if (needsPush(note) && accepted === remote.token) {
           if (arrival.isAnswer) run.hasMoreToPush = true;
           return undefined;
         }
-        const updated: Note = { ...note, contentHash: local.token ?? undefined, needsSync: true, serverHash: remote.token, onlyBinned: false };
+        const updated: Note = { ...note, ...(local.token && lackedByServer(note, local.token, accepted, local)), serverHash: remote.token };
         return {
           write: async tx => {
             await putNote(tx, updated);
