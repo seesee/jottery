@@ -1683,6 +1683,7 @@
       "replaced": "Je versleutelingssleutel is vervangen. Voer je notitiewachtwoord in om verder te synchroniseren.",
       "own": "Dit apparaat heeft je account zijn versleutelingssleutel gegeven. Voer je notitiewachtwoord in om het af te ronden.",
       "newPassword": "Heb je daar een nieuw notitiewachtwoord gekozen, voer dan dat in.",
+      "gettingTitle": "Je gesynchroniseerde notities worden opgehaald",
       "working": "Je gesynchroniseerde notities worden opgehaald. Houd Jottery open.",
       "wrong": "Dat wachtwoord opent de versleutelingssleutel van je account niet. Er is niets veranderd.",
       "wrongHere": "Dat is niet het wachtwoord dat dit apparaat ontgrendelt. Er is niets veranderd.",

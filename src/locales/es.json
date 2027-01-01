@@ -1683,6 +1683,7 @@
       "replaced": "Tu clave de cifrado se ha sustituido. Introduce la contraseña de las notas para seguir sincronizando.",
       "own": "Este dispositivo dio a tu cuenta su clave de cifrado. Introduce la contraseña de las notas para terminar.",
       "newPassword": "Si allí elegiste una nueva contraseña de las notas, introduce esa.",
+      "gettingTitle": "Obteniendo tus notas sincronizadas",
       "working": "Obteniendo tus notas sincronizadas. Mantén Jottery abierto.",
       "wrong": "Esa contraseña no abre la clave de cifrado de tu cuenta. No ha cambiado nada.",
       "wrongHere": "Esa no es la contraseña que desbloquea este dispositivo. No ha cambiado nada.",

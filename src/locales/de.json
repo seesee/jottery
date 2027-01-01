@@ -1683,6 +1683,7 @@
       "replaced": "Ihr Verschlüsselungsschlüssel wurde ersetzt. Geben Sie Ihr Notizen-Passwort ein, um weiter zu synchronisieren.",
       "own": "Dieses Gerät hat Ihrem Konto seinen Verschlüsselungsschlüssel gegeben. Geben Sie zum Abschluss Ihr Notizen-Passwort ein.",
       "newPassword": "Falls Sie dort ein neues Notizen-Passwort gewählt haben, geben Sie dieses ein.",
+      "gettingTitle": "Ihre synchronisierten Notizen werden geholt",
       "working": "Ihre synchronisierten Notizen werden geholt. Lassen Sie Jottery geöffnet.",
       "wrong": "Dieses Passwort öffnet den Verschlüsselungsschlüssel Ihres Kontos nicht. Es wurde nichts geändert.",
       "wrongHere": "Dies ist nicht das Passwort, das dieses Gerät entsperrt. Es wurde nichts geändert.",

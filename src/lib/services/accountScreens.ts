@@ -10,7 +10,8 @@ import { dismissMove, moveView, type MoveView } from './accountMove';
 import type { LeftItem, MovePurpose } from './sealedMove';
 import { stopFor, type StopReason } from './sealedRun';
 import {
-  accountNeed, isLookDue, isPasswordOwed, keepPaused, lookAtAccount, passwordCase, showPassword, upgradeLater, type AccountNeed, type UploadAnswer,
+  accountNeed, isLookDue, isPasswordOwed, joinAccount, joinView, keepPaused, lookAtAccount, passwordCase, showPassword, upgradeLater, useOwnPassword,
+  type AccountNeed, type JoinView, type OwnPasswordAnswer, type UploadAnswer,
 } from './syncAccount';
 import { PASSWORD_TEXTS, stopText, type AnyStop } from './syncTexts';
 import { outOfStep } from './vaultHealthService';
@@ -41,19 +42,21 @@ export function forgetScreens(): void {
 // ---------------------------------------------------------------- Cards
 
 export interface Words { key: string; values?: Record<string, string | number> }
-export type Deed = AccountDialog | 'later' | 'keepPaused' | 'settings' | 'health' | 'dismissMove' | 'dismissStop';
+export type Deed = AccountDialog | 'later' | 'keepPaused' | 'settings' | 'health' | 'dismissMove' | 'dismissJoin' | 'dismissStop';
 
 export interface Card {
-  id: 'move' | 'need' | 'stopped' | 'passwordCase' | 'owed' | 'outOfStep';
+  id: 'move' | 'join' | 'need' | 'stopped' | 'passwordCase' | 'owed' | 'outOfStep';
   tone: 'info' | 'warning' | 'good';
   title: Words;
-  body: Words[];
+  /** `isQuiet`: it changes all the time, and isn't read out each time */
+  body: (Words & { isQuiet?: true })[];
   /** The last one is what most people want. One that is safe to press by mistake comes first */
   deeds: { deed: Deed; label: string }[];
 }
 
 export interface AccountState {
   move: MoveView | null;
+  join: JoinView | null;
   need: AccountNeed;
   stopped: { reason: StopReason; retryAfterSeconds?: number } | null;
   passwordCase?: PasswordCase;
@@ -88,10 +91,19 @@ function ofMove(move: MoveView): Card {
   }
 }
 
+function ofJoin(join: JoinView): Card {
+  if (join.step === 'done') return { id: 'join', tone: join.tone === 'success' ? 'good' : 'info', title: join.text, body: [], deeds: [label('dismissJoin', 'close')] };
+  const { progress } = join;
+  return {
+    id: 'join', tone: 'info', title: own('join.gettingTitle'), deeds: [label('password', 'move.show')],
+    body: [...(progress ? [{ ...own('move.readOf', progress), isQuiet: true as const }] : []), own('move.keepOpen')],
+  };
+}
+
 /** Why the account's password is asked for */
-export const passwordWords = ({ why }: Extract<AccountNeed, { kind: 'password' }>): { title: Words; body: Words } => ({
+export const passwordWords = ({ why, isAnother }: Extract<AccountNeed, { kind: 'password' }>): { title: Words; body: Words } => ({
   title: own('join.title'),
-  body: own(`join.${why}`),
+  body: isAnother ? own('join.almost') : own(`join.${why}`),
 });
 
 /** Another device that is at it. The person can have forgotten */
@@ -119,7 +131,8 @@ function ofNeed(need: AccountNeed, where: 'top' | 'settings', isRefused: boolean
     }
     case 'password': {
       const { title, body } = passwordWords(need);
-      return card(title, 'warning', [label('password', 'join.enter')], body);
+      // What kept the last try from its end, as its dialogue can have been hidden
+      return card(title, 'warning', [label('password', 'join.enter')], body, ...(need.trouble ? [{ key: stopText(need.trouble).title }] : []));
     }
     case 'emptied':
       if (need.isPaused) return isTop ? undefined : card(own('emptied.title'), 'warning', [label('upload', 'emptied.upload')], own('emptied.paused'));
@@ -139,14 +152,15 @@ const isRefusedFor = ({ need, stopped }: AccountState): boolean =>
 
 /** What is shown at the top of the app, which is one thing at most, or all that there is to say in the sync settings */
 export function cardsOf(state: AccountState, where: 'top' | 'settings'): Card[] {
-  const { move, need, stopped, passwordCase: found, outOfStep: count } = state;
+  const { move, join, need, stopped, passwordCase: found, outOfStep: count } = state;
   const cards: (Card | undefined)[] = [];
   const isRefused = isRefusedFor(state);
   if (move) cards.push(ofMove(move));
-  // A move says more of the same than the need for one, or for what it gave up on
-  else cards.push(ofNeed(need, where, isRefused));
+  else if (join) cards.push(ofJoin(join));
+  // Each says more of the same than the need for it, or for what a move gave up on
+  if (!move && join?.step !== 'joining') cards.push(ofNeed(need, where, isRefused));
 
-  const isAsked = move !== null || !(need.kind === 'none' || need.kind === 'upgrade');
+  const isAsked = move !== null || join?.step === 'joining' || !(need.kind === 'none' || need.kind === 'upgrade');
   if (stopped && !isAsked && !isRefused && !PASSING.includes(stopped.reason) && (where === 'settings' || URGENT.includes(stopped.reason))) {
     const { title, body } = stopText(stopped.reason);
     cards.push({
@@ -156,7 +170,7 @@ export function cardsOf(state: AccountState, where: 'top' | 'settings'): Card[] 
   }
   if (where === 'top') return cards.filter(card => card !== undefined).slice(0, 1);
 
-  if (found) {
+  if (found && join?.step !== 'joining') {
     const { title, body } = PASSWORD_TEXTS[found];
     cards.push({ id: 'passwordCase', tone: 'warning', title: { key: title }, body: [{ key: body }, own('password.fixHint')], deeds: [label('samePassword', 'join.useOwn')] });
   }
@@ -172,8 +186,8 @@ const lookedInto = writable<StopReason | null>(null);
 const dismissedStop = writable<StopReason | null>(null);
 
 const state: Readable<AccountState> = derived(
-  [moveView, accountNeed, syncStopped, passwordCase, isPasswordOwed, outOfStep, lookedInto],
-  ([move, need, stopped, found, isOwed, count, reason]) => ({ move, need, stopped: stopped?.reason === reason ? null : stopped, ...(found && { passwordCase: found }), isPasswordOwed: isOwed, outOfStep: count }),
+  [moveView, joinView, accountNeed, syncStopped, passwordCase, isPasswordOwed, outOfStep, lookedInto],
+  ([move, join, need, stopped, found, isOwed, count, reason]) => ({ move, join, need, stopped: stopped?.reason === reason ? null : stopped, ...(found && { passwordCase: found }), isPasswordOwed: isOwed, outOfStep: count }),
 );
 
 /** Nothing over what a dialogue says already */
@@ -202,6 +216,7 @@ async function done(deed: Deed): Promise<void> {
     case 'settings':
     case 'health': return openElsewhere.set(deed);
     case 'dismissMove': return dismissMove();
+    case 'dismissJoin': return joinView.set(null);
     case 'dismissStop': return dismissedStop.set(get(syncStopped)?.reason ?? null);
     default: accountDialog.set(deed);
   }
@@ -229,6 +244,29 @@ export function sayOf(result: UploadAnswer, asked: 'account' | 'vault' = 'accoun
     // The next sync goes on with it, and says by itself what is in its way
     case 'stopped': return result.isInNow ? { isOver: true, tone: 'info', text: own('join.goesOn') } : { isOver: false, stop: result.reason };
   }
+}
+
+const ofOwn = (answer: OwnPasswordAnswer): Said => answer === 'done' ? { isOver: true, tone: 'success', text: own('password.fixed') }
+  : answer === 'wrongPassword' ? { isOver: false, wrong: 'accountSync.join.wrongHere' } : { isOver: false, stop: answer.stopped };
+
+/** The one that runs, for a dialogue that is shown again while it does */
+let joining: Promise<Said> | undefined;
+export const joiningNow = (): Promise<Said> | undefined => get(joinView)?.step === 'joining' ? joining : undefined;
+
+/**
+ * Join with the account's password, or give the account this device's. It goes on without its
+ * dialogue once the password was right, and how it ended is then on the card
+ */
+export function startJoin(password: string, usesOwn = false): Promise<Said> {
+  return joining = (async () => {
+    const said = await (usesOwn ? useOwnPassword(password).then(ofOwn) : joinAccount(password).then(result => sayOf(result)))
+      .catch((error: unknown): Said => ({ isOver: false, stop: stopOf(error) }));
+    const isHidden = get(joinView) !== null && get(accountDialog) !== 'password';
+    joinView.set(isHidden && said.isOver ? { step: 'done', tone: said.tone, text: said.text } : null);
+    // What has no name isn't in what is needed yet
+    if (isHidden && 'stop' in said && said.stop === 'failed') accountNeed.update(need => need.kind === 'password' ? { ...need, trouble: 'failed' } : need);
+    return said;
+  })();
 }
 
 /** Close a dialogue that is over, but not another that was opened meanwhile */
@@ -291,8 +329,7 @@ export function followSync(): () => void {
   return () => { endEnded(); endStopped(); };
 }
 
-/** How far a move is, in quarters. That is often enough for somebody who has it read out */
-export function quarterOf(view: MoveView | null): number | undefined {
-  const { read = 0, of } = (view?.step === 'running' && view.progress) || {};
+/** How far it is, in quarters. That is often enough for somebody who has it read out */
+export function quarterOf({ read = 0, of }: { read?: number; of?: number } = {}): number | undefined {
   return of ? Math.min(4, Math.floor(4 * read / of)) * 25 : undefined;
 }

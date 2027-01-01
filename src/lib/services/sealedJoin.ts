@@ -15,7 +15,7 @@ import { CryptoError } from '../errors';
 import { STORES, writeTogether } from './db';
 import { deriveSyncKeys, SealedDataError, unwrapSyncKey } from './sealedFormat';
 import { stopFor, SyncStopped, type SealedOutcome, type StopReason } from './sealedRun';
-import { syncInTurn } from './sealedSync';
+import { syncInTurn, type OnPage } from './sealedSync';
 import { opensWith, ownConnection, owedOnJoining, putFirstKey, readSituation, STOPS, type AccountSituation, type Asker } from './sealedVault';
 import { alone } from './syncLock';
 import { connectedIn, joinIn, JOINING_STORES, moveIn, storedKeyOf, syncRepository } from './syncRepository';
@@ -64,8 +64,8 @@ const MAX_TRIES = 3;
  * @param password - The notes password that the account's key is wrapped with. It needn't be this
  * vault's: that stays as it is, and this device then remembers that the two differ
  */
-export const join = (password?: string, turn: Turn = alone): Promise<JoinResult> =>
-  untilJoined(turn, (asker, found) => enterWithPassword(asker, found, password));
+export const join = (password?: string, turn: Turn = alone, watch?: JoinWatch): Promise<JoinResult> =>
+  untilJoined(turn, (asker, found) => enterWithPassword(asker, found, password), watch);
 
 /**
  * Join with a key that this device has at hand, right after it gave it to the account.
@@ -87,12 +87,19 @@ export const joinWith = (key: AccountKey, password?: string, turn: Turn = alone)
  * Join with the key that this device made for the account, where the server has it under a
  * password that nobody here knows. This vault keeps its own.
  */
-export const joinWithOwnKey = (turn: Turn = alone): Promise<JoinResult> =>
+export const joinWithOwnKey = (turn: Turn = alone, watch?: JoinWatch): Promise<JoinResult> =>
   untilJoined(turn, async (asker, { situation, vault }) => {
     const own = situation === 'committed' ? await openOwnKey() : null;
     if (vault?.state !== 'ready' || !own) return situation === 'committed' ? { state: 'needsPassword' } : stoppedBy(situation);
     return enter(asker, own, vault, null);
-  });
+  }, watch);
+
+/** For whoever shows how far it is */
+export interface JoinWatch {
+  /** This device is in the account, so nothing more is needed of the person. All that is there is read after that */
+  onEntered?: () => void;
+  onPage?: OnPage;
+}
 
 /** Who waits for whom: `alone`, or nothing for whoever is alone already */
 export type Turn = (run: () => Promise<Answer>) => Promise<Answer | 'taken'>;
@@ -102,9 +109,9 @@ export const inThisTurn: Turn = run => run();
 /** What keeps this device from entering the account, or undefined once it is in */
 type Entering = (asker: Joiner, found: AccountSituation) => Promise<Answer | undefined>;
 
-async function untilJoined(turn: Turn, enterIt: Entering): Promise<JoinResult> {
+async function untilJoined(turn: Turn, enterIt: Entering, watch?: JoinWatch): Promise<JoinResult> {
   const last: Last = { vault: null };
-  const answer = await tryToJoin(turn, enterIt, last);
+  const answer = await tryToJoin(turn, enterIt, last, watch);
   // The account can be given another key after this device entered it, and what comes then may fail
   if (answer.state === 'joined') return answer;
   const device = await syncRepository.getSealedDevice();
@@ -115,7 +122,7 @@ async function untilJoined(turn: Turn, enterIt: Entering): Promise<JoinResult> {
 /** What the server last said of the account. Null if that is over, or it never said */
 interface Last { vault: AccountSituation['vault'] }
 
-async function tryToJoin(turn: Turn, enterIt: Entering, last: Last): Promise<Answer> {
+async function tryToJoin(turn: Turn, enterIt: Entering, last: Last, watch?: JoinWatch): Promise<Answer> {
   try {
     const result = await turn(async () => {
       for (let tries = 1; ; tries++) {
@@ -129,7 +136,8 @@ async function tryToJoin(turn: Turn, enterIt: Entering, last: Last): Promise<Ans
           // For the key before this one it was right
           if (refusal) return refusal.state === 'wrongPassword' && tries > 1 ? { ...refusal, state: 'needsPassword' } as const : refusal;
         }
-        const sync = await syncInTurn(asker.server);
+        watch?.onEntered?.();
+        const sync = await syncInTurn(asker.server, watch?.onPage);
         if (sync.stopped && Object.values(STOPS).includes(sync.stopped)) last.vault = null; // the account is another by now
         if (sync.stopped !== 'needsKey' || tries === MAX_TRIES) return await resultOf(sync);
       }

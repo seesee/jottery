@@ -18,8 +18,8 @@
   <div class="flex flex-wrap items-center justify-between gap-3 {isBanner ? 'max-w-5xl mx-auto' : ''}">
     <div class="min-w-0 flex-1 basis-64 break-words">
       <p class="text-sm font-medium">{$_(card.title.key, { values: card.title.values })}</p>
-      {#each card.body as { key, values } (key)}
-        <p class="text-sm mt-0.5">{$_(key, { values })}</p>
+      {#each card.body as { key, values, isQuiet } (key)}
+        <p class="text-sm mt-0.5 {isQuiet ? 'tabular-nums' : ''}" aria-live={isQuiet ? 'off' : undefined}>{$_(key, { values })}</p>
       {/each}
     </div>
     {#if card.deeds.length > 0}

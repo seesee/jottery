@@ -19,7 +19,7 @@ import { accountNeed, forgetAccount, type AccountNeed, type UploadAnswer } from 
 import { syncRepository } from './syncRepository';
 import { toast } from '../utils/toast.svelte';
 
-const QUIET: AccountState = { move: null, need: { kind: 'none' }, stopped: null, isPasswordOwed: false, outOfStep: 0 };
+const QUIET: AccountState = { move: null, join: null, need: { kind: 'none' }, stopped: null, isPasswordOwed: false, outOfStep: 0 };
 const upgrade = (isNew: boolean): AccountNeed => ({ kind: 'upgrade', isNew, neverSynced: false });
 const password = (over: object = {}): AccountNeed => ({ kind: 'password', why: 'upgraded', isIn: false, hasOwnKey: false, ...over });
 const deeds = (cards: Card[]) => cards.map(({ id, deeds: all }) => [id, ...all.map(({ deed }) => deed)].join(' '));
@@ -36,6 +36,10 @@ const CASES: [string, Partial<AccountState>, string[], string[]][] = [
   ['a move that may have gone through', { need: { kind: 'unfinished', purpose: 'upgrade', mayBeDone: true } }, ['need carryOn'], ['need carryOn']],
   ['a move that is given up', { move: { purpose: 'upgrade', step: 'givingUp' } }, ['move move'], ['move move']],
   ['the account was upgraded elsewhere', { need: password(), stopped: { reason: 'needsKey' } }, ['need password'], ['need password']],
+  ['a joining that runs', { join: { step: 'joining', progress: { read: 2, of: 5 } }, need: password(), passwordCase: 'changedElsewhere' }, ['join password'], ['join password']],
+  ['a joining that is over, and was hidden', { join: { step: 'done', tone: 'success', text: { key: 'accountSync.join.done' } } }, ['join dismissJoin'], ['join dismissJoin']],
+  ['a joining that was hidden, and goes on with the next sync', { join: { step: 'done', tone: 'info', text: { key: 'accountSync.join.goesOn' } }, stopped: { reason: 'offline' } }, ['join dismissJoin'], ['join dismissJoin', 'stopped']],
+  ['a joining that couldn\'t be finished', { need: password({ trouble: 'offline' }) }, ['need password'], ['need password']],
   ['the key was replaced', { need: password({ why: 'replaced' }) }, ['need password'], ['need password']],
   ['this device made the key', { need: password({ why: 'own' }) }, ['need password'], ['need password']],
   ['an emptied server', { need: { kind: 'emptied', isPaused: false }, stopped: { reason: 'serverEmpty' } }, ['need keepPaused upload'], ['need keepPaused upload']],
@@ -220,5 +224,5 @@ it.each([
   [undefined, undefined, undefined], [0, 0, undefined], [1, undefined, undefined], [0, 10, 0], [3, 10, 25], [9, 10, 75], [10, 10, 100], [12, 10, 100],
 ])('%s of %s is read out as %s', (read, of, quarter) => {
   const progress = read === undefined ? undefined : { read, sent: 0, files: 0, ...(of !== undefined && { of }) };
-  expect(quarterOf({ purpose: 'upgrade', step: 'running', ...(progress && { progress }) })).toBe(quarter);
+  expect(quarterOf(progress)).toBe(quarter);
 });

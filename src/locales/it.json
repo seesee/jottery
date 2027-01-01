@@ -1683,6 +1683,7 @@
       "replaced": "La tua chiave di cifratura è stata sostituita. Inserisci la password delle note per continuare a sincronizzare.",
       "own": "Questo dispositivo ha dato al tuo account la sua chiave di cifratura. Inserisci la password delle note per finire.",
       "newPassword": "Se lì hai scelto una nuova password delle note, inserisci quella.",
+      "gettingTitle": "Recupero delle tue note sincronizzate",
       "working": "Recupero delle tue note sincronizzate. Tieni aperto Jottery.",
       "wrong": "Quella password non apre la chiave di cifratura del tuo account. Non è cambiato nulla.",
       "wrongHere": "Quella non è la password che sblocca questo dispositivo. Non è cambiato nulla.",

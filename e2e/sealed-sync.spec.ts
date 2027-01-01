@@ -199,9 +199,23 @@ test('an account is upgraded while another device joins it, and then its key is 
   await shoot(phone.page, '06-password');
   await phone.answer('not the password', 'Carry on');
   await expect(phone.dialog()).toContainText('That password doesn\'t open your account\'s encryption key. Nothing has changed.');
+  // What the server has takes its time to arrive, and nobody has to wait for it
+  let letIn = () => {};
+  const isLetIn = new Promise<void>(resolve => { letIn = resolve; });
+  await phone.page.route('**/api/v2/sync/pull', async route => { await isLetIn; await route.continue(); });
   await phone.answer(NOTES_PASSWORD, 'Carry on');
-  await expect(phone.dialog()).toHaveCount(0, { timeout: 30_000 });
+  await expect(phone.dialog()).toContainText('Getting your synced notes');
+  await expect(phone.dialog().getByRole('button', { name: 'Hide' })).toBeVisible({ timeout: 30_000 });
+  await shoot(phone.page, '06b-joining');
+  await phone.dialog().getByRole('button', { name: 'Hide' }).click();
+  await expect(phone.dialog()).toHaveCount(0);
+  await expect(phone.notice()).toContainText('Getting your synced notes');
+  await shoot(phone.page, '06c-joining-hidden');
   await phone.app.createNote('Written on the phone');
+  letIn();
+  await expect(phone.notice()).toContainText('Your notes are syncing again.', { timeout: 30_000 });
+  await shoot(phone.page, '06d-joined');
+  await phone.notice().getByRole('button', { name: 'Close' }).click();
   await phone.sync();
   await laptop.sync();
   await laptop.hasNote('Written on the phone');

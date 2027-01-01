@@ -1683,6 +1683,7 @@
       "replaced": "A sua chave de encriptação foi substituída. Introduza a palavra-passe das notas para continuar a sincronizar.",
       "own": "Este dispositivo deu à sua conta a chave de encriptação. Introduza a palavra-passe das notas para terminar.",
       "newPassword": "Se escolheu lá uma nova palavra-passe das notas, introduza essa.",
+      "gettingTitle": "A obter as suas notas sincronizadas",
       "working": "A obter as suas notas sincronizadas. Mantenha o Jottery aberto.",
       "wrong": "Essa palavra-passe não abre a chave de encriptação da sua conta. Nada mudou.",
       "wrongHere": "Essa não é a palavra-passe que desbloqueia este dispositivo. Nada mudou.",

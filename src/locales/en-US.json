@@ -1669,6 +1669,7 @@
       "replaced": "Your encryption key was replaced. Enter your notes password to carry on syncing.",
       "own": "This device gave your account its encryption key. Enter your notes password to finish.",
       "newPassword": "If you chose a new notes password there, enter that one.",
+      "gettingTitle": "Getting your synced notes",
       "working": "Getting your synced notes. Keep Jottery open.",
       "wrong": "That password doesn't open your account's encryption key. Nothing has changed.",
       "wrongHere": "That isn't the password that unlocks this device. Nothing has changed.",

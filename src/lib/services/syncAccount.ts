@@ -17,7 +17,7 @@ import type { AccountNotes, MoveRecord, PasswordCase } from '../types';
 import { verifyUnlockPassword } from './initService';
 import { keyManager } from './keyManager';
 import { SealedDataError, unwrapSyncKey } from './sealedFormat';
-import { inThisTurn, join, joinWith, joinWithOwnKey, type JoinResult, type JoinStop } from './sealedJoin';
+import { inThisTurn, join, joinWith, joinWithOwnKey, type JoinResult, type JoinStop, type JoinWatch } from './sealedJoin';
 import type { MovePurpose } from './sealedMove';
 import { stopFor, SyncStopped } from './sealedRun';
 import { checkServerPassword, ownConnection, putFirstKey, readSituation, rewrapSyncKey, type AccountSituation, type Asker } from './sealedVault';
@@ -41,7 +41,7 @@ export type AccountNeed =
    * The password of the account's key. `isIn`: this device is in the account already. Which device made
    * the key nobody can know: the server doesn't say, and one that was seen at it can have given up
    */
-  | { kind: 'password'; why: 'upgraded' | 'replaced' | 'own'; isIn: boolean; hasOwnKey: boolean; trouble?: JoinStop }
+  | { kind: 'password'; why: 'upgraded' | 'replaced' | 'own'; isIn: boolean; hasOwnKey: boolean; trouble?: JoinStop; /** One was right, and the account has another key by now */ isAnother?: true }
   | { kind: 'emptied'; isPaused: boolean }
   /** `canDelete`: deleting the server's notes is the way back */
   | { kind: 'behind'; canDelete: boolean }
@@ -54,6 +54,12 @@ export const unfinished = (record?: MoveRecord): AccountNeed | undefined =>
   record && record.purpose !== 'firstKey' ? { kind: 'unfinished', purpose: record.purpose, ...(record.isCommitSent && { mayBeDone: true }) } : undefined;
 
 export const accountNeed = writable<AccountNeed>(NONE);
+/**
+ * A joining whose password was right. What is left takes as long as the account is large, and needs
+ * nobody, so it goes on without its dialogue. `done`: it is over, or goes on by itself, and ended while that was hidden
+ */
+export type JoinView = { step: 'joining'; progress?: { read: number; of: number } } | { step: 'done'; tone: 'success' | 'info'; text: { key: string } };
+export const joinView = writable<JoinView | null>(null);
 /** Whether the encryption key can be replaced: this device is in the account, and the server lets accounts move */
 export const canReplaceKey = writable(false);
 /** Why this vault's password isn't the account's, for as long as it isn't */
@@ -64,6 +70,7 @@ export const isPasswordOwed = writable(false);
 /** For when the app locks */
 export function forgetAccount(): void {
   accountNeed.set(NONE);
+  joinView.set(null);
   isMovingElsewhere = false;
   canReplaceKey.set(false);
   passwordCase.set(undefined);
@@ -256,9 +263,23 @@ async function joinOrAsk(asker: Asker, situation: 'needsKey' | 'committed', pass
   return needAfter(asker, situation, await shown(await inTurnSoon(() => join(password))));
 }
 
-/** With a password that the person typed for it. What is left is in `accountNeed` */
+/** With a password that the person typed for it. What is left is in `accountNeed`, and how far it is in `joinView` */
 export function joinAccount(password: string): Promise<JoinResult> {
-  return inLine(async () => settle(await shown(await inTurnSoon(() => join(password)))));
+  return inLine(async () => settle(await shown(await inTurnSoon(() => join(password, alone, watched())))));
+}
+
+/** How far it is. Once the app has locked nobody is shown that */
+function watched(): JoinWatch {
+  let progress: { read: number; of: number } | undefined;
+  const tell = () => { if (!keyManager.isLocked()) joinView.set({ step: 'joining', ...(progress && { progress }) }); };
+  return {
+    onEntered: () => { progress = undefined; tell(); }, // again, if the account was given another key meanwhile
+    onPage: (count, remaining) => {
+      const read = (progress?.read ?? 0) + count;
+      progress = { read, of: read + remaining };
+      tell();
+    },
+  };
 }
 
 /** Show what is left, without asking the server again for what it has just said */
@@ -272,7 +293,7 @@ async function settle(result: JoinResult): Promise<JoinResult> {
   } else if (need.kind === 'password') {
     accountNeed.set({
       ...need, isIn: result.isIn, hasOwnKey: 'hasOwnKey' in result ? !!result.hasOwnKey : need.hasOwnKey,
-      trouble: result.state === 'stopped' ? result.reason : undefined,
+      trouble: result.state === 'stopped' ? result.reason : undefined, isAnother: result.state === 'needsPassword' || need.isAnother ? true : undefined,
     });
   }
   return result;
@@ -293,7 +314,7 @@ export function useOwnPassword(password: string): Promise<OwnPasswordAnswer> {
       const asker = await ownConnection();
       const { situation } = await readSituation(asker);
       if (situation !== 'current') {
-        const result = await settle(await shown(await inTurnSoon(() => joinWithOwnKey())));
+        const result = await settle(await shown(await inTurnSoon(() => joinWithOwnKey(alone, watched()))));
         if (result.state === 'stopped') return { stopped: result.reason };
         if (result.state !== 'joined') return { stopped: result.state === 'syncIsRunning' ? 'alreadySyncing' : 'needsKey' };
       }

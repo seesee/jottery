@@ -1683,6 +1683,7 @@
       "replaced": "Votre clé de chiffrement a été remplacée. Saisissez le mot de passe de vos notes pour continuer à synchroniser.",
       "own": "Cet appareil a donné à votre compte sa clé de chiffrement. Saisissez le mot de passe de vos notes pour terminer.",
       "newPassword": "Si vous y avez choisi un nouveau mot de passe des notes, saisissez celui-là.",
+      "gettingTitle": "Récupération de vos notes synchronisées",
       "working": "Récupération de vos notes synchronisées. Laissez Jottery ouvert.",
       "wrong": "Ce mot de passe n'ouvre pas la clé de chiffrement de votre compte. Rien n'a changé.",
       "wrongHere": "Ce n'est pas le mot de passe qui déverrouille cet appareil. Rien n'a changé.",

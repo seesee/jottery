@@ -11,15 +11,18 @@ import enGB from '../../../locales/en-GB.json';
 import { oldWorld, openAccount, plantBad, quickPasswords, sealedWorld } from '../../../test/movingVault';
 import { oldVault, wrappedFor } from '../../../test/oldVault';
 import { OTHER_KEY_ID, OTHER_PASSWORD, PASSWORD, THIRD_PASSWORD } from '../../../test/secrets';
-import { closeVault, ID } from '../../../test/sealedVault';
+import { closeVault, ID, noteBody, sealed, token } from '../../../test/sealedVault';
 import { discardMove } from '../../services/sealedMoveRecord';
 import { forgetMove, moveView, whenIdle, type MoveView } from '../../services/accountMove';
 import { forgetScreens } from '../../services/accountScreens';
 import * as initService from '../../services/initService';
+import { unlock } from '../../services/initService';
+import { keyManager } from '../../services/keyManager';
 import { noteService } from '../../services/noteService';
 import { forgetAccount, lookAtAccount, setWait } from '../../services/syncAccount';
 import * as syncAccount from '../../services/syncAccount';
 import { syncRepository } from '../../services/syncRepository';
+import { syncService } from '../../services/syncService';
 import { isLocked, notes, settings, syncStopped } from '../../stores/appStore';
 import type { UserSettings } from '../../types';
 import { toast } from '../../utils/toast.svelte';
@@ -238,6 +241,95 @@ describe('the account\'s password', () => {
   });
 });
 
+describe('a joining whose password was right can be hidden', () => {
+  /** An account with much in it, whose second page waits until the test lets it go. @returns What the person does up to there */
+  async function joining(answer?: () => Response) {
+    const vault = await oldVault();
+    vault.server.vaultOf(vault.account).wrappedKey = await wrappedFor(OTHER_PASSWORD);
+    for (let index = 1; index <= 5; index++) vault.server.plant(vault.account, await sealed(vault.keys, noteBody({ id: ID(index), content: `note ${index}`, hashChain: [token(`n${index}`)] })));
+    let go = () => {};
+    const isLetGo = new Promise<void>(resolve => { go = resolve; });
+    let pulls = 0;
+    vault.server.before = async ({ path, body }) => {
+      if (path !== '/api/v2/sync/pull') return undefined;
+      (body as { limit?: number }).limit = 2;
+      if (++pulls !== 2) return undefined;
+      await isLetGo;
+      return answer?.();
+    };
+    await lookAtAccount(PASSWORD);
+    press('Enter password', banner());
+    type(THIRD_PASSWORD);
+    press('Carry on');
+    await shows('That password doesn\'t open');
+    expect(named(dialog(), 'Hide')).toBeUndefined();
+    type(OTHER_PASSWORD);
+    press('Carry on');
+    await shows('Read: 2 of 5');
+    return { vault, go };
+  }
+
+  it('which tells how far it is, lets the person write meanwhile, and says there that it is over', async () => {
+    const { vault, go } = await joining();
+    expect(textOf(dialog())).toContain('You can go on writing');
+    press('Hide');
+    await isClosed();
+    expect(textOf(banner())).toContain('Getting your synced notes Read: 2 of 5');
+    const written = await noteService.createNote('written meanwhile');
+    go();
+    await vi.waitFor(() => expect(textOf(banner())).toContain('Your notes are syncing again.'), { timeout: 3000 });
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(vault.server.held(vault.account, 'note', written.id)).toBeDefined();
+    expect(get(notes).map(({ content }) => content)).toEqual(expect.arrayContaining(['note 5', 'written meanwhile']));
+    press('Close', banner());
+    expect(banner()).toBeNull();
+  });
+
+  it('and shown again, with what comes of it then', async () => {
+    const { go } = await joining();
+    escape();
+    await isClosed();
+    press('Show', banner());
+    await shows('Read: 2 of 5');
+    go();
+    await isClosed();
+    expect(toast.success).toHaveBeenCalledOnce();
+    expect(banner()).toBeNull();
+  });
+
+  it('and asks again there if the account has another key by then', async () => {
+    const { vault, go } = await joining(() => {
+      Object.assign(vault.server.vaultOf(vault.account), { generation: 2, keyId: OTHER_KEY_ID, wrappedKey: replaced, keyUpdatedAt: 'later' });
+      return new Response(JSON.stringify({ error: 'no', code: 'vault_changed' }), { status: 409 });
+    });
+    const replaced = await wrappedFor(THIRD_PASSWORD, undefined, 2);
+    press('Hide');
+    go();
+    await vi.waitFor(() => expect(textOf(banner())).toContain('One thing is left: the account has another encryption key by now.'), { timeout: 3000 });
+    press('Enter password', banner());
+    await shows('One thing is left');
+    expect(named(dialog(), 'Later')!.disabled).toBe(false);
+  });
+
+  it('and is over as the app locks. Once it is unlocked it goes on, without a password being asked for', async () => {
+    const { go } = await joining();
+    press('Hide');
+    isLocked.set(true);
+    keyManager.clearMasterKey();
+    forgetMove();
+    forgetAccount();
+    forgetScreens();
+    go();
+    await lookAtAccount().catch(() => {});
+    expect(banner()).toBeNull();
+    await unlock(PASSWORD);
+    isLocked.set(false);
+    expect(await lookAtAccount(PASSWORD)).toEqual({ kind: 'none' });
+    await syncService.syncNow();
+    expect(await Promise.all([1, 2, 3, 4, 5].map(async index => (await noteService.getNote(ID(index)))?.content))).toEqual([1, 2, 3, 4, 5].map(index => `note ${index}`));
+  });
+});
+
 describe('while a step begins, no way out closes the dialogue and lets it go on behind', () => {
   it('the upgrade', async () => {
     const world = await oldWorld();
@@ -288,7 +380,7 @@ describe('while a step begins, no way out closes the dialogue and lets it go on 
     type(OTHER_PASSWORD);
     press('Carry on');
     expect(textOf(dialog())).toContain('Getting your synced notes');
-    nothingCloses('Later');
+    nothingCloses('Later'); // as it isn't known yet whether that is the password
     await isClosed();
     press('Use this device\'s password', document.body);
     type(PASSWORD);

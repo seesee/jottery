@@ -6,7 +6,7 @@
   import { onMount } from 'svelte';
   import { _ } from 'svelte-i18n';
   import { agreeToLeave, answerPassword, dismissMove, moveView, startMove, stopMove, type MoveView } from '../../services/accountMove';
-  import { accountDialog, closeDialog, dialogFor, moveTitle, quarterOf, stopOf } from '../../services/accountScreens';
+  import { accountDialog, closeDialog, dialogFor, moveTitle, stopOf } from '../../services/accountScreens';
   import { accountNeed, devicesPage } from '../../services/syncAccount';
   import { stopText, type AnyStop } from '../../services/syncTexts';
   import { attachmentService } from '../../services/attachmentService';
@@ -15,6 +15,7 @@
   import DialogButton from './DialogButton.svelte';
   import LeftList from './LeftList.svelte';
   import PasswordField from './PasswordField.svelte';
+  import ReadProgress from './ReadProgress.svelte';
   import ShownDate from './ShownDate.svelte';
   import StopMessage from './StopMessage.svelte';
 
@@ -29,7 +30,6 @@
   });
 
   $: view = $moveView;
-  $: quarter = quarterOf(view);
   $: next = dialogFor($accountNeed);
   $: copies = view?.step === 'agree' ? view.items.filter(({ canCopy, copiedTo }) => canCopy || copiedTo).length : 0;
   $: staysBehind = view?.step === 'agree' ? view.items.length - (keepsCopies ? copies : 0) : 0;
@@ -89,23 +89,12 @@
   <AccountDialog title={$_(titleOf(view))} onClose={isEnd ? close : hide} {isBusy}>
     {#if view.step === 'running'}
       {@const { progress, waiting } = view}
-      <div
-        role="progressbar" aria-label={$_(titleOf(view))} aria-valuemin="0" aria-valuemax="100"
-        aria-valuenow={progress?.of ? Math.min(100, Math.round(100 * progress.read / progress.of)) : undefined}
-        class="h-2 rounded-full bg-gray-200 dark:bg-gray-700 overflow-hidden"
-      >
-        <div class="h-full bg-blue-600 dark:bg-blue-400 transition-all {progress?.of ? '' : 'animate-pulse'}" style="width: {progress?.of ? Math.min(100, 100 * progress.read / progress.of) : 100}%"></div>
-      </div>
-      <ul class="text-sm flex flex-wrap gap-x-4 gap-y-1 tabular-nums" data-testid="move-progress">
-        {#if !progress}
-          <li>{$_('accountSync.move.starting')}</li>
-        {:else}
-          <li>{progress.of ? $_('accountSync.move.readOf', { values: { read: Math.min(progress.read, progress.of), of: progress.of } }) : $_('accountSync.move.read', { values: { read: progress.read } })}</li>
+      <ReadProgress label={$_(titleOf(view))} {progress}>
+        {#if progress}
           <li>{$_('accountSync.move.sent', { values: { sent: progress.sent } })}</li>
           <li>{$_('accountSync.move.files', { values: { files: progress.files } })}</li>
         {/if}
-      </ul>
-      <p class="sr-only" role="status">{quarter === undefined ? '' : $_('accountSync.move.progress', { values: { percent: quarter } })}</p>
+      </ReadProgress>
       {#if waiting}<p class="text-sm" role="status">{waitText(waiting)}</p>{/if}
       <p>{$_('accountSync.move.keepOpen')}</p>
       <p class="text-sm">{$_('accountSync.move.stopHint')}</p>
