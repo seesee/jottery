@@ -100,10 +100,11 @@ For each note, in order:
 
 1. **A tombstone exists.** If the edit is later than the tombstone's `deletedAt`, the tombstone is cleared and the note is stored, resurrecting it. Otherwise the note is **skipped**: its id is in `skippedDeleted`, it appears in neither `accepted` nor `rejected`, and the client learns it is gone from `deletions` on a pull.
 2. **The note is new to the server.** It is accepted.
-3. **Both sides have a `contentHash`.** The hashes decide, and not the times. The note is accepted if the server's hash equals the pushed `contentHash` (the same text, so at most other flags), equals the pushed `parentHash` (a fast-forward), or appears in the pushed `hashChain`. Otherwise it is rejected as a conflict, with one exception: a note without a `parentHash` is accepted if its `modifiedAt` is the same instant as the server's and its hash is neither the server's `parentHash` nor in the server's `hashChain`. That is the same save under another hash, as after importing an export over its own notes.
-4. **Either side has no `contentHash`.** The note is accepted if `modifiedAt` is not earlier than the server's.
+3. **Both sides have a `contentHash`, and they're equal.** The text is the same, so only flags can differ, or a file that iOS before 1.6.0 added without a new hash. A push with a `parentHash` is accepted. One without is accepted if `modifiedAt` is not earlier than the server's, and otherwise rejected.
+4. **Both sides have a `contentHash`, and they differ.** The hashes decide, and not the times. The note is accepted if the server's hash equals the pushed `parentHash` (a fast-forward) or appears in the pushed `hashChain`. Otherwise it is rejected as a conflict, with one exception: a note without a `parentHash` is accepted if its `modifiedAt` is the same instant as the server's and its hash is neither the server's `parentHash` nor in the server's `hashChain`. That is the same save under another hash, as after importing an export over its own notes.
+5. **Either side has no `contentHash`.** The note is accepted if `modifiedAt` is not earlier than the server's.
 
-Servers up to 1.6.2 applied rule 3 only to a push that has a `parentHash`, and rule 4 to the rest. A note's first text has none, so a device that only put such a note in the bin, later than another device's edit, overwrote that edit without a conflict. A client can't tell which rule a server has, and needn't: it handles a rejection the same way.
+Servers up to 1.6.2 applied rule 4 only to a push that has a `parentHash`, and rule 5 to one without. A note's first text has none, so a device that only put such a note in the bin, later than another device's edit, overwrote that edit without a conflict. A client can't tell which rule a server has, and needn't: it handles a rejection the same way.
 
 A note that isn't accepted changes nothing: its versions and attachment references are skipped too.
 

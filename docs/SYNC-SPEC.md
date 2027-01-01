@@ -21,8 +21,8 @@ them; where it seems to disagree with them, they are right.
 - Each user can have many devices. Each device has its own API key.
 - Sync is push and pull. Each note carries a chain of content hashes, so the server can tell
   an edit made on top of its copy (accepted) from a conflicting one (rejected, for the client
-  to merge). Timestamps decide only when one side has no hash. See "How a note is accepted"
-  in the reference.
+  to merge). Timestamps decide only when one side has no hash, and between two copies of a
+  note's first text. See "How a note is accepted" in the reference.
 
 ```
 ┌─────────────────┐     ┌─────────────────┐     ┌─────────────────┐
@@ -175,8 +175,9 @@ working; they need the new password only to unwrap the key again.
 ## Changelog
 
 ### 2.1 (January 2027)
-- Hashes decide whenever both sides have one. Until now timestamps decided for a push without
-  a `parentHash`, so a change of flags to a note's first text could overwrite a newer edit.
+- Hashes decide whenever both sides have one and they differ. Until now timestamps decided for
+  a push without a `parentHash`, so a change of flags to a note's first text could overwrite
+  a newer edit.
 
 ### 2.0 (December 2026)
 - Rewritten as a guide to encryption and device setup. Routes, fields and limits now live
