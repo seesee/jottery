@@ -22,6 +22,7 @@ import type { NoteBody } from './sealedBody';
 import { deriveSyncKeys } from './sealedFormat';
 import { join } from './sealedJoin';
 import { syncSealed } from './sealedSync';
+import { deleteUnreferencedAttachments } from './storageCleanupService';
 import { isInConflict, syncRepository } from './syncRepository';
 
 it.each(rules.casesOfOpenConflict.map(given => [given.name, given] as const))('the shared case: %s', async (_name, { local, otherSide, differs, becomes, isOver }) => {
@@ -147,6 +148,14 @@ describe('through the store', () => {
       await waits(theirs);
       await pullAll();
       await waits(theirs);
+    });
+
+    it('keeps the other one\'s file through a clean-up while this device is disconnected', async () => {
+      if (!theirs.attachments) return;
+      await getDB().put(STORES.ATTACHMENTS, { id: FILE.id, encryptedData: 'x' } as never, FILE.id);
+      await reconnect();
+      await deleteUnreferencedAttachments([FILE.id]);
+      expect(await getDB().getKey(STORES.ATTACHMENTS, FILE.id)).toBe(FILE.id);
     });
 
     it('waits if this device was disconnected, and the note then changed before it joins', async () => {
