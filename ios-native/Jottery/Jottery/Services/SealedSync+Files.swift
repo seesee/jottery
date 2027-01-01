@@ -236,7 +236,7 @@ extension SealedSync {
         outcome.lackingFiles = lacking
     }
 
-    private func lackingFiles(_ db: Database) throws -> [(ref: AttachmentRef, noteIds: [String])] {
+    func lackingFiles(_ db: Database) throws -> [(ref: AttachmentRef, noteIds: [String])] {
         let held = Set(try String.fetchAll(db, sql: "SELECT id FROM attachments"))
         var (order, named) = ([String](), [String: (ref: AttachmentRef, noteIds: [String])]())
         func add(_ refs: [AttachmentRef], of noteId: String) {
@@ -257,7 +257,7 @@ extension SealedSync {
     }
 
     /// Returns whether it's here now.
-    private func fetch(_ ref: AttachmentRef, for noteIds: [String]) async throws -> Bool {
+    func fetch(_ ref: AttachmentRef, for noteIds: [String]) async throws -> Bool {
         let file: Data
         do {
             file = try await client.file(id: ref.id)

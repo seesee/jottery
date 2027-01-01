@@ -234,7 +234,7 @@ actor SealedSync {
 
     /// Go on only if the account is the one that this device has joined. A server that is behind
     /// this device comes first: whatever else it says is from before what is known here.
-    private func checkVault() async throws {
+    func checkVault() async throws {
         switch try await account.readSituation().situation {
         case .current: return
         case .oldServer: throw SealedSyncStop.oldServer

@@ -141,12 +141,12 @@ struct JoinedChangeTests {
             let before = try vault.note(asStored: noteId)
             var edit = NoteEditorFields(note: try vault.note())
             #expect(try vault.notes.saveWaitingEdit(
-                edit, baseHash: base, heldAt: "2026-01-04T00:00:00.000Z", historyOnly: only, key: key))
+                edit, baseHash: base, heldAt: "2026-01-04T00:00:00.000Z", historyOnly: only, key: key) == .inNote)
             #expect(try vault.storedVersions().isEmpty, "it says what the note says")
             edit.content = "waited"
 
             #expect(try vault.notes.saveWaitingEdit(
-                edit, baseHash: base, heldAt: "2026-01-04T00:00:00.000Z", historyOnly: only, key: key))
+                edit, baseHash: base, heldAt: "2026-01-04T00:00:00.000Z", historyOnly: only, key: key) == .inHistory)
 
             #expect(try vault.note(asStored: noteId) == before)
             #expect(try vault.storedVersions() == ["uuid 3 2026-01-04T00:00:00.000Z pre-overwrite token<own: waited"])

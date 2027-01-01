@@ -154,10 +154,16 @@ final class SyncedAccount {
         lookedInto = nil
         outOfStep = 0
         lostNotes = []
+        unsentNotes = []
+        lackingFiles = []
+        unrecorded = 0
         dialogue = nil
         isHealthAskedFor = false
         seen = nil
     }
+
+    /// This device syncs a sealed account.
+    var isJoined: Bool { (try? app.syncRepo?.isJoined()) == true }
 
     // MARK: - One thing at a time
 
@@ -678,15 +684,26 @@ final class SyncedAccount {
         countOutOfStep()
     }
 
+    /// Notes whose changes stay here, as what the server has under their name can't be verified.
+    private(set) var unsentNotes: Set<String> = []
     /// Neither this device nor the server has them.
     @ObservationIgnored private var lackingFiles: Set<String> = []
+    func noLongerLacks(_ file: String) { lackingFiles.remove(file) }
+
     /// More than there is room to list.
     private(set) var unrecorded = 0
 
+    /// Goes up with each count, as what is stored can have changed though there is as much of it.
+    private(set) var counts = 0
+
     func countOutOfStep() {
+        counts += 1
         guard !app.isLocked, let repository = app.syncRepo else { return }
         do {
-            let unverified = try repository.unverifiedItems().filter { !$0.isReplaced }.map { "\($0.kind) \($0.id)" }
+            let items = try repository.unverifiedItems().filter { !$0.isReplaced }
+            let unverified = items.map { "\($0.kind) \($0.id)" }
+            // Today's sync sends them all the same
+            unsentNotes = try repository.isJoined() ? Set(items.filter { $0.kind == NoteRecord.kind }.map(\.id)) : []
             let heldBack = try repository.heldBackItems().map { "\($0.kind) \($0.id)" }
             let names = Set(unverified + heldBack + lostNotes.map { "note \($0)" } + lackingFiles.map { "\(HeldBackItem.file) \($0)" })
             outOfStep = names.count + unrecorded

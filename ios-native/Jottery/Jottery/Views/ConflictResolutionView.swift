@@ -95,10 +95,39 @@ private struct ConflictRowView: View {
 struct ConflictDetailView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
-    let conflict: ConflictInfo
+    /// As it is now. What is shown, and answered, is `conflict`.
+    private let latest: ConflictInfo
 
+    @State private var conflict: ConflictInfo
     @State private var version = ConflictVersion.local
-    @State private var couldntResolve = false
+    @State private var problem: Problem?
+    /// Another tap meanwhile would answer something else.
+    @State private var isResolving = false
+
+    private enum Problem {
+        case couldntResolve
+        /// Nothing was done, and the other side is now another.
+        case changed
+        /// Settled by now, by another device or a sync.
+        case over
+
+        var text: String {
+            switch self {
+            case .couldntResolve: L.conflictCouldntResolve
+            case .changed: L.account(.conflictChanged)
+            case .over: L.account(.conflictOver)
+            }
+        }
+    }
+
+    init(conflict: ConflictInfo) {
+        latest = conflict
+        _conflict = State(initialValue: conflict)
+    }
+
+    /// Only a sealed account says so of the other side itself.
+    private var isDeletion: Bool { conflict.serverDeletedForGoodAt != nil && appState.account.isJoined }
+
     /// What is left of the note when the choices need the room: about a line of it.
     @ScaledMetric private var leastOfTheNote: CGFloat = 40
 
@@ -136,7 +165,7 @@ struct ConflictDetailView: View {
 
                         Spacer()
 
-                        let tags = conflict.tags(of: version)
+                        let tags = isDeletion && version == .server ? [] : conflict.tags(of: version)
                         if !tags.isEmpty {
                             HStack(spacing: 4) {
                                 ForEach(tags, id: \.self) { tag in
@@ -150,7 +179,12 @@ struct ConflictDetailView: View {
                     .padding(.horizontal)
 
                     // Content
-                    if shownSideIsUnreadable {
+                    if isDeletion, version == .server {
+                        Label(L.account(.conflictDeleted), systemImage: "trash")
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else if shownSideIsUnreadable {
                         Label(L.conflictUnreadable, systemImage: "lock.trianglebadge.exclamationmark")
                             .foregroundStyle(.secondary)
                             .padding(.horizontal)
@@ -176,12 +210,26 @@ struct ConflictDetailView: View {
         }
         .navigationTitle(L.conflictResolve)
         .navigationBarTitleDisplayMode(.inline)
-        .alert(L.conflictCouldntResolve, isPresented: $couldntResolve) {
-            Button(L.versionHistoryDone, role: .cancel) {}
+        // An alert, so that no tap meant for what was there before answers what is there now
+        .alert(
+            problem?.text ?? "", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } }), presenting: problem
+        ) { problem in
+            Button(L.versionHistoryDone, role: .cancel) { if problem == .over { dismiss() } }
+        }
+        .onChange(of: latest.serverSide) { _, _ in
+            conflict = latest
+            if appState.account.isJoined, !isResolving { problem = .changed }
         }
     }
 
     private var choices: some View {
+        choiceButtons
+            // Nor can what has just changed be answered before that has been seen
+            .disabled(isResolving || problem != nil)
+            .padding()
+    }
+
+    private var choiceButtons: some View {
         VStack(spacing: 8) {
             Button {
                 resolveConflict(strategy: .keepLocal)
@@ -195,13 +243,13 @@ struct ConflictDetailView: View {
             Button {
                 resolveConflict(strategy: .keepServer)
             } label: {
-                Label(L.conflictKeepServer, systemImage: "cloud")
+                Label(isDeletion ? L.account(.conflictAcceptDeletion) : L.conflictKeepServer, systemImage: isDeletion ? "trash" : "cloud")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
             .disabled(!conflict.allows(.keepServer))
 
-            if conflict.offersBothDrawings {
+            if conflict.offersBothDrawings, !isDeletion {
                 Button {
                     resolveConflict(strategy: .keepBothDrawings)
                 } label: {
@@ -221,27 +269,37 @@ struct ConflictDetailView: View {
                     .accessibilityHidden(true)
             }
 
-            Button {
-                resolveConflict(strategy: .keepBoth)
-            } label: {
-                Label(L.conflictKeepBoth, systemImage: "doc.on.doc")
-                    .frame(maxWidth: .infinity)
+            if !isDeletion {
+                Button {
+                    resolveConflict(strategy: .keepBoth)
+                } label: {
+                    Label(L.conflictKeepBoth, systemImage: "doc.on.doc")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .tint(.secondary)
+                .disabled(!conflict.allows(.keepBoth))
             }
-            .buttonStyle(.bordered)
-            .tint(.secondary)
-            .disabled(!conflict.allows(.keepBoth))
         }
-        .padding()
     }
 
     private func resolveConflict(strategy: ConflictResolutionStrategy) {
+        guard !isResolving else { return }
+        isResolving = true
         Task {
+            defer { isResolving = false }
             do {
-                try await appState.resolveConflict(noteId: conflict.id, strategy: strategy, shown: conflict)
-                dismiss()
+                let isDone = try await appState.resolveConflict(noteId: conflict.id, strategy: strategy, shown: conflict)
+                if isDone || !appState.account.isJoined { dismiss() } else { problem = .over }
+            } catch ConflictResolutionError.changed {
+                if let now = appState.pendingConflicts.first(where: { $0.id == conflict.id }) {
+                    (conflict, problem) = (now, .changed)
+                } else {
+                    problem = .over
+                }
             } catch {
                 // It stays waiting, so the user can try again.
-                couldntResolve = true
+                problem = .couldntResolve
             }
         }
     }

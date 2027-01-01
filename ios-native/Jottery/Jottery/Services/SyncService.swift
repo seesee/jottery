@@ -173,19 +173,22 @@ actor SyncService {
         return outcome.changes
     }
 
-    private func runSealed(
-        pullsAll: Bool = false, hasPulled: @escaping @Sendable (Int, Int) -> Void = { _, _ in }
-    ) async throws -> SealedSyncOutcome {
+    private func sealedSync(hasPulled: @escaping @Sendable (Int, Int) -> Void = { _, _ in }) async throws -> SealedSync {
         guard let apiKey = await syncClient.apiKey else { throw SealedSyncStop.revoked }
         let endpoint = await syncClient.endpoint
         guard !isShutDown else { throw SealedSyncStop.locked }
         var surroundings = surroundings
         surroundings.hasStored = { [weak self] in await self?.handOver($0, hasNewConflicts: $1) }
         surroundings.hasPulled = hasPulled
-        let sync = try SealedSync(
-            db: noteRepo.db, key: key, endpoint: endpoint, apiKey: apiKey,
-            surroundings: surroundings, absentFiles: absentFiles
+        return try SealedSync(
+            db: noteRepo.db, key: key, endpoint: endpoint, apiKey: apiKey, surroundings: surroundings, absentFiles: absentFiles
         )
+    }
+
+    private func runSealed(
+        pullsAll: Bool = false, hasPulled: @escaping @Sendable (Int, Int) -> Void = { _, _ in }
+    ) async throws -> SealedSyncOutcome {
+        let sync = try await sealedSync(hasPulled: hasPulled)
         sealedSync = sync
         let outcome = await sync.run(pullsAll: pullsAll)
         sealedSync = nil
@@ -198,6 +201,18 @@ actor SyncService {
         lastSyncAt = surroundings.now().iso8601
         await postSyncHandler?(.none)
         return outcome
+    }
+
+    /// Ask for one item again that couldn't be verified, in the turn of a sync. Nil if one is running.
+    func fetchAgain(_ item: UnverifiedItem) async -> FetchedAgain? {
+        guard !isSyncing else { return nil }
+        guard !isShutDown, retryNotBefore.map({ $0 <= Date() }) ?? true else { return .failed }
+        isSyncing = true
+        defer { endTurn() }
+        guard let sync = try? await sealedSync() else { return .failed }
+        sealedSync = sync
+        defer { sealedSync = nil }
+        return await sync.fetchAgain(item)
     }
 
     /// So often the account can be given another key meanwhile, all of which the password opens, or this vault

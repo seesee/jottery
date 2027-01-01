@@ -313,7 +313,7 @@ extension Change {
             var edit = NoteEditorFields(note: try $0.note())
             edit.content = "waited"
             #expect(try $0.notes.saveWaitingEdit(
-                edit, baseHash: "own", heldAt: "2026-01-04T00:00:00.000Z", historyOnly: false, key: key))
+                edit, baseHash: "own", heldAt: "2026-01-04T00:00:00.000Z", historyOnly: false, key: key) == .inNote)
         },
         Change(
             name: "an old version restored",
@@ -429,7 +429,7 @@ extension Change {
             let same = NoteEditorFields(note: try $0.note())
             #expect(try $0.notes.saveWaitingEdit(
                 same, baseHash: "own", heldAt: "2026-01-04T00:00:00.000Z",
-                historyOnly: false, key: key))
+                historyOnly: false, key: key) == .inNote)
         },
         Change(
             name: "text and files, left as they were", versions: [kept("pre-replace")], setUp: { try $0.addFile() }

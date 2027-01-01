@@ -276,6 +276,8 @@ struct NoteEditorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if appState.account.unsentNotes.contains(note.id) { UnsentNotice() }
+
             // Tags
             if !tags.isEmpty || !isReadOnly {
                 TagInputView(tags: isReadOnly ? .constant(tags) : $tags)

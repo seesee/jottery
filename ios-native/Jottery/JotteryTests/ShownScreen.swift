@@ -85,6 +85,25 @@ final class ShownScreen {
         field.sendActions(for: .editingChanged)
     }
 
+    /// Answer the question that is over the screen. Its buttons can't be activated: they wait for a touch.
+    func answers(_ label: String, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        func question() -> UIAlertController? {
+            var top = window.rootViewController
+            while let next = top?.presentedViewController { top = next }
+            return top as? UIAlertController
+        }
+        await shows("the question with \(label)", sourceLocation: sourceLocation) { _ in
+            question().map { $0.actions.contains { $0.title == label } && !$0.isBeingPresented } ?? false
+        }
+        let asked = try #require(question(), sourceLocation: sourceLocation)
+        let action = try #require(asked.actions.first { $0.title == label }, sourceLocation: sourceLocation)
+        let handler = (action.value(forKey: "handler") as AnyObject?).map {
+            unsafeBitCast($0, to: (@convention(block) (UIAlertAction) -> Void).self)
+        }
+        handler?(action)
+        await withCheckedContinuation { done in asked.dismiss(animated: false) { done.resume() } }
+    }
+
     /// Press the one that says so.
     func press(_ label: String, sourceLocation: SourceLocation = #_sourceLocation) throws {
         let button = try #require(

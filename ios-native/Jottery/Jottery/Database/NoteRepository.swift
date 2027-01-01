@@ -343,23 +343,26 @@ struct NoteRepository: Sendable {
         }
     }
 
+    /// Where an edit that has had to wait is now.
+    enum LateEdit { case inNote, inHistory, nowhere }
+
     /// Save an edit that has had to wait, made to the note when its hash was
     /// `baseHash`, or when it was as `base` says if it had none. What it replaces goes
     /// into history. The edit itself goes there instead, dated `heldAt`, if the note has
     /// changed since or could have (there's nothing to tell by), if it can't be read, or if the caller
-    /// knows of something newer (`historyOnly`). Returns false if the note isn't here, or is in the bin,
+    /// knows of something newer (`historyOnly`). `.nowhere` if the note isn't here, or is in the bin,
     /// locked or archived, and stays without this edit. So does one that can't be read once this device
     /// has joined, as nobody would find it there, unless Keep Server can still repair that.
     func saveWaitingEdit(
         _ edit: NoteEditorFields, baseHash: String?, base: NoteRecord? = nil, heldAt: String, historyOnly: Bool,
         key: SymmetricKey
-    ) throws -> Bool {
+    ) throws -> LateEdit {
         try db.dbPool.write { db in
             guard let stored = try NoteRecord.fetchOne(db, key: edit.noteId),
-                  historyOnly || !(stored.deleted || stored.locked || stored.archived) else { return false }
+                  historyOnly || !(stored.deleted || stored.locked || stored.archived) else { return .nowhere }
             let isReadable = (try? decrypt(stored, key: key)) != nil
             guard try isReadable || !SyncRepository.isJoined(in: db)
-                || ConflictRepository.isWaiting(noteId: edit.noteId, in: db) else { return false }
+                || ConflictRepository.isWaiting(noteId: edit.noteId, in: db) else { return .nowhere }
             let isUnchanged = if let baseHash = baseHash?.nonEmpty {
                 stored.contentHash == baseHash
             } else {
@@ -368,10 +371,10 @@ struct NoteRepository: Sendable {
                 } == true
             }
             guard !historyOnly, isUnchanged, isReadable else {
-                guard var edited = try editing(stored, with: edit, key: key, in: db) else { return true }
+                guard var edited = try editing(stored, with: edit, key: key, in: db) else { return .inNote }
                 edited.modifiedAt = heldAt
                 try VersionRepository.createVersion(from: edited, reason: "pre-overwrite", key: key, in: db)
-                return true
+                return .inHistory
             }
             try recordChange(id: edit.noteId, key: key, keepingAs: { _ in "pre-overwrite" }, in: db) { note, _ in
                 let wasDrawing = note.syntaxLanguage == NoteType.drawing
@@ -382,7 +385,7 @@ struct NoteRepository: Sendable {
                 // As `update` does.
                 note.version = max(note.version, 1)
             }
-            return true
+            return .inNote
         }
     }
 

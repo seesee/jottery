@@ -1639,8 +1639,12 @@ final class AppState {
             NoteEditorFields(note: edit), baseHash: waiting.baseHash, base: waiting.base, heldAt: waiting.heldAt,
             historyOnly: waiting.historyOnly || pendingEditorNote?.id == edit.id, key: key
         )
-        if found {
+        if found != .nowhere {
             refreshNoteFromStore(id: edit.id)
+            // An older one that a newer edit has followed isn't missed
+            if found == .inHistory, !waiting.historyOnly, pendingEditorNote?.id != edit.id, account.isJoined {
+                reportWhenSeen(L.account(.lateHistory))
+            }
             return
         }
         guard waiting.historyOnly else {
@@ -1891,16 +1895,17 @@ final class AppState {
     // MARK: - Conflict Resolution
 
     /// `shown` is the conflict as the user has seen it.
-    func resolveConflict(noteId: String, strategy: ConflictResolutionStrategy, shown: ConflictInfo? = nil) async throws {
+    @discardableResult
+    func resolveConflict(noteId: String, strategy: ConflictResolutionStrategy, shown: ConflictInfo? = nil) async throws -> Bool {
         // Asked before anything is saved: the list can outlast the service that
         // found the conflict, and then there's nothing to resolve.
         guard let service = syncService,
               await service.pendingConflicts.contains(where: { $0.id == noteId }) else {
             pendingConflicts.removeAll { $0.id == noteId }
-            return
+            return false
         }
         // It locked, or sync ended, while that was being asked.
-        guard syncService === service else { return }
+        guard syncService === service else { return false }
 
         // One left over from an earlier attempt is part of the local side too.
         do {
@@ -1944,7 +1949,7 @@ final class AppState {
         let remaining = await service.pendingConflicts
         // Not after a lock, which has cleared them.
         if syncService === service { pendingConflicts = remaining }
-        guard resolved else { return }
+        guard resolved else { return false }
         // One held meanwhile, by another attempt that failed, is from before this
         // choice. The hash needn't show it: Keep Mine leaves that as it was.
         for index in waitingEdits.indices where waitingEdits[index].note.id == noteId {
@@ -1955,6 +1960,7 @@ final class AppState {
         // Sync immediately so keepLocal pushes the resolved note and keepBoth
         // pushes the duplicate — no manual refresh needed.
         await triggerSync()
+        return true
     }
 
     // MARK: - Attachments

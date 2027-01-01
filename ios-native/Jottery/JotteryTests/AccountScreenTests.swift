@@ -330,16 +330,31 @@ struct AccountScreenTests {
             let screen = try ShownScreen(view, app: app.state)
             for _ in 1...20 { await Task.yield() }
             #expect(screen.texts.count > 3, name)
-            #expect(Set(screen.texts).isDisjoint(with: new), name)
+            #expect(screen.texts.filter { text in new.contains { text.contains($0) } } == [], name)
             screen.close()
         }
         try await isToday(NavigationStack { NoteListView(showsTagsInList: false) }, "the notes")
         try await isToday(SettingsView(), "the settings")
         try await isToday(ChangePasswordView(), "the password")
         try await isToday(NavigationStack { VaultHealthView() }, "Vault Health")
+        let note = try #require(app.state.notes.first)
+        try await isToday(NavigationStack { NoteEditorView(note: note) }, "a note")
+        try await isToday(NavigationStack { ConflictDetailView(conflict: .withDeletion(of: note)) }, "a conflict")
         #expect(try TestVaults.everyRow(app.device.db) == before)
         // The vault at the unlock and in the settings. The device's name there and the inbox are as ever
         #expect(Set(app.requests.dropFirst(asked)).isSubset(of: ["GET v2/vault", "GET v1/sync/status", "GET v1/inbox"]))
         #expect(app.requests.dropFirst(asked).count { $0 == "GET v2/vault" } <= 2)
+    }
+}
+
+private extension ConflictInfo {
+    /// Version 1's sync knows deletions too, and says nothing of them.
+    static func withDeletion(of note: DecryptedNote) -> ConflictInfo {
+        ConflictInfo(
+            id: note.id, localContent: note.content, localTags: note.tags, localModifiedAt: Dates.early, localAttachments: [],
+            serverContent: "the other side", serverTags: [], serverModifiedAt: Dates.early, serverEncryptedContent: "",
+            serverEncryptedTags: [], serverVersion: 1, serverAttachments: [], serverPinned: false, serverShowPreview: nil,
+            serverDeletedForGoodAt: Dates.early
+        )
     }
 }

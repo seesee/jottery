@@ -72,7 +72,7 @@ struct ChangePasswordView: View {
             }
             .onAppear {
                 keepsKey = appState.passwordChangeKeepsKey
-                isSealed = (try? appState.syncRepo?.isJoined()) == true
+                isSealed = appState.account.isJoined
                 // A joining can have found out meanwhile that the account has another
                 appState.account.showPassword()
             }

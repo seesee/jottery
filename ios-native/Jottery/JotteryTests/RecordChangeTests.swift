@@ -87,7 +87,7 @@ struct UnjoinedChangeTests {
             edit.content = "waited"
 
             #expect(try vault.notes.saveWaitingEdit(
-                edit, baseHash: base, heldAt: "2026-01-04T00:00:00.000Z", historyOnly: only, key: key))
+                edit, baseHash: base, heldAt: "2026-01-04T00:00:00.000Z", historyOnly: only, key: key) == .inHistory)
 
             #expect(try vault.note(asStored: noteId) == before)
             #expect(try vault.storedVersions() == ["local 3 2026-01-04T00:00:00.000Z pre-overwrite new<own: waited"])
@@ -107,7 +107,7 @@ struct UnjoinedChangeTests {
                 if changed { try vault.set("content = ?", [try ChangeVault.sealed("newer")]) }
 
                 #expect(try vault.notes.saveWaitingEdit(
-                    edit, baseHash: before, base: base, heldAt: "2026-01-04T00:00:00.000Z", historyOnly: false, key: key))
+                    edit, baseHash: before, base: base, heldAt: "2026-01-04T00:00:00.000Z", historyOnly: false, key: key) == (changed ? .inHistory : .inNote))
 
                 let what = Comment(rawValue: "\(before ?? "none"), \(now ?? "none"), changed: \(changed)")
                 #expect(try vault.note().content == (changed ? "newer" : "waited"), what)
