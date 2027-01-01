@@ -14,6 +14,11 @@ on:
 permissions:
   contents: read
 
+# A push to a pull request ends the run for the commit before it
+concurrency:
+  group: tui-tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # One leg for each set of features a release is built with, so that none of them is
   # compiled for the first time while cutting a release:
