@@ -104,6 +104,8 @@ class NoImage {
   set src(_: string) { queueMicrotask(() => this.onerror?.()); }
 }
 
+const addText = (all: Map<string, string>, id: string, text: string) => all.set(id, `${all.get(id) ?? ''}\n${text}`);
+
 interface Editor {
   session: EditorSession;
   queue: SaveQueue;
@@ -591,7 +593,8 @@ export class Household {
       await this.leaveEditor();
       const note = this.chance(0.7) ? await this.editable() : undefined;
       const text = this.text();
-      text.isImported = true;
+      // Joined, or merged, it is a change of now, which no earlier deletion wins over
+      text.isImported = strategy === 'replace' && !await this.isIn();
       const at = new Date(this.clock - this.below(60) * DAY).toISOString();
       const data = {
         version: '1.0', exportDate: at,
@@ -1097,11 +1100,11 @@ export class Household {
     await this.use(device);
     for (const typed of this.typed) {
       if (here.includes(typed.mark) && !elsewhere.includes(typed.mark)) typed.isLeft = true;
-      if (historyHere.includes(typed.mark) && !history.includes(typed.mark)) {
-        typed.isHistoryLeft = true;
-        // It may be in the note still, as one that no history had
-        typed.inHistoryOf.clear();
-      }
+      const has = (text: string | undefined) => !!text?.includes(typed.mark);
+      if (![...historyHere.values()].some(has)) continue;
+      // It may be in the note still, as one that no history had, or in the history of another
+      for (const id of typed.inHistoryOf) if (has(historyHere.get(id)) && !has(history.get(id))) typed.inHistoryOf.delete(id);
+      if (![...history.values()].some(has)) typed.isHistoryLeft = true;
     }
     for (const id of stored) if (!files.has(id)) this.leftFiles.add(id);
   }
@@ -1246,7 +1249,7 @@ export class Household {
   /** Those that are nowhere, and should be somewhere */
   async lostTexts(): Promise<string[]> {
     const texts = await this.everyText();
-    const history = await this.everyHistory();
+    const history = [...(await this.everyHistory()).values()].join('\n');
     const there = await this.onServer();
     const lost: string[] = [];
     for (const typed of this.typed) {
@@ -1274,7 +1277,10 @@ export class Household {
         // Whether or not all of it had come to the device that deleted it
         // If a third device brings the note back, it has none of the versions that it never got
         const isGone = [...typed.inHistoryOf].every(id => there.get(`note ${id}`)?.type === 'deletion' || (this.deletedAt.get(id) ?? 0) > typed.at);
-        if (isGone && !typed.isTaken) Household.count('an old version that went with a note, unseen by who deleted it');
+        // Whoever deleted it had seen every change of the note, this one too, and may have typed over it
+        const isKnown = [...typed.inHistoryOf].every(id => this.isUnseen.get(id) === false);
+        if (isGone && typed.isTaken && isKnown) Household.count('an old version of somebody else\'s, that went with a note');
+        else if (isGone && !typed.isTaken) Household.count('an old version that went with a note, unseen by who deleted it');
         else lost.push(`${typed.mark}, which was in a history`);
       } else if (typed.overLater) Household.count(`typed over: ${typed.overLater}`);
       else if (!typed.isTypedOver) lost.push(typed.mark);
@@ -1305,19 +1311,24 @@ export class Household {
     return all.join('\n');
   }
 
-  private async historyHere(): Promise<string> {
-    const versions = await getDB().getAll(STORES.NOTE_VERSIONS) as NoteVersion[];
-    return (await Promise.all(versions.map(({ content }) => this.openText(content)))).join('\n');
+  /** All that the history of each note on this device says */
+  private async historyHere(): Promise<Map<string, string>> {
+    const all = new Map<string, string>();
+    for (const { noteId, content } of await getDB().getAll(STORES.NOTE_VERSIONS) as NoteVersion[]) addText(all, noteId, await this.openText(content));
+    return all;
   }
 
-  private async everyHistory(): Promise<string> {
-    const all = await this.onOldServer(this.old?.versions.values() ?? []);
+  /** The same, on any device or at the server */
+  private async everyHistory(): Promise<Map<string, string>> {
+    const all = new Map<string, string>();
+    const old = [...this.old?.versions.values() ?? []];
+    (await this.onOldServer(old)).forEach((text, n) => addText(all, old[n].noteId, text));
     for (const device of this.devices) {
       await this.use(device);
-      all.push(await this.historyHere());
+      for (const [id, text] of await this.historyHere()) addText(all, id, text);
     }
-    for (const body of (await this.onServer()).values()) if (body.type === 'version') all.push(body.content);
-    return all.join('\n');
+    for (const body of (await this.onServer()).values()) if (body.type === 'version') addText(all, body.noteId, body.content);
+    return all;
   }
 
   /** What the server holds, opened, by `kind id` */
