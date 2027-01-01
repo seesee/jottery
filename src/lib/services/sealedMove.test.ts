@@ -26,6 +26,7 @@ import { join } from './sealedJoin';
 import { giveUpMove, runMove, type MoveOptions, type MoveOutcome, type MoveProgress } from './sealedMove';
 import { discardMove, nameRows, settleRows, storeRows } from './sealedMoveRecord';
 import { syncSealed } from './sealedSync';
+import * as sealedVault from './sealedVault';
 import { checkServerPassword, keepCommitText, ownConnection, type CommitText } from './sealedVault';
 import { alone } from './syncLock';
 import { moveItemKey, putMoveIn, syncRepository } from './syncRepository';
@@ -1414,6 +1415,35 @@ describe('the person', () => {
       world.server.before = world.server.after = undefined;
       if (moveId) expect(await upgrade()).toMatchObject(done);
       expect(await syncRepository.getMove()).toBeUndefined();
+    });
+
+    const switchOff = async () => { await syncRepository.updateMetadata({ syncEnabled: false }); };
+    it.each<[string, boolean, (person: AbortController) => void | Promise<void>, object]>([
+      ['but is, if it is stopped right before the only one is sent', false, person => person.abort(), { reason: 'cancelled' }],
+      ['but is, if sync is switched off right before the only one is sent', false, switchOff, { reason: 'left' }],
+      ['if it is stopped right before the next one is sent, after one without an answer', true, person => person.abort(), { reason: 'cancelled', mayBeDone: true }],
+      ['if sync is switched off right before the next one is sent, after one without an answer', true, switchOff, { reason: 'left', mayBeDone: true }],
+    ])('%s', async (_what, hasLost, act, outcome) => {
+      const person = new AbortController();
+      let kept = 0;
+      const keep = sealedVault.keepCommitText;
+      const keeping = vi.spyOn(sealedVault, 'keepCommitText').mockImplementation(async (...args) => {
+        const isKept = await keep(...args);
+        if (++kept === (hasLost ? 2 : 1)) await act(person);
+        return isKept;
+      });
+      // The first is lost, and the second refused for something that it goes on after
+      if (hasLost) {
+        let commits = 0;
+        world.server.before = async request => !isCommit(request) ? undefined : ++commits === 1 ? answer(500) : answer(409, 'copy_changed');
+      }
+      expect(await upgrade({ signal: person.signal })).toEqual({ state: 'stopped', ...outcome });
+      expect(count(world, isCommit)).toBe(hasLost ? 2 : 0);
+      expect((await syncRepository.getMove())?.isCommitSent).toBe(hasLost ? true : undefined);
+      keeping.mockRestore();
+      world.server.before = undefined;
+      await syncRepository.updateMetadata({ syncEnabled: true });
+      expect(await upgrade()).toMatchObject(done);
     });
 
     it('but is, once the server has refused the only one that was sent', async () => {

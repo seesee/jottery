@@ -649,18 +649,25 @@ async function carryOut(run: Moving): Promise<Result> {
 
     const { wrappedKey } = await textFor(run);
     const { moveId, keys: { keyId } } = run.pending;
-    if (run.options.signal?.aborted) throw new SealedSyncError('cancelled');
-    await requireSyncOn(run.asker);
-    run.commits.isOpen = true;
+    let isSent = false;
     try {
-      await patiently(run, () => commitMove(run.asker.server, {
-        moveId, keyId, wrappedKey, keyUpdatedAt: run.present!.keyUpdatedAt, items: copy.items, blobs: copy.blobs, readUpTo: run.cursor,
-        leftBehind: namesIn(left.map(([name]) => name)),
-      }).catch((error: unknown) => {
-        if (!isRefusal(error)) run.commits.isLost = true;
-        throw error;
-      }));
+      if (run.options.signal?.aborted) throw new SealedSyncError('cancelled');
+      await patiently(run, () => {
+        isSent = run.commits.isOpen = true;
+        return commitMove(run.asker.server, {
+          moveId, keyId, wrappedKey, keyUpdatedAt: run.present!.keyUpdatedAt, items: copy.items, blobs: copy.blobs, readUpTo: run.cursor,
+          leftBehind: namesIn(left.map(([name]) => name)),
+        }).catch((error: unknown) => {
+          if (!isRefusal(error)) run.commits.isLost = true;
+          throw error;
+        });
+      });
     } catch (error) {
+      if (!isSent) {
+        // It was noted before it was sent, as it has to be, and then never was. If that can't be taken back, it stays in doubt
+        await settleCommit(run, run.pending.wrappedPendingKey).catch(() => {});
+        throw error;
+      }
       if (!isRefusal(error)) return afterLostCommit(run, error, left.length);
       await settleCommit(run, run.pending.wrappedPendingKey);
       switch (error.reason) {
