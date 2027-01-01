@@ -8,11 +8,11 @@ import rules from '../../../docs/sync-rules-fixture.json';
 import { quickPasswords } from '../../test/movingVault';
 import { hash, oldNote, oldVault, putRows, reopen, wrappedFor } from '../../test/oldVault';
 import { caseBodies, type SameNoteCase } from '../../test/sameNote';
-import { closeVault, EARLIER, encrypt, ID, noteBody, NOW, sealed, serverBody, synced, textsOnServer, token, type JoinedVault } from '../../test/sealedVault';
+import { closeVault, EARLIER, encrypt, ID, noteBody, NOW, sealed, sealedDeletion, serverBody, synced, textsOnServer, token, type JoinedVault } from '../../test/sealedVault';
 import { OTHER_KEY_ID, OTHER_SYNC_KEY, PASSWORD } from '../../test/secrets';
 import type { Note, NoteSyncMetadata, SealedDevice } from '../types';
 import { apartFrom } from './chain';
-import { raiseConflictWithStoredNote, resolveKeepMine } from './conflictService';
+import { asServerSide, conflictState, raiseConflictWithStoredNote, resolveKeepMine } from './conflictService';
 import { cryptoService } from './crypto';
 import { getDB, STORES } from './db';
 import { requireMasterKey } from './keyManager';
@@ -72,6 +72,8 @@ describe('through the store', () => {
     expect([own.contentHash, ...own.hashChain!]).not.toContain(conflictData!.serverContentHash);
     expect(await serverBody(vault, 'note', ID(1))).toMatchObject({ content: other, deleted: !!theirs.deleted });
   }
+  /** How many files each version has, that the note's history holds */
+  const filesInHistory = async () => (await getDB().getAllFromIndex(STORES.NOTE_VERSIONS, 'noteId', ID(1))).map(({ attachments }) => attachments.length);
   const pullAll = async () => {
     await getDB().put(STORES.SEALED_SYNC, { ...await getDB().get(STORES.SEALED_SYNC, 'device') as SealedDevice, cursor: '', lastFullPull: undefined } as never, 'device');
     await synced(vault);
@@ -144,6 +146,36 @@ describe('through the store', () => {
       if (theirs.attachments) expect(history.map(({ attachments }) => attachments.length)).toContain(1);
     });
 
+    // Another device had what this one has, under the token of both, so it never knew the other side
+    const wentOn = (content = 'like mine, later') => there({ content }, [token('T2'), T, P]);
+    it.each<[string, () => Promise<unknown>]>([
+      ['after this device joined', async () => { await joined(); await wentOn(); await synced(vault); }],
+      ['before this device joins', async () => { await wentOn(); await joined(); }],
+      ['and this device then joins again', async () => { await joined(); await replaceKey({}, [token('T2'), T, P], 'like mine, later'); await joined(); }],
+    ])('goes on with what another device made of this side, %s, and the other one\'s file isn\'t gone without a trace', async (_when, arrive) => {
+      await arrive();
+      await waits({}, { other: 'like mine, later' });
+      expect(await filesInHistory()).toEqual(theirs.attachments ? [1] : []);
+      await pullAll();
+      expect(await filesInHistory()).toEqual(theirs.attachments ? [1] : []);
+    });
+
+    it('nor as the server comes to have this side on top of that token', async () => {
+      await joined();
+      await there({}, [token('like mine'), T, P]);
+      await synced(vault);
+      expect(isInConflict(await state())).toBe(false);
+      expect(await filesInHistory()).toEqual(theirs.attachments ? [1] : []);
+    });
+
+    it('nor as another device deletes the note on top of that token', async () => {
+      await joined();
+      vault.server.plant(vault.account, await sealedDeletion(vault.keys, ID(1), [token('D'), T, P]));
+      await synced(vault);
+      expect((await state()).conflictData).toMatchObject({ serverContentHash: token('D'), serverDeletedAt: expect.any(String) });
+      expect(await filesInHistory()).toEqual(theirs.attachments ? [1] : []);
+    });
+
     it.each([
       ['answered once joined', async () => { await joined(); await resolveKeepMine(ID(1)); }],
       ['answered once joined, and the app is closed', async () => { await joined(); await resolveKeepMine(ID(1)); await reopen(); }],
@@ -157,6 +189,31 @@ describe('through the store', () => {
       expect(await serverBody(vault, 'note', ID(1))).toMatchObject({ content: 'text', deleted: false });
       expect((await serverBody(vault, 'note', ID(1)))!.hashChain).toContain(T);
     });
+  });
+
+  it.each(rules.casesOfReplacedSide.map(given => [given.name, given] as const))('the shared case of a side that is replaced: %s', async (_name, given) => {
+    await joined();
+    const chainOf = (names: string[]) => names.map(name => token(name));
+    const text = given.contentsIn === 'note' ? 'mine' : 'the other side';
+    const mine = await oldNote(1, { text: 'mine', needsSync: true });
+    await putRows({ notes: [{ ...mine, contentHash: token('mine'), parentHash: token('t1'), hashChain: chainOf(['mine', 't1']) }] });
+    await getDB().put(STORES.SYNC_METADATA, {
+      noteId: ID(1), syncedAt: EARLIER, syncHash: '', serverVersion: 1, tokenOfTwo: given.stoodForTwo ? token(given.otherSide) : undefined,
+      ...conflictState(ID(1), await asServerSide({ ...mine, content: await encrypt(text), deleted: true, deletedAt: NOW, contentHash: token(given.otherSide), hashChain: chainOf([given.otherSide, 't1']) }, requireMasterKey(), true)),
+    } as NoteSyncMetadata, `note:${ID(1)}`);
+    if (given.contentsIn === 'history') {
+      await getDB().put(STORES.NOTE_VERSIONS, {
+        versionKey: ID(70), noteId: ID(1), version: 1, createdAt: EARLIER, syncedAt: EARLIER, content: await encrypt(text), tags: mine.tags, attachments: [],
+        syntaxLanguage: mine.syntaxLanguage, wordWrap: mine.wordWrap, reason: 'sync', contentHash: token('v'),
+      });
+    }
+    await there({ content: given.contentsIn === 'remote' ? text : 'the server\'s' }, chainOf(given.remote.chain));
+    await synced(vault);
+
+    expect(await open((await state()).conflictData!.serverContent)).toBe(given.contentsIn === 'remote' ? text : 'the server\'s');
+    const versions = await getDB().getAllFromIndex(STORES.NOTE_VERSIONS, 'noteId', ID(1));
+    expect(await Promise.all(versions.map(({ content }) => open(content)))).toEqual(given.isKept || given.contentsIn === 'history' ? [text] : []);
+    if (given.isKept && given.remote.chain.includes(given.otherSide)) expect(chainOf(given.remote.chain)).not.toContain(versions[0].contentHash);
   });
 
   it('a conflict of version 1 whose sides don\'t differ is none once this device has joined', async () => {

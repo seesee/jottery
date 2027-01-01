@@ -43,8 +43,10 @@ const conflictOf = ({ state }: HeldNote): ConflictData | undefined => isInConfli
 /**
  * The other side of a conflict that is about to be replaced, or to end without anybody being
  * asked, for the note's history. Nothing if the server's copy was built on it: another device
- * then knew it. Nor if that is the server's copy, as long as the token stands for the same there:
- * in an account that was emptied and filled again it can be what another device had under it.
+ * then knew it. But its token can have stood for something else there, and proves nothing then:
+ * - It once stood for this side too, and another device may have gone on from that.
+ * - In an account that was emptied and filled again, another device had something else under it.
+ * Such a side is kept unless its contents are somewhere already, and under a token of its own.
  * @param theirs - The server's copy, if it is a note
  */
 export async function lostSide(run: SealedRun, { note, state }: HeldNote, remoteChain: string[], theirs?: NoteBody): Promise<Note[]> {
@@ -52,14 +54,19 @@ export async function lostSide(run: SealedRun, { note, state }: HeldNote, remote
   if (!note || !conflict) return [];
   // One from before this device joined has a text whatever became of the note
   const isWhole = conflict.serverCreatedAt !== undefined;
-  const copy = () => serverCopyForHistory(note, conflict, requireMasterKey(), isWhole);
-  if (!conflict.serverContentHash || !remoteChain.includes(conflict.serverContentHash)) return copy();
-  if (!theirs || theirs.contentHash !== conflict.serverContentHash) return [];
-  const [side] = await copy();
-  const held = side && await ownBody(run, side);
+  const sides = () => serverCopyForHistory(note, conflict, requireMasterKey(), isWhole);
+  const token = conflict.serverContentHash;
+  if (!token || !remoteChain.includes(token)) return sides();
+  if (state?.tokenOfTwo !== token && theirs?.contentHash !== token) return [];
+
+  const [side] = await sides();
+  const body = side && await ownBody(run, side);
+  if (!body) return side ? [{ ...side, contentHash: newToken() }] : [];
   // Version 1's says nothing of a colour, nor of fields that this client doesn't know
-  const compared = (body: NoteBody) => contentsOf(isWhole ? body : { ...body, color: undefined, extra: {} });
-  return held && compared(held) !== compared(theirs) ? [{ ...side, contentHash: newToken() }] : [];
+  const compared = (one: NoteBody | VersionBody) => contentsOf(isWhole ? one : { ...one, color: undefined, extra: {} });
+  const mine = await ownBody(run, note);
+  const isElsewhere = [mine, theirs].some(other => other && compared(other) === compared(body)) || await isInHistory(run, note.id, body, compared);
+  return isElsewhere ? [] : [{ ...side, contentHash: newToken() }];
 }
 
 /** What a note's history keeps of a state, and so what would be lost with it */
@@ -85,11 +92,11 @@ async function readBack<Own extends NoteBody | VersionBody>(make: () => Promise<
 }
 
 /** Whether a note's history holds the same as a body, however it is encrypted there */
-async function isInHistory(run: SealedRun, id: string, body: NoteBody): Promise<boolean> {
-  const wanted = contentsOf(body);
+async function isInHistory(run: SealedRun, id: string, body: NoteBody, compared: (body: NoteBody | VersionBody) => string = contentsOf): Promise<boolean> {
+  const wanted = compared(body);
   for (const version of await getDB().getAllFromIndex(STORES.NOTE_VERSIONS, 'noteId', id)) {
     const held = await readBack(() => bodyOfVersion(version, run.keys));
-    if (held && contentsOf(held) === wanted) return true;
+    if (held && compared(held) === wanted) return true;
   }
   return false;
 }

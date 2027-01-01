@@ -59,6 +59,12 @@ export interface NoteSyncMetadata {
   lastSyncStatus: 'synced' | 'pending' | 'conflict' | 'error';
   errorMessage?: string;
   conflictData?: ConflictData;    // Server version data when in conflict
+  /**
+   * The token that once stood for both sides of a conflict, which is why this side got another.
+   * It proves nothing of the other side then (docs/sync-rules-fixture.json, casesOfReplacedSide).
+   * It isn't in `conflictData`, as joining ends a conflict and may raise it again.
+   */
+  tokenOfTwo?: string;
   /** Attachments of this note the server already has, so their blobs needn't be sent again */
   uploadedAttachmentIds?: string[];
   /**

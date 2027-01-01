@@ -63,13 +63,21 @@ async function preparedMarks(run: SealedRun, kind: 'note' | 'search', item: Note
 export async function prepare(run: SealedRun): Promise<void> {
   await changeEach(run, await noteIdsOf(run), noteIn, async ({ note, state }) => {
     if (!note) return undefined;
-    const marks = await preparedMarks(run, 'note', note, isChanged(note, state), acceptedTokenOf(note, state), isInConflict(state) ? state?.conflictData : undefined);
+    const conflict = isInConflict(state) ? state?.conflictData : undefined;
+    const marks = await preparedMarks(run, 'note', note, isChanged(note, state), acceptedTokenOf(note, state), conflict);
+    const theirs = conflict?.serverContentHash;
+    const tokenOfTwo = isRealToken(theirs) && [note.contentHash, ...storedTokens(note.hashChain)].includes(theirs) ? theirs : undefined;
     // Some releases left that on a note that was taken out of the bin again
     const isHeld = !!note.deletionHeld && note.deleted;
     if (!marks && isHeld === !!note.deletionHeld) return undefined;
     // That was told by the hashes, of which one is another now
     const onlyBinned = !isInConflict(state) && isChanged(note) && (note.onlyBinned || isOnlyBinned(note));
-    return { write: tx => putNote(tx, { ...note, ...marks, onlyBinned, deletionHeld: isHeld || undefined }) };
+    return {
+      write: async tx => {
+        await putNote(tx, { ...note, ...marks, onlyBinned, deletionHeld: isHeld || undefined });
+        if (tokenOfTwo) await updateNoteStateIn(tx, note.id, { tokenOfTwo });
+      },
+    };
   });
   await changeEach(run, await searchIdsOf(run), searchIn, async ({ search }) => {
     const marks = search && await preparedMarks(run, 'search', search, isChanged(search), acceptedTokenOf(search));
