@@ -49,7 +49,21 @@ impl Run<'_> {
     /// it is stored.
     pub fn report_unverified(&mut self, kind: ItemKind, id: &str, rev: Option<&str>, reason: &str) -> Result<()> {
         (self.log)(&format!("Sealed sync - {} {id} can't be verified: {reason}", kind.as_str()));
-        self.store(|run| run.sealed().report_unverified(kind, id, rev, reason))
+        self.store(|run| {
+            if !run.sealed().report_unverified(kind, id, rev, reason)? {
+                // Found out again by each sync
+                run.outcome.unrecorded += 1;
+            }
+            Ok(())
+        })
+    }
+
+    /// The same of what a pull brought, in the caller's transaction.
+    pub fn record_unverified(&self, kind: ItemKind, id: &str, rev: Option<&str>, reason: &str) -> Result<()> {
+        if !self.sealed().report_unverified(kind, id, rev, reason)? {
+            self.sealed().count_unrecorded()?;
+        }
+        Ok(())
     }
 
     /// The same of an answer to a push. The item isn't pushed again in this sync.
@@ -143,7 +157,10 @@ impl Run<'_> {
             }
         }
 
-        (self.outcome.held_back, self.outcome.unverified) = self.read(|| Ok((sealed.held_back()?, sealed.unverified()?)))?;
+        let unrecorded;
+        (self.outcome.held_back, self.outcome.unverified, unrecorded) =
+            self.read(|| Ok((sealed.held_back()?, sealed.unverified()?, sealed.unrecorded()?)))?;
+        self.outcome.unrecorded += unrecorded;
         Ok(())
     }
 

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -185,10 +187,14 @@ impl<'a> SyncRepository<'a> {
     }
 
     /// Clear all sync metadata (for re-registration), and leave a sealed account. A conflict
-    /// goes with it, and can be all that says its note is unsent, so that gets marked.
-    pub fn clear_all(&self) -> Result<()> {
+    /// goes with it, and can be all that says its note is unsent, so that gets marked. Nobody has chosen,
+    /// so the note doesn't pass for one that was built on the other side.
+    /// `key`: the vault's, as such a side can have to go into the history
+    pub fn clear_all(&self, key: &[u8; 32]) -> Result<()> {
         atomically(self.conn, || {
-            SealedSyncRepository::new(self.conn).leave()?;
+            let sealed = SealedSyncRepository::new(self.conn);
+            sealed.part_open_conflicts(key)?;
+            sealed.leave()?;
             self.conn.execute(
                 "UPDATE notes SET needs_sync = 1
                  WHERE id IN (SELECT note_id FROM note_sync_metadata WHERE last_sync_status = 'conflict')",
@@ -266,6 +272,17 @@ impl<'a> SyncRepository<'a> {
             params![note_id],
         )?;
         Ok(())
+    }
+
+    /// The notes that wait in a conflict, with its other side where that can be read. Nothing else of
+    /// what is stored beside it has to be readable.
+    pub fn open_conflicts(&self) -> Result<HashMap<String, Option<ConflictData>>> {
+        let mut stmt = self.conn.prepare("SELECT note_id, conflict_data FROM note_sync_metadata WHERE last_sync_status = 'conflict'")?;
+        let conflicts = stmt.query_map([], |row| {
+            let conflict = row.get::<_, Option<String>>(1)?.and_then(|json| serde_json::from_str(&json).ok());
+            Ok((row.get(0)?, conflict))
+        })?;
+        Ok(conflicts.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Get all notes with conflict status
@@ -356,8 +373,13 @@ mod tests {
             note.id
         }).collect();
         sync.set_conflict(&ids[0], &serde_json::from_str(TODAYS_CONFLICT).unwrap()).unwrap();
+        // This side wasn't built on the other, so its place stays as it is
+        let place = || notes.stored_standing(&ids[0]).unwrap().map(|(standing, ..)| (standing.content_hash, standing.hash_chain));
+        let before = place();
 
-        sync.clear_all().unwrap();
+        sync.clear_all(&key).unwrap();
+
+        assert_eq!(place(), before);
 
         assert!(sync.get_conflict_note_ids().unwrap().is_empty());
         let pending: Vec<String> = notes.get_pending(&key).unwrap().notes.into_iter().map(|note| note.id).collect();

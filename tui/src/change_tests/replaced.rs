@@ -15,7 +15,7 @@ use crate::models::Note;
 use crate::repository::note_version::VersionReason;
 
 fn back_up(vault: &Vault) -> BackupData {
-    crate::vault::store_local_envelope(vault.conn(), &CryptoService::new(), "the notes password", &vault.key).unwrap();
+    crate::vault::store_local_envelope(vault.conn(), &CryptoService::new(), &crate::test_support::made_up(), &vault.key).unwrap();
     create_backup(vault.app.db.as_ref().unwrap(), &vault.key, None).unwrap()
 }
 

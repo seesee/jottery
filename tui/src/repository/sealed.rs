@@ -2,8 +2,8 @@
 //! has pulled, deletions as revisions, and what couldn't be read or wasn't accepted. A
 //! note's, version's or search's own part is in its own row.
 //!
-//! docs/sync-protocol.md describes the account. The state is only stored here: nothing
-//! joins, so nothing in this file changes what an account of today does.
+//! docs/sync-protocol.md describes the account. An account of today has nothing here, and nothing in
+//! this file changes what becomes of it. `joining` is about the rows of a device that changes over.
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
@@ -23,6 +23,10 @@ use crate::sealed_body::token_date;
 pub const NO_HEAD: &str = "noHead";
 /// The server refused an item for a state that it was told the item is built on
 pub const CONTRADICTION: &str = "contradiction";
+
+/// How many items that can't be verified are recorded. A server can make up any number of them,
+/// and nobody reads more
+const MAX_UNVERIFIED: i64 = 1_000;
 
 /// What a record is about, by the protocol's name for it. Files have no kind there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -207,10 +211,15 @@ impl<'a> SealedSyncRepository<'a> {
 
     /// Hold an account's sync key, encrypted under the vault's own. Whatever was known about
     /// another key or generation goes, the cursor included, so the next pull is a full one.
-    /// No version or file counts as sent any more, as none has been sent under this key.
+    /// No version or file counts as sent any more, as none has been sent under this key. A pending
+    /// key has either become this one or lost its purpose.
     ///
-    /// Only for `sealed_sync::join_account`, which makes sure that no sync runs.
-    pub fn join(&self, sync_key: &[u8; 32], generation: u64, key_id: &str, local_key: &[u8; 32]) -> Result<()> {
+    /// `key_updated_at` is the time of the wrapped key that it came from, if that is known.
+    ///
+    /// Only for `sealed_sync::join`, which makes sure that no sync runs.
+    pub fn join(
+        &self, sync_key: &[u8; 32], generation: u64, key_id: &str, key_updated_at: Option<&str>, local_key: &[u8; 32],
+    ) -> Result<()> {
         if SyncKeys::derive(sync_key).key_id() != key_id {
             bail!("The key id isn't that of the sync key");
         }
@@ -218,9 +227,13 @@ impl<'a> SealedSyncRepository<'a> {
 
         atomically(self.conn, || {
             self.conn.execute(
-                "INSERT OR REPLACE INTO sealed_sync (id, sync_key, generation, key_id) VALUES (1, ?1, ?2, ?3)",
-                params![stored, i64::try_from(generation)?, key_id],
+                "INSERT OR REPLACE INTO sealed_sync (id, sync_key, generation, key_id, key_updated_at) VALUES (1, ?1, ?2, ?3, ?4)",
+                params![stored, i64::try_from(generation)?, key_id, key_updated_at],
             )?;
+            self.turn_to_joined_key(key_updated_at)?;
+            if let Some(user_id) = self.user_id()? {
+                self.see_joined(&user_id, generation)?;
+            }
             self.forget_what_was_sent()?;
             self.forget_problems()
         })
@@ -228,15 +241,20 @@ impl<'a> SealedSyncRepository<'a> {
 
     /// Forget the sync key and everything about its account, in the caller's transaction if
     /// there is one. Notes, versions and searches keep all they have, their tokens and
-    /// chains included, so that joining again builds on them.
+    /// chains included, so that joining again builds on them. The highest generation seen stays.
     ///
-    /// A device that hasn't joined has nothing to forget, and keeps what it always kept.
+    /// A device that hasn't joined has nothing to forget but a key it was going to give the
+    /// account, and keeps what it always kept.
     pub fn leave(&self) -> Result<()> {
         atomically(self.conn, || {
-            if self.conn.execute("DELETE FROM sealed_sync", [])? == 0 {
+            let has_joined = self.conn.execute("DELETE FROM sealed_sync", [])? > 0;
+            self.forget_keys()?;
+            if !has_joined {
                 return Ok(());
             }
             self.forget_problems()?;
+            // With version 1 an edit can leave the token as it is, so that says nothing any more
+            self.forget_only_missing()?;
             // What the server had is a record of that server. The rest is still to be sent
             self.conn.execute("DELETE FROM note_deletions WHERE synced = 1", [])?;
             self.forget_what_was_sent()
@@ -316,7 +334,8 @@ impl<'a> SealedSyncRepository<'a> {
     /// Pull everything again from the beginning. What can't be verified is found again on the
     /// way, but for what the user chose to put this device's copy over.
     pub fn begin_full_pull(&self) -> Result<()> {
-        self.conn.execute("UPDATE sealed_sync SET cursor = NULL, pulling_all = 1, full_pulls = full_pulls + 1", [])?;
+        self.conn.execute("UPDATE sealed_sync SET cursor = NULL, pulling_all = 1, full_pulls = full_pulls + 1, unrecorded = 0", [])?;
+        self.forget_brought()?;
         self.conn.execute(
             "DELETE FROM unverified_items WHERE replaced = 0 AND reason NOT IN (?1, ?2)",
             params![NO_HEAD, CONTRADICTION],
@@ -370,16 +389,30 @@ impl<'a> SealedSyncRepository<'a> {
 
     /// Record an item that couldn't be verified. A sync can still be running when the user
     /// disconnects, so nothing is recorded once this device has left. What the user chose to do
-    /// about this very revision stays chosen.
-    pub fn report_unverified(&self, kind: ItemKind, id: &str, rev: Option<&str>, reason: &str) -> Result<()> {
-        self.conn.execute(
+    /// about this very revision stays chosen. False if there was no room for it.
+    pub fn report_unverified(&self, kind: ItemKind, id: &str, rev: Option<&str>, reason: &str) -> Result<bool> {
+        let recorded = self.conn.execute(
             "INSERT INTO unverified_items (kind, id, rev, reason)
              SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM sealed_sync)
+                AND (EXISTS (SELECT 1 FROM unverified_items WHERE kind = ?1 AND id = ?2)
+                    OR (SELECT COUNT(*) FROM unverified_items) < ?5)
              ON CONFLICT (kind, id) DO UPDATE SET
                 replaced = CASE WHEN rev IS excluded.rev THEN replaced ELSE 0 END, rev = excluded.rev, reason = excluded.reason",
-            params![kind.as_str(), id, rev, reason],
+            params![kind.as_str(), id, rev, reason, MAX_UNVERIFIED],
         )?;
+        Ok(recorded > 0)
+    }
+
+    /// Count one that a pull brought and that there was no room for. The next pull won't bring it
+    /// again, so the number stays until everything is pulled anew.
+    pub fn count_unrecorded(&self) -> Result<()> {
+        self.conn.execute("UPDATE sealed_sync SET unrecorded = unrecorded + 1", [])?;
         Ok(())
+    }
+
+    pub fn unrecorded(&self) -> Result<usize> {
+        let count: Option<u32> = self.conn.query_row("SELECT unrecorded FROM sealed_sync", [], |row| row.get(0)).optional()?;
+        Ok(count.unwrap_or(0) as usize)
     }
 
     /// Which note a version that couldn't be verified is of, as the server says
@@ -562,7 +595,7 @@ mod tests {
     fn join(repo: &SealedSyncRepository<'_>, local_key: &[u8; 32]) -> Zeroizing<[u8; 32]> {
         let sync_key = generate_sync_key();
         let key_id = SyncKeys::derive(&sync_key).key_id().to_string();
-        repo.join(&sync_key, GENERATION, &key_id, local_key).unwrap();
+        repo.join(&sync_key, GENERATION, &key_id, None, local_key).unwrap();
         sync_key
     }
 
@@ -651,7 +684,7 @@ mod tests {
         let (db, key) = database();
         let repo = SealedSyncRepository::new(db.connection());
 
-        assert!(repo.join(&generate_sync_key(), GENERATION, "another", &key).is_err());
+        assert!(repo.join(&generate_sync_key(), GENERATION, "another", None, &key).is_err());
 
         assert!(!repo.is_joined().unwrap());
     }
@@ -827,7 +860,7 @@ mod tests {
         let sync = SyncRepository::new(db.connection());
 
         join(&repo, &key);
-        sync.clear_all().unwrap();
+        sync.clear_all(&key).unwrap();
         assert!(!repo.is_joined().unwrap());
 
         join(&repo, &key);

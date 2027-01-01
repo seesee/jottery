@@ -51,8 +51,8 @@ impl Household {
     pub fn act(self: &Rc<Self>, home: &Rc<Home>) {
         match self.throw(24) {
             0 => self.kill(home),
-            1 if self.throw(2) == 0 => self.lose(home),
-            2 | 3 => self.close_elsewhere(home),
+            1 if self.throw(2) == 0 => self.see_changes(|| self.lose(home)),
+            2 | 3 => self.see_changes(|| self.close_elsewhere(home)),
             _ => self.act_but_sync(home),
         }
     }
@@ -60,6 +60,10 @@ impl Household {
     /// What can be done during a sync too
     pub fn act_but_sync(self: &Rc<Self>, home: &Rc<Home>) {
         self.count("acts");
+        self.see_changes(|| self.act_here(home));
+    }
+
+    fn act_here(self: &Rc<Self>, home: &Rc<Home>) {
         if home.is_note_open() {
             return match self.throw(5) {
                 0..=2 => self.type_text(home),
@@ -254,7 +258,9 @@ impl Household {
             attachments::remove_attachment_from_current_note(&mut vault.app).unwrap();
         });
         self.count("files taken out");
-        if home.is_syncing.get() && !home.files().contains(&file) && !self.files_there().contains(&file) {
+        // A sync that was cut off can have sent the note without it too
+        let is_named_there = || self.account().note(&note.id).is_some_and(|there| there.attachments.iter().any(|named| named.id == file));
+        if !home.files().contains(&file) && !self.files_there().contains(&file) && (home.is_syncing.get() || is_named_there()) {
             self.texts.borrow_mut().allow_files([file], FileGone::TakenOutWhileSent);
         }
     }
@@ -295,10 +301,15 @@ impl Household {
     fn import(self: &Rc<Self>, home: &Rc<Home>) {
         let known: Vec<String> = home.note_ids().into_iter().chain(self.comebacks.borrow().ever_gone.iter().cloned()).collect();
         let Some(id) = self.pick(&known) else { return };
-        let (_, text) = self.texts.borrow_mut().new_text();
+        let (number, text) = self.texts.borrow_mut().new_text();
         let strategy = [ImportStrategy::Replace, ImportStrategy::Replace, ImportStrategy::Newer, ImportStrategy::Merge][self.throw(4)];
         // Before all else that is dated here, or after it
         let modified = ["2021-01-02T00:00:00Z", "2099-01-02T00:00:00Z"][self.throw(2)];
+        if strategy == ImportStrategy::Replace {
+            // A deletion made before on a device that is still to join counts as the later one then, as in version 1
+            let still_to_join = self.homes().iter().filter(|home| !home.has_joined()).map(|home| home.name.clone()).collect();
+            self.texts.borrow_mut().is_dated(&id, number, modified.parse().unwrap(), still_to_join);
+        }
         let mut file = json!({ "content": text, "tags": ["File"], "pinned": self.throw(2) == 0, "modifiedAt": modified });
         let has_drawing = self.throw(3) == 0;
         if has_drawing {
@@ -368,6 +379,7 @@ impl Household {
             self.say(format!("{} restores a backup", home.name));
             self.count("backups restored");
             restore(home, &saved);
+            home.has_restored.set(true);
             notes::load_notes(&mut home.device.vault.borrow_mut().app).unwrap();
             assert!(home.texts().is_superset(&before), "a restore lost {:?}", before.difference(&home.texts()));
             return;

@@ -1,12 +1,17 @@
 //! Rendering for the settings screen
 
+use std::cell::Cell;
+use std::ops::Range;
+
 use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use rust_i18n::t;
 
 use crate::password_storage::StorageBackendType;
+use crate::ui::account;
 use crate::ui::app::App;
 use crate::ui::rendering::modal::render_confirmation_modal;
 use crate::ui::state::InputMode;
@@ -42,7 +47,7 @@ pub fn render_settings(app: &App, frame: &mut Frame) {
             value
         };
 
-        let prefix = if selected { "→ " } else { "  " };
+        let prefix = if selected { SELECTED } else { "  " };
         let label_style = if selected {
             Style::default().fg(app.color_scheme.title).add_modifier(Modifier::BOLD)
         } else {
@@ -102,6 +107,8 @@ pub fn render_settings(app: &App, frame: &mut Frame) {
         .and_then(|db| crate::repository::NoteRepository::new(db.connection()).count_pending().ok())
         .unwrap_or(0);
 
+    // What the account needs comes before what can be set
+    let mut all_lines = account::rendering::settings_lines(app, size.width.saturating_sub(2));
     let mut settings_text = vec![
         Line::from(vec![
             Span::styled(t!("settings.title"), Style::default().fg(app.color_scheme.title).add_modifier(Modifier::BOLD)),
@@ -181,6 +188,8 @@ pub fn render_settings(app: &App, frame: &mut Frame) {
         settings_text.push(Line::from(format!("  • {}", t!("settings.instructions_force_sync"))));
     }
 
+    settings_text.extend(account::rendering::settings_keys(app));
+
     settings_text.push(Line::from(""));
     settings_text.push(Line::from(vec![
         Span::styled(format!("{}: ", t!("settings.sync")), Style::default().fg(app.color_scheme.title).add_modifier(Modifier::BOLD)),
@@ -204,7 +213,7 @@ pub fn render_settings(app: &App, frame: &mut Frame) {
     }
 
     // Add status and error messages if present
-    let mut all_lines = settings_text;
+    all_lines.append(&mut settings_text);
 
     // Show user portal link if sync endpoint is configured
     if let Some(endpoint) = &app.settings.sync_endpoint {
@@ -214,26 +223,28 @@ pub fn render_settings(app: &App, frame: &mut Frame) {
             Span::styled(format!("{}/user", endpoint), Style::default().fg(app.color_scheme.accent)),
         ]));
     }
-    if let Some(status) = &app.sync_status {
-        all_lines.push(Line::from(""));
-        all_lines.push(Line::from(vec![
-            Span::styled(format!("{}: ", t!("status.synced")), Style::default().fg(app.color_scheme.success).add_modifier(Modifier::BOLD)),
-            Span::styled(status.clone(), Style::default().fg(app.color_scheme.success)),
-        ]));
-    }
-    if let Some(err) = &app.error {
-        all_lines.push(Line::from(""));
-        all_lines.push(Line::from(vec![
-            Span::styled(format!("{}: ", t!("error.generic")), Style::default().fg(app.color_scheme.error).add_modifier(Modifier::BOLD)),
-            Span::styled(err.clone(), Style::default().fg(app.color_scheme.error)),
-        ]));
-    }
 
-    let paragraph = Paragraph::new(all_lines)
-        .block(block)
-        .wrap(Wrap { trim: false });
+    // What is being done and what went wrong stay in sight, whatever is above them
+    let inner = block.inner(size);
+    frame.render_widget(block, size);
+    let messages = Paragraph::new(messages_of(app)).wrap(Wrap { trim: false });
+    let messages_height = (messages.line_count(inner.width) as u16).min(inner.height.saturating_sub(MIN_FIELD_ROWS));
+    let [fields, below] = Layout::vertical([Constraint::Min(0), Constraint::Length(messages_height)]).areas(inner);
+    frame.render_widget(messages, below);
 
-    frame.render_widget(paragraph, size);
+    let rows_of = |lines: &[Line<'_>]| Paragraph::new(lines.to_vec()).wrap(Wrap { trim: false }).line_count(fields.width);
+    let selected = all_lines.iter().position(|line| line.spans.first().is_some_and(|span| span.content == SELECTED)).unwrap_or(0);
+    // The first one brings the heading above it along
+    let above = if app.selected_setting == 0 { 0 } else { rows_of(&all_lines[..selected]) };
+    let below = rows_of(&all_lines[..=selected]);
+    let scroll = app.settings_scroll.to_show(above..below, rows_of(&all_lines), fields.height as usize);
+
+    // Where the next letter goes
+    if matches!(app.input_mode, InputMode::SettingsEdit) && [3, 5, 6].contains(&app.selected_setting) {
+        let x = (all_lines[selected].width() as u16).saturating_sub(1).min(fields.width.saturating_sub(1));
+        frame.set_cursor_position((fields.x + x, fields.y + (below - 1 - scroll) as u16));
+    }
+    frame.render_widget(Paragraph::new(all_lines).wrap(Wrap { trim: false }).scroll((scroll as u16, 0)), fields);
 
     if app.show_disconnect_confirm {
         let conflicts = app.conflict_note_ids.len();
@@ -259,21 +270,53 @@ pub fn render_settings(app: &App, frame: &mut Frame) {
             7,
         );
     }
+}
 
-    // Show cursor when editing text fields
-    if matches!(app.input_mode, InputMode::SettingsEdit) && (app.selected_setting == 3 || app.selected_setting == 5 || app.selected_setting == 6) {
-        // Calculate cursor position based on selected field
-        let line_offset = match app.selected_setting {
-            3 => 5,  // Auto-lock timeout is on line 5
-            5 => 10, // Sync endpoint is on line 10
-            6 => 11, // Auto-sync interval is on line 11
-            _ => 0,
-        };
+/// What marks the selected field
+const SELECTED: &str = "→ ";
+/// So much is always left for the fields
+const MIN_FIELD_ROWS: u16 = 6;
 
-        let cursor_x = 26 + app.setting_input.len() as u16; // After label
-        let cursor_y = line_offset + 1; // +1 for border
+/// What a sync or a change has to say, and what went wrong
+fn messages_of(app: &App) -> Vec<Line<'static>> {
+    let of = |label: String, text: &str, colour| vec![Line::from(""), Line::from(vec![
+        Span::styled(format!("{label}: "), Style::default().fg(colour).add_modifier(Modifier::BOLD)),
+        Span::styled(text.to_string(), Style::default().fg(colour)),
+    ])];
+    let status = app.sync_status.as_ref().filter(|status| Some(*status) != app.error.as_ref());
+    let status = status.map(|status| of(t!("status.synced").to_string(), status, app.color_scheme.success));
+    let error = app.error.as_ref().map(|error| of(t!("error.generic").to_string(), error, app.color_scheme.error));
+    status.into_iter().chain(error).flatten().collect()
+}
 
-        frame.set_cursor_position((cursor_x, cursor_y));
+/// How far the fields are scrolled. It follows the selected one, until the user turns a page
+#[derive(Default)]
+pub struct Scroll {
+    top: Cell<usize>,
+    is_turned: Cell<bool>,
+    page: Cell<usize>,
+}
+
+impl Scroll {
+    pub fn page(&self, pages: isize) {
+        let rows = self.page.get().saturating_sub(2).max(1) as isize;
+        self.top.set(self.top.get().saturating_add_signed(pages * rows));
+        self.is_turned.set(true);
+    }
+
+    pub fn follow(&self) {
+        self.is_turned.set(false);
+    }
+
+    /// The first row to show, of so many, in a window of this height
+    fn to_show(&self, selected: Range<usize>, rows: usize, height: usize) -> usize {
+        let mut top = self.top.get();
+        if !self.is_turned.get() {
+            top = top.max(selected.end.saturating_sub(height)).min(selected.start);
+        }
+        self.page.set(height);
+        self.top.set(top.min(rows.saturating_sub(height)));
+        self.top.get()
     }
 }
 
@@ -296,5 +339,44 @@ mod tests {
             .collect();
 
         assert!(shown.contains(&t!("settings.pending_count", count = 0).to_string()), "{shown}");
+    }
+
+    fn drawn(app: &App, (width, height): (u16, u16)) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| render_settings(app, frame)).unwrap();
+        crate::test_support::text_of(terminal.backend().buffer())
+    }
+
+    /// The end of each, as a message that is cut off is as bad as none
+    #[test]
+    fn what_went_wrong_in_settings_is_seen_in_a_small_window_wherever_the_user_is() {
+        let mut app = App::in_test_folder();
+        app.settings.sync_endpoint = Some("https://notes.example.com".to_string());
+        app.settings.remember_password = true;
+        app.sync_status = Some("Something is being done just now, LAST-OF-STATUS".to_string());
+        app.error = Some(format!("{} LAST-OF-ERROR", "The change of password needs room on the disk. ".repeat(4)));
+        for size in [(80, 24), (100, 30), (160, 50)] {
+            for selected in 0..=8 {
+                app.selected_setting = selected;
+                let shown = drawn(&app, size);
+                for text in ["LAST-OF-STATUS", "LAST-OF-ERROR", "→ "] {
+                    assert!(shown.contains(text), "{size:?}, field {selected}: {text}\n{shown}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_rest_of_settings_can_be_read_in_a_small_window() {
+        let mut app = App::in_test_folder();
+        app.settings.sync_endpoint = Some("https://notes.example.com".to_string());
+        let mut seen = drawn(&app, (80, 24));
+        for _ in 0..3 {
+            app.settings_scroll.page(1);
+            seen.push_str(&drawn(&app, (80, 24)));
+        }
+        assert!(seen.contains("https://notes.example.com/user"), "{seen}");
+        app.settings_scroll.page(-9);
+        assert!(drawn(&app, (80, 24)).contains("→ "));
     }
 }

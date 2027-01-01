@@ -217,6 +217,13 @@ pub fn token_date(text: &str) -> String {
     date(text).map_or_else(|| text.to_string(), |date| date.to_rfc3339_opts(SecondsFormat::Millis, true))
 }
 
+/// Which text of an item's date `token_date` is to be asked about: the server's, if it's known and
+/// still says the date that the row has, or else the row's own.
+pub fn date_for_token<'a>(stored: &'a str, sent: Option<&'a str>) -> &'a str {
+    let at = |text: &str| text.parse::<DateTime<Utc>>().ok();
+    sent.filter(|sent| at(sent).is_some_and(|date| at(stored) == Some(date))).unwrap_or(stored)
+}
+
 /// The nearest that every client takes for the size of a file
 pub fn nearest_size(stored: i64) -> i64 {
     stored.clamp(0, MAX_WHOLE)

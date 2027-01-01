@@ -4,33 +4,40 @@
 use std::collections::BTreeSet;
 
 use super::device::{id, long_ago, version_body, Account, Device};
-use crate::backup::{create_backup, restore_backup, BackupData, RestoreKeys};
+use super::joining::vault::{join, old_device};
+use crate::backup::{create_backup, restore_backup, BackupData, RestoreKeys, RestoreSummary};
 use crate::change_tests::vault::{token, Choice, Vault};
 use crate::crypto::CryptoService;
 use crate::models::Note;
 use crate::repository::note_version::VersionReason;
+use crate::repository::sealed::ItemKind;
 use crate::repository::SavedSearchRepository;
 
-struct Saved {
+pub struct Saved {
     data: BackupData,
     key: [u8; 32],
 }
 
-fn back_up(device: &Device) -> Saved {
-    crate::vault::store_local_envelope(device.conn(), &CryptoService::new(), "the notes password", &device.key).unwrap();
+pub fn back_up(device: &Device) -> Saved {
+    crate::vault::store_local_envelope(device.conn(), &CryptoService::new(), &crate::test_support::made_up(), &device.key).unwrap();
     let vault = device.vault.borrow();
     Saved { data: create_backup(vault.app.db.as_ref().unwrap(), &device.key, None).unwrap(), key: device.key }
 }
 
-fn restore(device: &Device, saved: &Saved) {
-    restore_into(&device.vault.borrow(), device.key, saved);
+pub fn restore(device: &Device, saved: &Saved) {
+    restored_from(device, saved);
 }
 
-fn restore_into(vault: &Vault, key: [u8; 32], saved: &Saved) {
+fn restored_from(device: &Device, saved: &Saved) -> RestoreSummary {
+    restore_into(&device.vault.borrow(), device.key, saved)
+}
+
+fn restore_into(vault: &Vault, key: [u8; 32], saved: &Saved) -> RestoreSummary {
     let mut keys = RestoreKeys::within(saved.key);
     keys.vault_key = key;
     let summary = restore_backup(vault.app.db.as_ref().unwrap(), &saved.data, &keys, None).unwrap();
     assert_eq!(summary.failed, 0);
+    summary
 }
 
 /// A device with notes that are all in agreement with its account's.
@@ -103,6 +110,53 @@ fn a_restored_change_meets_what_happened_on_the_server_as_any_change_does() {
     assert!(account.is_gone("note", &id(3)));
 }
 
+/// Nor if the note and the search were only waiting to go up because the server lacked them, as the
+/// backup was made. Another device had uploaded them since, and deleted them.
+#[test]
+fn what_only_went_up_as_the_server_lacked_it_is_no_change_in_a_backup_either() {
+    for (is_edited, is_binned, joins_later) in [(false, false, false), (true, false, false), (false, true, false), (false, false, true), (false, true, true)] {
+        let (account, device) = with_notes(1);
+        let search = device.save_search("As backed up");
+        device.sync();
+        let (of_note, of_search) = (device.token(&id(1)), device.searches().held(&search, &device.key).unwrap().unwrap().token);
+        // A pull from the beginning finds that nobody has them, and then the connection ends
+        device.conn().execute("UPDATE notes SET accepted_token = NULL", []).unwrap();
+        device.conn().execute("UPDATE saved_searches SET sync_hash = NULL", []).unwrap();
+        account.server.vault(&account.on_server, |vault| {
+            vault.lose("note", &id(1));
+            vault.lose("search", &search);
+        });
+        account.server.before(|seen| seen.is("POST sync/push").then(crate::sealed_sync_tests::server::Answer::lost));
+        device.start(|start| crate::sealed_sync::sync_sealed(crate::sealed_sync::run::Start { is_full: true, ..start }, &mut |_, _| {}));
+        account.server.behave();
+        assert!(device.is_unsent(&id(1)));
+        if is_edited {
+            device.edit(&id(1), "Edited");
+            device.searches().put_forward(&search, &device.key).unwrap();
+        }
+        if is_binned {
+            device.bin(&id(1));
+        }
+        let of_notes = device.sealed().lacked_tokens(ItemKind::Note).unwrap();
+        assert_eq!(of_notes.get(&id(1)), (!is_edited).then_some(&of_note), "binned: {is_binned}");
+        let saved = back_up(&device);
+
+        account.put_deletion(ItemKind::Note, &id(1), &[&token("gone"), &of_note]);
+        account.put_deletion(ItemKind::Search, &search, &[&token("gone"), &of_search]);
+        let other = if joins_later { old_device(&account) } else { account.device() };
+        restore(&other, &saved);
+        assert_eq!(other.is_unsent(&id(1)), is_edited || is_binned, "edited: {is_edited}, binned: {is_binned}, joins later: {joins_later}");
+        if joins_later {
+            other.conn().execute("UPDATE saved_searches SET needs_sync = 0, synced_at = modified_at", []).unwrap();
+            join(&account, &other);
+        }
+        other.sync();
+        let is_gone = (account.is_gone("note", &id(1)), account.is_gone("search", &search));
+        assert_eq!(is_gone, (!is_edited, !is_edited), "edited: {is_edited}, binned: {is_binned}, joins later: {joins_later}");
+        assert_eq!(other.note(&id(1)).deleted, !is_edited);
+    }
+}
+
 #[test]
 fn a_restored_note_that_was_deleted_for_good_here_comes_back_everywhere() {
     for is_told in [true, false] {
@@ -156,6 +210,28 @@ fn a_restored_note_that_was_deleted_elsewhere_comes_back_everywhere() {
     assert!(sent(&account).is_empty());
 }
 
+/// It was deleted there and here, so it stays away, and its history with it. Nothing of it failed.
+#[test]
+fn a_backed_up_note_that_is_deleted_everywhere_is_passed_over_with_its_history() {
+    let (account, device) = with_notes(2);
+    device.attach(&id(1), "a file");
+    for number in 1..=2 {
+        device.versions().create_version(&device.note(&id(number)), long_ago(), VersionReason::Sync, &device.key).unwrap();
+    }
+    device.sync();
+    account.delete_there(&id(1));
+    device.sync();
+    assert!(device.note(&id(1)).deleted_elsewhere && !device.history(&id(1)).is_empty());
+    let saved = back_up(&device);
+    device.purge(&id(1));
+    device.purge(&id(2));
+
+    let summary = restored_from(&device, &saved);
+    assert_eq!((summary.notes, summary.versions, summary.attachments), (1, 1, 0), "the other one is back");
+    assert!(device.find(&id(1)).is_none() && device.is_deleted_for_good(&id(1)));
+    assert_eq!(device.history(&id(2)).len(), 1);
+}
+
 #[test]
 fn a_restored_note_that_the_vault_lacks_is_what_it_was_and_no_edit() {
     let (account, device) = with_notes(5);
@@ -199,6 +275,21 @@ fn a_restored_later_state_of_a_note_keeps_its_token() {
     let outcome = other.sync();
     assert!(sent(&account).is_empty() && outcome.conflicts.is_empty());
     assert_eq!(other.count("notes WHERE needs_sync = 1"), 0);
+}
+
+/// What the server has of a note is known here, and a change that comes out of a backup takes nothing away from that
+#[test]
+fn a_restored_change_that_is_later_still_knows_what_the_server_has_accepted() {
+    let (account, device) = with_notes(1);
+    let other = account.device();
+    other.sync();
+    let accepted = other.token(&id(1));
+    device.edit(&id(1), "Later, and not sent");
+    restore(&other, &back_up(&device));
+    assert_eq!((other.text(&id(1)).as_str(), other.is_unsent(&id(1))), ("Later, and not sent", true));
+    assert_eq!(other.note(&id(1)).accepted_token, Some(accepted));
+    assert!(other.sync().conflicts.is_empty());
+    assert_eq!(account.note(&id(1)).unwrap().content, "Later, and not sent");
 }
 
 /// The server has gone on to the very state that the backup holds, so putting that over an edit
@@ -410,26 +501,37 @@ fn a_restored_state_that_no_server_is_known_to_have_had_isn_t_called_lost() {
 }
 
 /// The backup has a state that another device sends only later. The note here has it in its chain
-/// by then, but the user is still to choose, and not about what the server had before.
+/// by then, but the user is still to choose, and not about what the server had before. If what was restored is all
+/// that the note says, both sides say the same by then, and there is nothing to choose.
 #[test]
 fn a_restore_over_a_note_in_a_conflict_doesn_t_hide_what_the_server_has_next() {
-    let (account, device) = with_notes(1);
-    let other = account.device();
-    other.sync();
-    account.change_there(&id(1), |note| note.content = "Theirs".to_string());
-    device.edit(&id(1), "Mine");
-    device.sync();
-    other.sync();
-    other.edit(&id(1), "Theirs, later");
-    restore(&device, &back_up(&other));
-    device.sync();
-    assert_eq!(device.conflict_text(&id(1)).as_deref(), Some("Theirs"));
-    other.sync();
-    device.sync();
-    assert_eq!(device.conflict_text(&id(1)).as_deref(), Some("Theirs, later"));
-    device.settle(&id(1), Choice::Servers);
-    device.sync();
-    assert_eq!((device.token(&id(1)), device.is_unsent(&id(1))), (other.token(&id(1)), false));
+    for is_edited in [true, false] {
+        let (account, device) = with_notes(1);
+        let other = account.device();
+        other.sync();
+        account.change_there(&id(1), |note| note.content = "Theirs".to_string());
+        device.edit(&id(1), "Mine");
+        device.sync();
+        other.sync();
+        other.edit(&id(1), "Theirs, later");
+        restore(&device, &back_up(&other));
+        if is_edited {
+            device.edit(&id(1), "Mine, later");
+        }
+        device.sync();
+        assert_eq!(device.conflict_text(&id(1)).as_deref(), Some("Theirs"));
+        other.sync();
+        device.sync();
+        assert_eq!(device.conflict_text(&id(1)).as_deref(), is_edited.then_some("Theirs, later"));
+        if is_edited {
+            device.settle(&id(1), Choice::Servers);
+            device.sync();
+        }
+        assert_eq!((device.token(&id(1)), device.is_unsent(&id(1))), (other.token(&id(1)), false));
+        for text in ["Mine", "Theirs"] {
+            assert!(device.history_texts(&id(1)).contains(text), "{text}, edited: {is_edited}");
+        }
+    }
 }
 
 /// The other device deleted the note for good and imported it again, with another date. What the

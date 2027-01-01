@@ -61,6 +61,8 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("help.ctrl_l_lock_key", "help.ctrl_l_lock_desc"),
             ("help.I_info_key", "help.I_info_desc"),
             ("help.v_versions_key", "help.v_versions_desc"),
+            ("account_sync.help.account_key", "account_sync.help.account"),
+            ("account_sync.help.health_key", "account_sync.health.title"),
             ("help.x_conflict_key", "help.x_conflict_desc"),
             ("help.b_inbox_key", "help.b_inbox_desc"),
             ("help.g_saved_key", "help.g_saved_desc"),
@@ -116,6 +118,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("help.enter_e_edit_key", "help.enter_e_edit_desc"),
             ("help.t_tag_mode_key", "help.t_tag_mode_desc"),
+            ("account_sync.help.health_key", "account_sync.health.title"),
             ("help.question_help_key", "help.question_help_desc"),
             ("help.q_esc_save_key", "help.q_esc_save_desc"),
         ],
@@ -143,6 +146,11 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("help.settings_status_key", "help.settings_status_desc"),
             ("help.settings_disconnect_key", "help.settings_disconnect_desc"),
             ("help.settings_password_key", "help.settings_password_desc"),
+            ("help.pageup_pagedown_key", "account_sync.help.scroll"),
+            ("account_sync.help.account_key", "account_sync.help.account"),
+            ("account_sync.help.own_key", "account_sync.join.use_own"),
+            ("account_sync.help.replace_key", "account_sync.replace.title"),
+            ("account_sync.help.health_key", "account_sync.health.title"),
             ("help.s_q_close_key", "help.s_q_close_desc"),
         ],
     ),
@@ -257,9 +265,11 @@ pub fn render_help(app: &mut App, frame: &mut Frame) {
         .borders(Borders::ALL)
         .style(Style::default().fg(app.color_scheme.accent));
 
+    // Keys that do nothing without an account of the kind that has them
+    let has_account = crate::ui::account::cards::is_used(app);
     let sections: Vec<(&str, Vec<HelpEntry>)> = SECTIONS
         .iter()
-        .map(|(title, entries)| (*title, entries.iter().map(|(key, desc)| HelpEntry::new(key, desc)).collect()))
+        .map(|(title, entries)| (*title, entries.iter().filter(|(key, _)| has_account || !key.starts_with("account_sync.")).map(|(key, desc)| HelpEntry::new(key, desc)).collect()))
         .collect();
 
     // Determine if we should use 2-column layout (terminal width > 100)

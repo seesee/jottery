@@ -45,6 +45,9 @@ use crate::{
 };
 
 
+use crate::repository::sealed::SealedSyncRepository;
+use crate::sealed_sync::lock::{while_a_note_is_open, SyncLock};
+use super::account::{self, AccountState};
 use super::state::{AppState, InputMode, ViewMode};
 use super::operations::sync::NoteAsOpened;
 use super::rendering;
@@ -106,6 +109,8 @@ pub struct App {
     pub need_redraw: bool,
     /// Selected settings field (0-5: language, theme, sort_order, auto_lock_timeout, sync_enabled, sync_endpoint)
     pub selected_setting: usize,
+    /// How far its fields are scrolled
+    pub settings_scroll: rendering::settings::Scroll,
     /// Settings input buffer (for string/number fields)
     pub setting_input: String,
     /// Database path
@@ -171,8 +176,14 @@ pub struct App {
     pub(crate) sync_follows_up: bool,
     /// When the list last caught up with a running sync
     pub(crate) last_sync_absorb: Option<Instant>,
+    /// What the synced account needs, and what is being done about it
+    pub account: AccountState,
+    /// The key that is being handled is held down, or was pressed twice by mistake
+    pub(crate) is_key_held: bool,
     /// Keeps a background sync and this thread from changing the vault at the same time
     pub(crate) sync_gate: crate::ui::operations::sync::VaultGate,
+    /// Tells other copies of the program that a note is open here
+    note_lock: Option<SyncLock>,
     /// What was too large for the account, so it isn't uploaded, or mentioned, every time
     pub(crate) refused_uploads: crate::ui::operations::sync::RefusedUploads,
     /// The open note couldn't be saved. Until it is, Esc gives up on the edit.
@@ -229,6 +240,8 @@ pub struct App {
     pub conflict_local_content: String,
     /// Decrypted server content for conflict view
     pub conflict_server_content: String,
+    /// Whether that doesn't open, and is shown empty. It can only be replaced by the local version
+    pub conflict_server_unreadable: bool,
     /// Decrypted local tags for conflict view
     pub conflict_local_tags: Vec<String>,
     /// Decrypted server tags for conflict view
@@ -395,6 +408,7 @@ impl App {
             error: None,
             need_redraw: false,
             selected_setting: 0,
+            settings_scroll: Default::default(),
             setting_input: String::new(),
             db_path,
             db: None,
@@ -427,7 +441,10 @@ impl App {
             sync_requested: None,
             sync_follows_up: false,
             last_sync_absorb: None,
+            account: AccountState::default(),
+            is_key_held: false,
             sync_gate: Default::default(),
+            note_lock: None,
             refused_uploads: Default::default(),
             save_failed: false,
             server_key_check_owed: false,
@@ -455,6 +472,7 @@ impl App {
             conflict_data: None,
             conflict_local_content: String::new(),
             conflict_server_content: String::new(),
+            conflict_server_unreadable: false,
             conflict_local_tags: Vec::new(),
             conflict_server_tags: Vec::new(),
             conflict_local_scroll: 0,
@@ -607,6 +625,8 @@ impl App {
         self.wipe_opened_note();
 
         crate::ui::operations::sync::cancel_background_sync(self);
+        // What it was at is stored, and goes on after the next unlock
+        self.account = AccountState::default();
         self.stop_sse();
         self.key_manager.clear_master_key();
         if let Some(key) = self.key.as_mut() {
@@ -689,6 +709,7 @@ impl App {
         self.refused_uploads.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).forget_told();
         self.save_failed = false;
         self.editing_note_id = None;
+        self.hold_files_of_open_note();
         self.selected_note = 0;
         self.selected_note_id = None;
         self.selected_attachment = 0;
@@ -722,11 +743,21 @@ impl App {
 
     /// Handle a key press, holding off a background sync until it's finished with.
     pub fn handle_key(&mut self, key: KeyEvent) -> Result<()> {
+        self.handle_key_at(key, Instant::now())
+    }
+
+    /// The same, at a given time, which tells a key that is held down from one that is pressed again.
+    pub(crate) fn handle_key_at(&mut self, key: KeyEvent, now: Instant) -> Result<()> {
         let gate = self.sync_gate.clone();
         let _held = gate.hold();
         crate::ui::operations::sync::absorb_sync_changes(self);
 
+        self.is_key_held = account::input::note_key(self, key.code, now);
         let result = self.dispatch_key(key);
+        // The list is still there if the answer is to stay
+        if matches!(self.state, AppState::Quit) && self.is_unlocked() && account::asks_before_quitting(self) {
+            self.state = AppState::NoteList;
+        }
 
         self.remember_open_note();
         result
@@ -734,13 +765,29 @@ impl App {
 
     /// Say which note is open, and keep it as it is now if it was opened just now. Until the gate
     /// is let go of, no sync can take it off the list.
-    fn remember_open_note(&mut self) {
+    pub(crate) fn remember_open_note(&mut self) {
         if self.opened_note.as_ref().map(|note| &note.id) != self.editing_note_id.as_ref() {
             self.wipe_opened_note();
             self.opened_note = self.notes.iter().find(|note| Some(&note.id) == self.editing_note_id.as_ref()).cloned();
         }
         let open = self.editing_note_id.as_ref().map(|id| NoteAsOpened::new(id, self.opened_note.as_ref()));
         self.sync_gate.set_open_note(open);
+        self.hold_files_of_open_note();
+    }
+
+    /// Have no copy of the program remove files while a note is open here, or its text waits for an
+    /// unlock. Only a device that has joined a sealed account does, or joins one. Any that is connected
+    /// takes part, as another copy can hear before this one that the account has a key, or upgrade it.
+    fn hold_files_of_open_note(&mut self) {
+        if self.editing_note_id.is_none() && self.kept_text.is_none() {
+            self.note_lock = None;
+        } else if let (None, Some(db)) = (&self.note_lock, &self.db) {
+            let conn = db.connection();
+            let sealed = SealedSyncRepository::new(conn);
+            if sealed.is_joined().unwrap_or(false) || sealed.user_id().is_ok_and(|user_id| user_id.is_some()) {
+                self.note_lock = while_a_note_is_open(conn);
+            }
+        }
     }
 
     fn wipe_opened_note(&mut self) {
@@ -757,7 +804,9 @@ impl App {
         let _held = gate.hold();
         crate::ui::operations::sync::absorb_sync_changes(self);
 
-        input::mouse::handle_mouse(self, mouse);
+        if self.account.dialog.is_none() {
+            input::mouse::handle_mouse(self, mouse);
+        }
 
         self.remember_open_note();
     }
@@ -784,11 +833,19 @@ impl App {
                     return Ok(());
                 }
             }
+            if self.is_unlocked() && account::asks_before_quitting(self) {
+                return Ok(());
+            }
             if matches!(self.state, AppState::Locked) {
                 self.quit_locked();
             } else {
                 self.state = AppState::Quit;
             }
+            return Ok(());
+        }
+
+        if self.account.dialog.is_some() {
+            account::input::handle_dialog_key(self, key, self.is_key_held);
             return Ok(());
         }
 
@@ -1124,15 +1181,19 @@ impl App {
             return false;
         };
 
+        let has_account_news = self.key.is_some() && account::poll(self);
         let status = self.sync_status.clone();
         let error = self.error.clone();
+        let joining = self.account.joining;
         let generation = self.notes_generation;
         let inbox_items = self.inbox_items.len();
 
         self.check_auto_lock();
         self.check_auto_sync();
 
-        status != self.sync_status
+        has_account_news
+            || joining != self.account.joining
+            || status != self.sync_status
             || error != self.error
             || generation != self.notes_generation
             || inbox_items != self.inbox_items.len()
@@ -1249,7 +1310,8 @@ impl App {
 
     /// Wait a moment for a background sync on the way out, so that what was saved last
     /// reaches the server now. If it doesn't, it's still pending for the next run.
-    pub fn wait_for_sync(&self, patience: std::time::Duration) {
+    pub fn wait_for_sync(&mut self, patience: std::time::Duration) {
+        account::wait_at_the_end(self, patience);
         if let Some(job) = &self.sync_job {
             job.wait(patience);
         }
@@ -1283,7 +1345,7 @@ impl App {
 
         // A sync that started during an edit could change the note being edited, and one
         // that's running already covers what this would do
-        if self.is_editing() || self.sync_job.is_some() {
+        if self.is_editing() || self.sync_job.is_some() || account::holds_syncs(self) {
             return;
         }
 
@@ -1526,6 +1588,7 @@ impl App {
             }
             AppState::Quit => {}
         }
+        account::rendering::render_dialog(self, frame);
     }
 
     /// Check if app should quit

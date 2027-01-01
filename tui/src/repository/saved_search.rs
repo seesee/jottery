@@ -10,6 +10,7 @@ use super::sealed::{decrypt_extra, encrypt_extra, ItemKind, SealedSyncRepository
 use crate::crypto::{CryptoService, EncryptedData};
 use crate::models::sync::SyncSavedSearch;
 use crate::models::UnknownFields;
+use crate::sealed_body::date_for_token;
 
 /// A saved search that's been decrypted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +52,7 @@ fn stored_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SyncSavedSearch> {
         query: row.get(2)?,
         order: row.get(3)?,
         created_at: stored_time(row, 4)?,
-        modified_at: stored_time(row, 5)?,
+        modified_at: stored_time(row, 5)?.into(),
         deleted: row.get::<_, i32>(6)? != 0,
         deleted_at: optional_time(row, 7)?,
         version: row.get(8)?,
@@ -78,6 +79,8 @@ pub struct StoredSearch {
     /// The last revision a server accepted
     pub sync_hash: Option<String>,
     pub extra: Option<String>,
+    /// See `date_for_token`
+    pub sent_date: Option<String>,
 }
 
 const COLUMNS: &str = "id, name, query, sort_order, created_at, modified_at, deleted, deleted_at, version";
@@ -161,7 +164,7 @@ impl<'a> SavedSearchRepository<'a> {
     fn standing(&self, id: &str, key: &[u8; 32]) -> Result<Option<Standing>> {
         let row = self.conn
             .query_row(
-                "SELECT content_hash, parent_hash, hash_chain, sync_hash, modified_at FROM saved_searches
+                "SELECT content_hash, parent_hash, hash_chain, sync_hash, modified_at, sent_date FROM saved_searches
                  WHERE id = ?1 AND deleted = 0",
                 params![id],
                 |row| {
@@ -171,16 +174,17 @@ impl<'a> SavedSearchRepository<'a> {
                         hash_chain: row.get::<_, Option<String>>(2)?.and_then(|json| serde_json::from_str(&json).ok()),
                         accepted_token: row.get(3)?,
                     };
-                    Ok((standing, row.get::<_, String>(4)?))
+                    Ok((standing, row.get::<_, String>(4)?, row.get::<_, Option<String>>(5)?))
                 },
             )
             .optional()?;
-        let Some((standing, modified_at)) = row else {
+        let Some((standing, modified_at, sent_date)) = row else {
             return Ok(None);
         };
         let sealed = SealedSyncRepository::new(self.conn);
+        let date = date_for_token(&modified_at, sent_date.as_deref());
         standing
-            .completed(self.is_unsent(id)?, || sealed.legacy_token(ItemKind::Search, id, &modified_at, key))
+            .completed(self.is_unsent(id)?, || sealed.legacy_token(ItemKind::Search, id, date, key))
             .map(Some)
     }
 
@@ -251,15 +255,15 @@ impl<'a> SavedSearchRepository<'a> {
             .query_row("SELECT modified_at FROM saved_searches WHERE id = ?1", params![&row.id], |r| stored_time(r, 0))
             .optional()?;
 
-        if local.is_some_and(|local| row.modified_at <= local) {
+        if local.is_some_and(|local| *row.modified_at <= local) {
             return Ok(false);
         }
 
         // The row has no token, and the one here isn't of what it says
         self.conn.execute(
             "INSERT OR REPLACE INTO saved_searches
-                (id, name, query, sort_order, created_at, modified_at, synced_at, deleted, deleted_at, version, needs_sync, extra)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, (SELECT extra FROM saved_searches WHERE id = ?1))",
+                (id, name, query, sort_order, created_at, modified_at, synced_at, deleted, deleted_at, version, needs_sync, extra, sent_date)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, (SELECT extra FROM saved_searches WHERE id = ?1), ?12)",
             params![
                 &row.id,
                 &row.name,
@@ -272,6 +276,7 @@ impl<'a> SavedSearchRepository<'a> {
                 row.deleted_at.map(|at| at.to_rfc3339()),
                 row.version,
                 needs_sync as i32,
+                row.modified_at.text_to_keep(),
             ],
         )?;
         Ok(true)
@@ -281,7 +286,7 @@ impl<'a> SavedSearchRepository<'a> {
         Ok(self.conn
             .query_row(
                 "SELECT id, name, query, sort_order, created_at, modified_at, synced_at, deleted, deleted_at, version,
-                    needs_sync, content_hash, parent_hash, hash_chain, sync_hash, extra
+                    needs_sync, content_hash, parent_hash, hash_chain, sync_hash, extra, sent_date
                  FROM saved_searches WHERE id = ?1",
                 params![id],
                 |row| Ok(StoredSearch {
@@ -301,6 +306,7 @@ impl<'a> SavedSearchRepository<'a> {
                     hash_chain: row.get(13)?,
                     sync_hash: row.get(14)?,
                     extra: row.get(15)?,
+                    sent_date: row.get(16)?,
                 }),
             )
             .optional()?)
@@ -423,12 +429,12 @@ mod tests {
         repo.create("Here", "x", &key).unwrap();
         let mut row = repo.pending().unwrap().remove(0);
 
-        let earlier = row.modified_at - chrono::Duration::minutes(1);
-        row.modified_at = earlier;
+        let earlier = *row.modified_at - chrono::Duration::minutes(1);
+        row.modified_at = earlier.into();
         assert!(!repo.apply_stored(&row, false, None).unwrap());
         assert_eq!(repo.pending().unwrap().len(), 1);
 
-        row.modified_at = earlier + chrono::Duration::minutes(2);
+        row.modified_at = (earlier + chrono::Duration::minutes(2)).into();
         assert!(repo.apply_stored(&row, false, None).unwrap());
         assert!(repo.pending().unwrap().is_empty());
     }
@@ -493,7 +499,7 @@ mod tests {
         state.extra.fields.insert("later".to_string(), serde_json::json!(1));
         repo.set_sync_state(&search.id, &state, &key).unwrap();
         let mut row = repo.list_stored().unwrap().remove(0);
-        row.modified_at += chrono::Duration::minutes(1);
+        row.modified_at = (*row.modified_at + chrono::Duration::minutes(1)).into();
 
         assert!(repo.apply_stored(&row, false, None).unwrap());
 

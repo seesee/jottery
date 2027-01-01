@@ -122,6 +122,10 @@ impl AuthClient {
         }
     }
 
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
     fn client(&self) -> Result<&reqwest::blocking::Client> {
         if self.client.get().is_none() {
             let _ = self.client.set(crate::http::account_client(&self.base_url)?);
@@ -502,6 +506,11 @@ pub struct SessionClient {
     client: reqwest::blocking::Client,
 }
 
+fn done(status: reqwest::StatusCode) -> Result<()> {
+    anyhow::ensure!(status.is_success(), "{status}");
+    Ok(())
+}
+
 impl SessionClient {
     /// Login and create a session client
     pub fn login(base_url: &str, email: &str, password: &str) -> Result<Self> {
@@ -555,28 +564,36 @@ impl SessionClient {
     }
 
     /// Delete something of the account's, with the password that confirms it.
-    fn delete_with_password(&self, path: &str, password: &str) -> Result<()> {
+    fn delete(&self, path: &str, body: &serde_json::Value) -> Result<reqwest::StatusCode> {
         let response = self.client
             .delete(format!("{}{path}", self.base_url))
             .header("Authorization", format!("Bearer {}", self.session_token))
-            .json(&serde_json::json!({ "currentPassword": password }))
+            .json(body)
             .send()
             .context("Failed to reach the server")?;
-
-        if !response.status().is_success() {
-            anyhow::bail!("{}", response.status());
-        }
-        Ok(())
+        Ok(response.status())
     }
 
-    /// Delete every note the server holds for this account
-    pub fn delete_all_notes(&self, password: &str) -> Result<()> {
-        self.delete_with_password("/api/v1/user/notes", password)
+    /// Delete every note the server holds for this account. The account goes on above the highest
+    /// generation that this device has seen of it, 0 for none. Without that, a device that knows a higher one
+    /// than a server from a backup has would go on refusing the account.
+    pub fn delete_all_notes(&self, password: &str, seen_generation: u64) -> Result<()> {
+        let mut body = serde_json::json!({ "currentPassword": password });
+        if seen_generation > 0 {
+            body["atLeastGeneration"] = seen_generation.into();
+            let status = self.delete("/api/v1/user/notes", &body)?;
+            // An account that has no generation, as in a backup from before, takes none. Nothing was deleted
+            if status != reqwest::StatusCode::BAD_REQUEST {
+                return done(status);
+            }
+            body = serde_json::json!({ "currentPassword": password });
+        }
+        done(self.delete("/api/v1/user/notes", &body)?)
     }
 
     /// Delete the account and everything the server holds for it
     pub fn delete_account(&self, password: &str) -> Result<()> {
-        self.delete_with_password("/api/v1/user/account", password)
+        done(self.delete("/api/v1/user/account", &serde_json::json!({ "currentPassword": password }))?)
     }
 
     /// Generate a new inbox token
@@ -718,8 +735,8 @@ mod tests {
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len(),
             );
+            let _ = sender.send(path);
             stream.write_all(response.as_bytes()).unwrap();
-            sender.send(path).unwrap();
         });
 
         (endpoint, receiver)
@@ -817,8 +834,8 @@ mod tests {
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len(),
                 );
+                let _ = sender.send(line);
                 stream.write_all(response.as_bytes()).unwrap();
-                sender.send(line).unwrap();
             }
         });
 

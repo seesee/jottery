@@ -342,7 +342,7 @@ fn referenced_ids(content: &str) -> HashSet<&str> {
 /// is the id itself, or the id without hyphens and then anything, such as ".png", and it
 /// keeps the form it was written in. Any other reference stays as written, and so does an
 /// id that isn't a link's target.
-fn rewrite_attachment_references(content: &str, new_ids: &HashMap<String, String>) -> String {
+pub fn rewrite_attachment_references(content: &str, new_ids: &HashMap<String, String>) -> String {
     let unhyphenated: HashMap<String, String> = new_ids.iter()
         .map(|(old, new)| (old.replace('-', ""), new.replace('-', "")))
         .collect();

@@ -19,8 +19,8 @@ use crate::models::{Attachment, Note, SyntaxLanguage, UnknownFields};
 use crate::repository::sealed::{encrypt_extra, read_extra, ItemKind, StoredDeletion};
 use crate::repository::{StoredNote, StoredSearch, StoredVersion};
 use crate::sealed_body::{
-    is_token, nearest_order, nearest_size, read_body, stored_date, token_date, write_body, AttachmentBody, Body, BodyItem,
-    BodyKind, BodyRefusal, DeletionBody, NoteBody, SearchBody, VersionBody,
+    date_for_token, is_token, nearest_order, nearest_size, read_body, stored_date, token_date, write_body, AttachmentBody, Body,
+    BodyItem, BodyKind, BodyRefusal, DeletionBody, NoteBody, SearchBody, VersionBody,
 };
 
 /// The longest id that a server takes, in bytes
@@ -343,7 +343,7 @@ impl<'a> SealedItems<'a> {
             return Err(NoteRefusal::FilesIncomplete { id: note.id.clone() });
         }
         let reading = Reading { kind: ItemKind::Note, id: &note.id };
-        let content_hash = self.token(&reading, &note.content_hash, "modifiedAt", &note.modified_at)?;
+        let content_hash = self.token(&reading, &note.content_hash, "modifiedAt", date_for_token(&note.modified_at, note.sent_date.as_deref()))?;
         let modified_at = reading.date("modifiedAt", &note.modified_at)?;
         let contents = self.contents(&reading, &StoredContents {
             content: &note.content, tags: &note.tags, attachments: &note.attachments, extra: note.extra.as_deref(),
@@ -407,7 +407,7 @@ impl<'a> SealedItems<'a> {
 
     pub fn body_of_search(&self, search: &StoredSearch) -> Sendable<SearchBody> {
         let reading = Reading { kind: ItemKind::Search, id: &search.id };
-        let content_hash = self.token(&reading, &search.content_hash, "modifiedAt", &search.modified_at)?;
+        let content_hash = self.token(&reading, &search.content_hash, "modifiedAt", date_for_token(&search.modified_at, search.sent_date.as_deref()))?;
         let hash_chain = body_chain(&ChainItem {
             content_hash: Some(&content_hash),
             parent_hash: search.parent_hash.as_deref(),
@@ -496,6 +496,7 @@ impl<'a> SealedItems<'a> {
             hash_chain: Some(serde_json::to_string(&hash_chain)?),
             sync_hash: Some(body.content_hash.clone()),
             extra: encrypt_extra(&self.crypto, &unknown_fields(&body.extra, &[]), &[], self.key)?,
+            sent_date: None,
         })
     }
 
@@ -561,8 +562,7 @@ impl<'a> SealedItems<'a> {
         })
     }
 
-    /// A body as another client may have written it, which no row here could give
-    #[cfg(test)]
+    /// A body that isn't a row's here: one that an account's move reads from the server
     pub fn seal_body(&self, kind: ItemKind, id: &str, body: Body) -> Sendable<OutgoingItem> {
         self.seal(kind, id, body)
     }
@@ -753,6 +753,7 @@ mod tests {
                 hash_chain: Some(json!([TOKEN, OLD_TOKEN]).to_string()),
                 sync_hash: some(OLD_TOKEN),
                 extra: Some(self.encrypted(&json!({ "fields": { "icon": "star" }, "attachments": {} }).to_string())),
+                sent_date: None,
             }
         }
 
@@ -1113,7 +1114,7 @@ mod tests {
         let fixture = Fixture::new();
         let sync_key: [u8; 32] = std::array::from_fn(|n| n as u8);
         let sealed = SealedSyncRepository::new(fixture.conn());
-        sealed.join(&sync_key, 1, fixture.keys.key_id(), &fixture.key).unwrap();
+        sealed.join(&sync_key, 1, fixture.keys.key_id(), None, &fixture.key).unwrap();
         for (stored, written) in [
             ("2025-01-02T09:15:00+00:00", "2025-01-02T09:15:00.000Z"),
             ("2025-01-02T09:15:00.123456+00:00", "2025-01-02T09:15:00.123Z"),

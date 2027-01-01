@@ -1,7 +1,9 @@
 //! Repository pattern for database access
 //! Provides clean abstraction over database operations
 
+pub mod account_answers;
 mod change;
+pub mod joining;
 pub mod note;
 pub mod note_version;
 pub mod settings;
@@ -12,10 +14,13 @@ pub mod rekey;
 mod restored;
 pub mod saved_search;
 pub mod sealed;
+pub mod sealed_key;
+pub mod sealed_move;
 pub mod sealed_state;
 pub mod sealed_work;
 
 pub use change::{History, ServersSide, Settled};
+pub(crate) use change::has_same_contents;
 pub use note::{NoteRepository, StoredNote};
 pub use note_version::{NoteVersionRepository, NoteVersion, StoredVersion, VersionReason};
 pub use settings::SettingsRepository;
@@ -41,6 +46,22 @@ pub fn atomically<T>(conn: &Connection, work: impl FnOnce() -> Result<T>) -> Res
         act(conn);
     }
     Ok(done)
+}
+
+/// Whether an error says that something is wrong with the database, and not with what was to be read or stored. Within a
+/// transaction it has to be given back: SQLite may have ended that, and what is stored after it is stored on its own.
+pub fn is_about_the_database(error: &anyhow::Error) -> bool {
+    use rusqlite::ErrorCode as C;
+    error.chain().filter_map(|cause| cause.downcast_ref::<rusqlite::Error>()).any(|error| {
+        matches!(
+            error.sqlite_error_code(),
+            Some(
+                C::DatabaseBusy | C::DatabaseLocked | C::DiskFull | C::SystemIoFailure | C::CannotOpen | C::ReadOnly
+                    | C::OutOfMemory | C::DatabaseCorrupt | C::NotADatabase | C::PermissionDenied | C::OperationInterrupted
+                    | C::FileLockingProtocolFailed
+            )
+        )
+    })
 }
 
 #[cfg(test)]

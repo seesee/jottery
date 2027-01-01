@@ -12,6 +12,7 @@ use crate::{
     vault,
 };
 
+use super::super::account;
 use super::super::app::App;
 use super::super::state::AppState;
 
@@ -256,6 +257,7 @@ pub fn unlock(app: &mut App) -> Result<()> {
     // copy of the key if an older client left it unreadable. That's for the first sync, which
     // a kept text can start.
     app.server_key_check_owed = true;
+    account::expect_look(app, true);
     super::notes::save_kept_text(app);
 
     // Start SSE connection for real-time sync notifications
@@ -292,6 +294,20 @@ pub fn finish_password_change(app: &mut App) -> Result<()> {
     renew_stored_password(app, &other);
     app.notify(t!("password.change_finished").to_string());
     Ok(())
+}
+
+/// Lock if `error` is that the file opens no longer: another copy of the program has changed its
+/// password, and nothing would work here until the new one is typed. What is being typed is kept.
+/// Returns whether that was it. Only a file that is encrypted itself has a password.
+pub fn lock_if_password_changed(app: &mut App, error: &anyhow::Error) -> bool {
+    let Some(password) = app.unlock_password.as_deref().filter(|_| vault::is_wrong_password(error)) else { return false };
+    if !Database::open_another(&app.db_path, password).is_err_and(|error| vault::is_wrong_password(&error)) {
+        return false;
+    }
+    app.lock();
+    let kept = app.error.take();
+    app.error = Some([Some(t!("password.changed_in_another_window").to_string()), kept].into_iter().flatten().collect::<Vec<_>>().join(" "));
+    true
 }
 
 /// Say why the vault didn't open, on the lock screen.

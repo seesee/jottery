@@ -58,7 +58,7 @@ jobs:
         with:
           workspaces: tui
           save-if: ${{ github.ref == 'refs/heads/main' }}  # See rust-caches.yml
-          key: ${{ matrix.cache }}
+          shared-key: tui-${{ matrix.cache }}
 
       # --no-fail-fast because cargo otherwise stops at the first failing
       # target, and the locale tests run after the unit tests.
@@ -71,6 +71,36 @@ jobs:
           # Unquoted on purpose: the flags are separate arguments
           # shellcheck disable=SC2086
           cargo test --locked --no-fail-fast $FLAGS
+
+  # Of each kind 200 instead of the suite's 5. The faults that it is for show in a few of them
+  random-devices:
+    name: TUI Random Devices
+    # Not for the caches of main (rust-caches.yml): it saves none
+    if: github.workflow != 'Rust Caches'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: tui
+          shared-key: tui-default  # The tests with the default features save it
+          save-if: false
+
+      # Each kind is a test, so they run beside each other
+      - name: Run 200 random lives of each kind
+        working-directory: tui
+        shell: bash  # Which stops at a failure in a pipe too
+        env:
+          SEEDS: 200
+        run: |
+          cargo test --locked --bin jottery agree_in_the_end | tee "$RUNNER_TEMP/random-devices.log"
+          # With another name for the tests none would run, and that passes too
+          grep -qx "running 4 tests" "$RUNNER_TEMP/random-devices.log"
 
   # The Windows code paths (file permissions, temporary files, the editor command)
   # are behind cfg(windows), so only a Windows build compiles them. Built the way

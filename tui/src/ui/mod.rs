@@ -7,6 +7,7 @@
 //!
 //! The UI is organized into several submodules:
 //!
+//! - [`account`] - What a synced account needs from the user
 //! - [`app`] - Core application state and coordination
 //! - [`state`] - State machine types (AppState, InputMode, ViewMode)
 //! - [`rendering`] - UI rendering functions for each screen
@@ -28,6 +29,7 @@ macro_rules! regex {
 }
 pub(crate) use regex;
 
+pub mod account;
 pub mod app;
 pub mod calc;
 pub mod color_scheme;

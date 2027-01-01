@@ -34,6 +34,7 @@ const STATEMENTS: &[(&str, &str, usize)] = &[
     ("repository/sealed.rs", "take_deletion", 1),
     // What a server said about them, or has or hasn't got
     ("repository/note.rs", "mark_pushed", 2),
+    ("repository/note.rs", "keep_sent_date", 1),
     ("repository/note.rs", "hold_skipped_note", 1),
     ("repository/note.rs", "mark_undelivered_pending", 1),
     ("repository/note.rs", "mark_changed_since_last_sync", 1),
@@ -53,7 +54,7 @@ const STATEMENTS: &[(&str, &str, usize)] = &[
     ("repository/sync.rs", "clear_all", 1),
     // The same of a sealed account
     ("repository/sealed_state.rs", "set_number", 1),
-    ("repository/sealed_state.rs", "take_from_server", 1),
+    ("repository/sealed_state.rs", "take_from_server", 2),
     ("repository/sealed_state.rs", "mark_accepted", 1),
     ("repository/sealed_state.rs", "mark_earlier_accepted", 1),
     ("repository/sealed_state.rs", "mark_known", 2),
@@ -62,21 +63,34 @@ const STATEMENTS: &[(&str, &str, usize)] = &[
     ("repository/restored.rs", "compare_restored", 1),
     ("repository/sealed_state.rs", "send_what_nobody_has", 3),
     ("repository/sealed_state.rs", "put_in_conflict", 1),
+    ("repository/sealed_state.rs", "put_beside", 1),
     ("repository/sealed_state.rs", "rebase_on_deletion", 1),
     ("repository/sealed_state.rs", "bin_as_deleted", 1),
     ("repository/sealed_state.rs", "mark_files_complete", 1),
     ("repository/sealed_state.rs", "keep_in_history", 1),
-    ("repository/sealed_state.rs", "insert_from_server", 1),
+    ("repository/sealed_state.rs", "insert_as_read", 1),
     ("repository/sealed_state.rs", "give_new_id", 1),
     ("repository/sealed_state.rs", "put", 1),
     // A hash for a note from before there were any, and the same text under another key
     ("repository/note.rs", "set_first_hash", 1),
     ("repository/rekey.rs", "rekey_text_columns", 1),
     ("repository/rekey.rs", "rekey_saved_searches", 1),
-    ("repository/rekey.rs", "rekey_sealed_state", 1),
+    // One of these is of sync keys, by a name that is only known when it runs
+    ("repository/rekey.rs", "rekey_sealed_state", 2),
     // Only tests have these
     ("repository/note.rs", "hard_delete", 2),
     ("repository/note_version.rs", "delete_versions_for_note", 1),
+    // As a device joins one with notes from before
+    ("repository/joining.rs", "begin_joining", 2),
+    ("repository/joining.rs", "prepare_notes", 1),
+    ("repository/joining.rs", "prepare_searches", 1),
+    ("repository/joining.rs", "mark_brought", 2),
+    ("repository/joining.rs", "forget_brought", 2),
+    ("repository/joining.rs", "drop_old_deletion", 1),
+    ("repository/joining.rs", "finish_joining", 1),
+    ("repository/joining.rs", "forget_only_missing", 2),
+    ("repository/sealed_state.rs", "mark_only_missing", 1),
+    ("repository/joining.rs", "leave_in_bin", 1),
 ];
 
 /// Who calls the functions that store a row as it's given
@@ -112,9 +126,10 @@ const CALLS: &[(&str, &str, usize)] = &[
     ("sealed_sync/notes.rs", "ignore", 1),
     ("sealed_sync/notes.rs", "push", 1),
     ("sealed_sync/notes.rs", "rebase", 3),
+    ("sealed_sync/notes.rs", "stand_beside", 1),
     ("sealed_sync/notes.rs", "resend_deletion", 1),
-    ("sealed_sync/notes.rs", "take", 3),
-    ("sealed_sync/notes.rs", "with_same_state", 2),
+    ("sealed_sync/notes.rs", "take_over", 3),
+    ("sealed_sync/notes.rs", "with_same_state", 3),
     ("sealed_sync/pull.rs", "ask_for_skipped", 1),
     ("sealed_sync/push.rs", "deletion_accepted", 3),
     ("sealed_sync/push.rs", "note_accepted", 4),
@@ -123,6 +138,13 @@ const CALLS: &[(&str, &str, usize)] = &[
     ("sealed_sync/searches.rs", "take", 1),
     ("sealed_sync/versions.rs", "store_version", 2),
     ("sealed_sync/versions.rs", "version_accepted", 1),
+    // As a device joins one with notes from before
+    ("repository/joining.rs", "drop_old_deletion", 1),
+    ("repository/joining.rs", "finish_joining", 1),
+    ("repository/joining.rs", "part_open_conflicts", 1),
+    ("repository/joining.rs", "send_old_deletion", 1),
+    // A copy of a note that can't move as it is
+    ("sealed_move/copies.rs", "try_to_keep_copy", 2),
     // From a backup
     ("backup.rs", "restore_backup", 5),
     ("repository/restored.rs", "restore_joined", 8),
@@ -132,7 +154,7 @@ const CALLS: &[(&str, &str, usize)] = &[
     ("ui/operations/sync.rs", "resolve_keep_both", 1),
 ];
 
-const STORING_AS_GIVEN: &str = r"(store_as_given|create_as_given|insert_version_from_sync|apply_stored|set_sync_state|record_deletion|take_deletion|outlast_deletion|apply_held_deletions|set_first_hash|take_from_server|insert_from_server|rebase_on_deletion|bin_as_deleted|mark_accepted|mark_earlier_accepted|mark_known|mark_unsent|send_versions_again|put_in_conflict|keep_in_history|give_new_id)";
+const STORING_AS_GIVEN: &str = r"(store_as_given|create_as_given|insert_version_from_sync|apply_stored|set_sync_state|record_deletion|take_deletion|outlast_deletion|apply_held_deletions|set_first_hash|take_from_server|insert_from_server|insert_unless_kept|rebase_on_deletion|bin_as_deleted|mark_accepted|mark_earlier_accepted|mark_known|mark_unsent|send_versions_again|put_beside|put_in_conflict|keep_in_history|give_new_id)";
 
 /// Rust source as its code, without strings and comments, and its strings. Both keep their
 /// place, so that a string can be told to be in a function.

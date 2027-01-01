@@ -10,6 +10,7 @@ use crate::{
 #[cfg(test)]
 use crate::db::Database;
 
+use super::super::account::{self, AccountState};
 use super::super::app::App;
 use super::super::state::InputMode;
 
@@ -323,6 +324,7 @@ fn revoke_this_device(app: &App) -> Result<()> {
 /// and the user hears that its key is still valid.
 pub fn disconnect_from_sync(app: &mut App) -> Result<()> {
     app.debug_log("Disconnect - Starting disconnect from sync server");
+    let key = zeroize::Zeroizing::new(app.key.ok_or_else(|| anyhow::anyhow!("Vault is locked"))?);
 
     // Stop SSE connection since we're disabling sync
     app.stop_sse();
@@ -338,7 +340,8 @@ pub fn disconnect_from_sync(app: &mut App) -> Result<()> {
 
     // Clear sync metadata (credentials, client ID, etc.)
     let sync_repo = SyncRepository::new(db.connection());
-    sync_repo.clear_all()?;
+    sync_repo.clear_all(&key)?;
+    app.account = AccountState::default();
 
     app.debug_log("Disconnect - Sync metadata cleared");
 
@@ -497,6 +500,8 @@ pub fn register_device(app: &mut App, endpoint: &str, email: &str, password: &st
     metadata.last_pull_at = None;
     metadata.pull_cursor = None;
     sync_repo.switch_account(&metadata)?;
+    app.account = AccountState::default();
+    account::expect_look(app, true);
     app.debug_log("[Register] Sync metadata saved to database");
 
     // Update app.settings and persist to database
@@ -847,7 +852,7 @@ mod tests {
 
         let sync_key = generate_sync_key();
         SealedSyncRepository::new(app.db.as_ref().unwrap().connection())
-            .join(&sync_key, 1, SyncKeys::derive(&sync_key).key_id(), app.key.as_ref().unwrap())
+            .join(&sync_key, 1, SyncKeys::derive(&sync_key).key_id(), None, app.key.as_ref().unwrap())
             .unwrap();
     }
 

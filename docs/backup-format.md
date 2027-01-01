@@ -190,7 +190,8 @@ When the TUI restores a note with `needsSync: true` and a `syncedAt`, the note s
 so that a deletion made on another device doesn't take the change with it. Any other note
 counts as sent, unless it changed after the device's last sync. That includes one that no
 server had at the time (`needsSync: true` without `syncedAt`): it can have been sent since,
-and then edited or deleted for good on another device.
+and then edited or deleted for good on another device. One whose `lackedToken` is its
+`contentHash` counts as sent too, and so does a saved search.
 
 `tags` normally has one entry: the whole list, encrypted as a JSON array. An empty list
 means no tags. Older notes can instead have one entry per tag, each an encrypted
@@ -298,7 +299,7 @@ you don't know as you would `sync` or `manual-sync`; don't refuse the version.
 ```
 
 Optional: `syncedAt`, `deletedAt`, `needsSync`, `extra`, and, from a device that has joined a
-sealed account, `contentHash`, `parentHash`, `hashChain` and `serverHash` as for a note. iOS and
+sealed account, `contentHash`, `parentHash`, `hashChain`, `serverHash` and `lackedToken` as for a note. iOS and
 the TUI write `serverHash` whether or not anything is unsent. A backup from an older web client can
 hold `name` and `query` as plaintext. Web encrypts those once, after restoring.
 
@@ -367,7 +368,7 @@ Unless the device has joined a sealed account, the version of what was replaced 
 it isn't sent (on iOS, unless a server later takes that very state), and isn't in later
 backups. If the backup has a version of the same state, that one takes its place.
 
-**Once a device has joined a sealed account**, which none can yet, iOS and the TUI replace the
+**Once a device has joined a sealed account**, which so far only web and the TUI can, where a server allows it, iOS and the TUI replace the
 same notes as before. What a restored note then counts as:
 
 - A note that the vault lacks keeps the backup's token. If the backup says that nothing in it

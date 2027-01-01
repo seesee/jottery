@@ -6,9 +6,9 @@
 mod disk;
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::io::Write;
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -18,12 +18,15 @@ use rust_i18n::t;
 use tempfile::TempDir;
 use zeroize::Zeroizing;
 
+use crate::crypto::sealed::{generate_sync_key, unwrap_sync_key};
 use crate::crypto::CryptoService;
 use crate::db::Database;
 use crate::models::{sync::SyncMetadata, Note};
 use crate::password_storage::create_file_storage;
-use crate::repository::{sync::SyncRepository, NoteRepository};
-use crate::test_support::read_request;
+use crate::repository::sealed_key::{KeyPurpose, PendingKey};
+use crate::repository::{sealed::SealedSyncRepository, sync::SyncRepository, NoteRepository};
+use crate::sealed_vault::{AccountKey, OpenedWith, Over, WrappedKeys};
+use crate::test_support::{local_server, made_up, no_server, read_request};
 use crate::ui::app::App;
 use crate::ui::input::credentials::handle_change_password_confirm_key;
 use crate::ui::input::locked::handle_locked_key;
@@ -34,10 +37,6 @@ use crate::vault;
 const USER_ID: &str = "b3c1f5a2-8f0e-4c55-9d52-2f6a1c0e7a11";
 const TEXT: &str = "Written before the change";
 const ENTER: KeyEvent = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
-
-fn password() -> String {
-    uuid::Uuid::new_v4().to_string()
-}
 
 /// A password that SQLCipher takes for a key as it is, which saves it deriving one each time
 /// that a file is opened.
@@ -54,7 +53,7 @@ struct Home {
 
 impl Home {
     fn new() -> Self {
-        Self::with_password(&password())
+        Self::with_password(&made_up())
     }
 
     fn with_password(password: &str) -> Self {
@@ -131,8 +130,7 @@ fn change(app: &mut App, current: &str, new: &str) {
 
 /// A server that copies the vault's files when it's first asked for anything, and hangs up.
 fn server_copying(path: Arc<Mutex<PathBuf>>, to: PathBuf) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (listener, endpoint) = local_server();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
@@ -154,7 +152,7 @@ fn a_program_ended_during_the_request_leaves_a_vault_that_opens() {
     let left = place.path().join("left");
     let home = Home::new().connect(&server_copying(path.clone(), left.clone()));
     *path.lock().unwrap() = home.path();
-    let new = password();
+    let new = made_up();
 
     change(&mut home.unlocked(), &home.password, &new);
 
@@ -173,6 +171,15 @@ struct Found {
     envelope: String,
     is_owed: bool,
     is_remembered: bool,
+    /// The sealed account's keys as the server is still to get them
+    owed_keys: Vec<String>,
+}
+
+/// By the generation that each is for
+fn owed_keys(conn: &Connection) -> BTreeMap<u64, String> {
+    let mut keys = conn.prepare("SELECT generation, wrapped_key FROM owed_keys").unwrap();
+    let keys = keys.query_map([], |row| Ok((row.get::<_, i64>(0)? as u64, row.get(1)?))).unwrap();
+    keys.map(Result::unwrap).collect()
 }
 
 fn found(conn: &Connection) -> Found {
@@ -181,7 +188,9 @@ fn found(conn: &Connection) -> Found {
                 COALESCE((SELECT server_key_stale FROM sync_metadata), 0),
                 COALESCE((SELECT remember_password FROM settings), 0)",
         [],
-        |row| Ok(Found { envelope: row.get(0)?, is_owed: row.get(1)?, is_remembered: row.get(2)? }),
+        |row| Ok(Found {
+            envelope: row.get(0)?, is_owed: row.get(1)?, is_remembered: row.get(2)?, owed_keys: owed_keys(conn).into_values().collect(),
+        }),
     ).unwrap()
 }
 
@@ -267,7 +276,7 @@ fn assert_all_or_nothing(left: &[PathBuf], old: &str, new: &str, before: &Found,
 fn one_password_opens_the_vault_at_every_write_of_a_change() {
     let (old, new) = (quick_password(), quick_password());
     // Nothing listens there, so the server is never reached
-    let home = Home::with_password(&old).connect("http://127.0.0.1:1");
+    let home = Home::with_password(&old).connect(no_server());
     let mut app = home.unlocked();
     operations::auth::store_password_for_autounlock(&mut app, &old).unwrap();
     let before = found(app.db.as_ref().unwrap().connection());
@@ -287,6 +296,46 @@ fn one_password_opens_the_vault_at_every_write_of_a_change() {
     let end = left.last().unwrap();
     assert!(unlocked(&end.join("test.db"), &new).is_some());
     assert!(unlocked(&end.join("test.db"), &old).is_none());
+}
+
+/// Otherwise the account would end with a password that the person gave up, and nobody told them.
+/// The same for a key that is to be the account's, as in the middle of a move.
+#[test]
+fn what_a_sealed_account_is_owed_has_the_password_that_opens_the_vault() {
+    let (old, new) = (quick_password(), quick_password());
+    let home = Home::with_password(&old).connect(no_server());
+    let mut app = home.unlocked();
+    let (own, to_come) = (generate_sync_key(), generate_sync_key());
+    let pending = PendingKey { user_id: USER_ID.to_string(), purpose: KeyPurpose::Replace, sync_key: to_come.clone(), generation: 4, move_id: None };
+    {
+        let conn = app.db.as_ref().unwrap().connection();
+        let key = AccountKey::of(own.clone(), 3, None, OpenedWith::Another);
+        crate::sealed_sync::join_account(conn, &key, &home.key).unwrap();
+        SealedSyncRepository::new(conn).save_pending_key(&pending, &home.key).unwrap();
+        // An earlier change is owed still
+        WrappedKeys::make(conn, &home.key, &old).unwrap().owe(conn, Over::LastSeen).unwrap().unwrap();
+    }
+    let state = |app: &App| {
+        let conn = app.db.as_ref().unwrap().connection();
+        (found(conn), owed_keys(conn))
+    };
+    let opens = |owed: &BTreeMap<u64, String>, password: &str| {
+        [(3, &own), (4, &to_come)].map(|(generation, key)| {
+            unwrap_sync_key(&owed[&generation], password, USER_ID, generation).is_ok_and(|opened| opened == *key)
+        })
+    };
+    let (before, owed_before) = state(&app);
+    assert!(opens(&owed_before, &old) == [true; 2]);
+
+    let key = home.key;
+    let (_place, left) = left_at_each_act(&home.path(), || {
+        operations::envelope::change_local_password(&mut app, &old, &new, &key).unwrap();
+    });
+
+    let (after, owed_after) = state(&app);
+    assert!(opens(&owed_after, &new) == [true; 2] && opens(&owed_after, &old) == [false; 2]);
+    assert!(!after.is_owed, "the vault's own key is nothing to a sealed account");
+    assert_all_or_nothing(&left, &old, &new, &before, &after);
 }
 
 /// A file with a vault's tables, and room in memory for only a few of its pages, as with a
@@ -311,7 +360,7 @@ fn write_after(conn: &Connection) -> anyhow::Result<()> {
 }
 
 fn envelope(name: &str) -> Found {
-    Found { envelope: name.to_string(), is_owed: false, is_remembered: false }
+    Found { envelope: name.to_string(), is_owed: false, is_remembered: false, owed_keys: vec![] }
 }
 
 #[test]
@@ -334,9 +383,9 @@ fn reasons() -> [String; 3] {
     [no_space(), t!("password.change_in_use").to_string(), t!("password.change_disk_error").to_string()]
 }
 
-/// For a vault as small as the ones here.
+/// For a vault as small as the ones here: twice its size, and room to work in
 fn no_space() -> String {
-    t!("password.change_no_space", size = 1).to_string()
+    t!("password.change_no_space", size = if Database::encrypts_files() { 5 } else { 4 }).to_string()
 }
 
 /// The disk refuses one thing, or everything from then on. Whatever that was, the file opens
@@ -408,7 +457,7 @@ fn a_rekey_that_fails_without_a_reason_is_put_down_to_a_full_disk_if_it_is_full(
         return;
     }
     let (old, new) = (quick_password(), quick_password());
-    for (free, expected) in [(None, t!("password.change_disk_error").to_string()), (Some(1000), no_space())] {
+    for (free, expected) in [(None, t!("password.change_disk_error").to_string()), (Some(Some(1000)), no_space())] {
         let home = tempfile::tempdir().unwrap();
         let db = large_file(&home.path().join("test.db"), &old);
         let mut journalled = 0;
@@ -423,6 +472,42 @@ fn a_rekey_that_fails_without_a_reason_is_put_down_to_a_full_disk_if_it_is_full(
 
         assert!(changed.is_err_and(|e| e.to_string() == expected), "{free:?}");
     }
+}
+
+/// An error of the disk that gives itself away as one can come from a full disk as well.
+#[test]
+fn an_error_of_the_disk_is_put_down_to_its_being_full_if_it_is() {
+    use crate::db::PasswordNotChanged;
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("test.db");
+    std::fs::write(&path, vec![0; 3_000_000]).unwrap();
+    let needed = if Database::encrypts_files() { 10_000_000 } else { 4_000_000 };
+    let of = |code| anyhow::Error::from(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None));
+    let full = || t!("password.change_no_space", size = needed / 1_000_000).to_string();
+    let broken = || t!("password.change_disk_error").to_string();
+    for (code, free, expected) in [
+        (rusqlite::ffi::SQLITE_IOERR, Some(needed - 1), full()), (rusqlite::ffi::SQLITE_IOERR_WRITE, Some(0), full()),
+        (rusqlite::ffi::SQLITE_IOERR, Some(needed), broken()), (rusqlite::ffi::SQLITE_IOERR, None, broken()),
+        (rusqlite::ffi::SQLITE_FULL, Some(u64::MAX), full()),
+    ] {
+        crate::db::FREE_SPACE.set(Some(free));
+        let reason = PasswordNotChanged::given_by(&of(code), Some(&path));
+        crate::db::FREE_SPACE.set(None);
+        assert_eq!(reason.map(|reason| reason.to_string()), Some(expected), "{code} {free:?}");
+    }
+}
+
+/// A disk of some terabytes has more blocks than 32 bits can count.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_free_space_of_a_large_disk_is_read_in_full() {
+    let home = tempfile::tempdir().unwrap();
+    let said = crate::child::command("/bin/df").args(["-k", home.path().to_str().unwrap()]).output().unwrap();
+    let said = String::from_utf8(said.stdout).unwrap();
+    let said: u64 = said.lines().nth(1).unwrap().split_whitespace().nth(3).unwrap().parse().unwrap();
+    let read = crate::db::free_space(&home.path().join("test.db")).unwrap_or(0).max(crate::db::free_space(home.path()).unwrap()) / 1024;
+    // Others write there meanwhile
+    assert!(read.abs_diff(said) < 20_000_000, "{read} {said}");
 }
 
 /// Another copy of the program is part-way through a write, or through reading. SQLCipher
@@ -473,6 +558,38 @@ fn another_copy_that_is_open_cannot_spoil_the_changed_vault() {
     assert_eq!(written.is_err(), Database::encrypts_files());
     drop((db, other));
     assert!(open_file(&path, &new) == Some(envelope("after")));
+}
+
+/// Two copies have the vault open, and one changes the password. Nothing the other does would work
+/// from then on, and nothing it says of that would help.
+#[test]
+fn a_password_changed_in_another_window_asks_for_it_here_and_keeps_what_is_being_typed() {
+    if !Database::encrypts_files() {
+        // The key in memory still opens everything
+        return;
+    }
+    let (old, new) = (quick_password(), quick_password());
+    let (_, endpoint) = crate::test_support::local_server();
+    let home = Home::with_password(&old).connect(&endpoint);
+    let (mut app, mut other) = (home.unlocked(), home.unlocked());
+    (app.settings.sync_enabled, app.settings.sync_endpoint) = (true, Some(endpoint));
+    app.editing_note_id = Some(app.notes[0].id.clone());
+    app.remember_open_note();
+    app.state = AppState::NoteView;
+    app.note_input = "Typed meanwhile".to_string();
+    change(&mut other, &old, &new);
+    assert!(other.unlock_password.as_deref() == Some(&new));
+    drop(other);
+
+    app.trigger_sync();
+    assert!(matches!(app.state, AppState::Locked));
+    let told = app.error.clone().unwrap();
+    assert!(told.contains(t!("password.changed_in_another_window").as_ref()) && told.contains(t!("note.kept_until_unlock").as_ref()), "{told}");
+
+    app.settings.sync_enabled = false;
+    app.password_input = new;
+    operations::auth::unlock(&mut app).unwrap();
+    assert_eq!(app.notes.iter().map(|note| note.content.as_str()).collect::<Vec<_>>(), ["Typed meanwhile"]);
 }
 
 /// A vault can't be opened again after the failure: the app has to lock, not go on without one.
@@ -528,7 +645,7 @@ impl crate::password_storage::PasswordStorage for Full {
     }
 
     fn retrieve(&self) -> crate::password_storage::RetrieveResult {
-        crate::password_storage::RetrieveResult::Found(password())
+        crate::password_storage::RetrieveResult::Found(made_up())
     }
 
     fn delete(&self) -> anyhow::Result<()> {
@@ -571,7 +688,7 @@ fn press_enter(app: &mut App, password: &str) {
 #[test]
 fn a_change_cut_off_by_an_older_release_is_finished_with_the_other_password() {
     let (old, new) = (quick_password(), quick_password());
-    let home = Home::with_password(&old).connect("http://127.0.0.1:1");
+    let home = Home::with_password(&old).connect(no_server());
     let mut app = home.unlocked();
     operations::auth::store_password_for_autounlock(&mut app, &old).unwrap();
     drop(app);
@@ -592,7 +709,7 @@ fn a_change_cut_off_by_an_older_release_is_finished_with_the_other_password() {
     assert!(app.password_input.is_empty());
 
     // A wrong one changes nothing, and the question stays
-    for wrong in [password(), old.clone()] {
+    for wrong in [made_up(), old.clone()] {
         press_enter(&mut app, &wrong);
         assert!(matches!(app.state, AppState::Locked));
         assert!(app.error == Some(t!("password.change_cut_off_wrong").to_string()));
@@ -682,7 +799,7 @@ fn a_wrong_password_names_the_other_one() {
     let home = Home::new();
     let mut app = started(&home.path());
 
-    press_enter(&mut app, &password());
+    press_enter(&mut app, &made_up());
 
     assert!(app.file_password.is_none());
     let expected = if Database::encrypts_files() {

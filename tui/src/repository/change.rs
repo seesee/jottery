@@ -23,8 +23,9 @@ use crate::chain::{extend_chain, place_on, repair_chain, ChainItem, Revision};
 use crate::crypto::sealed::new_token;
 use crate::models::sync::{ConflictData, SyncStatus};
 use crate::models::{Attachment, Note, SyntaxLanguage, UnknownFields};
-use crate::sealed_body::AttachmentBody;
+use crate::sealed_body::{date_for_token, AttachmentBody};
 use crate::sealed_items::join_files;
+use crate::sealed_sync::run::{pass, Point};
 
 use super::note::date_to_outlast;
 
@@ -99,7 +100,7 @@ pub(super) fn has_same_files(one: &[Attachment], other: &[Attachment]) -> bool {
 
 /// Whether two states of a note are the same in everything that its history keeps, so that
 /// nothing is lost with one of them.
-pub(super) fn has_same_contents(one: &Note, other: &Note) -> bool {
+pub(crate) fn has_same_contents(one: &Note, other: &Note) -> bool {
     one.content == other.content
         && one.tags == other.tags
         && has_same_files(&one.attachments, &other.attachments)
@@ -120,6 +121,13 @@ pub(super) fn is_same_state(one: &Note, other: &Note) -> bool {
         && (one.archived, one.archived_at) == (other.archived, other.archived_at)
         && (one.locked, one.locked_at) == (other.locked, other.locked_at)
         && (one.deleted, one.deleted_at) == (other.deleted, other.deleted_at)
+}
+
+/// The date that a deletion gets
+#[derive(Clone, Copy)]
+enum Dated {
+    Now,
+    WhenBinned,
 }
 
 /// A conflict's other side, decrypted.
@@ -255,8 +263,15 @@ impl NoteRepository<'_> {
 
     /// Where a note stands, by its row alone, which needn't open.
     pub(super) fn standing(&self, id: &str, key: &[u8; 32]) -> Result<Standing> {
-        let (standing, modified_at) = self.conn.query_row(
-            "SELECT content_hash, parent_hash, hash_chain, accepted_token, modified_at FROM notes WHERE id = ?1",
+        let (standing, modified_at, sent_date) = self.stored_standing(id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        let date = date_for_token(&modified_at, sent_date.as_deref());
+        standing.completed(self.is_unsent(id)?, || self.sealed().legacy_token(ItemKind::Note, id, date, key))
+    }
+
+    /// The same as the row has it, which may lack a hash, with the dates that one is made from. None without the note
+    pub(super) fn stored_standing(&self, id: &str) -> Result<Option<(Standing, String, Option<String>)>> {
+        Ok(self.conn.query_row(
+            "SELECT content_hash, parent_hash, hash_chain, accepted_token, modified_at, sent_date FROM notes WHERE id = ?1",
             params![id],
             |row| {
                 let standing = Standing {
@@ -265,10 +280,9 @@ impl NoteRepository<'_> {
                     hash_chain: row.get::<_, Option<String>>(2)?.and_then(|json| serde_json::from_str(&json).ok()),
                     accepted_token: row.get(3)?,
                 };
-                Ok((standing, row.get::<_, String>(4)?))
+                Ok((standing, row.get(4)?, row.get(5)?))
             },
-        )?;
-        standing.completed(self.is_unsent(id)?, || self.sealed().legacy_token(ItemKind::Note, id, &modified_at, key))
+        ).optional()?)
     }
 
     /// The server dropped a note's versions when the note was deleted, so if it comes back,
@@ -323,7 +337,7 @@ impl NoteRepository<'_> {
             if !is_listed {
                 return Ok(());
             }
-            let is_only_change = !self.is_unsent(id)?;
+            let is_only_change = !self.is_unsent(id)? || self.is_only_missing(id)?;
             self.revise(id, key)?;
             self.send_history_again_if_dropped(id)?;
             self.conn.execute(
@@ -369,7 +383,7 @@ impl NoteRepository<'_> {
     /// Permanently delete every note in the bin, telling the server.
     pub fn empty_trash(&self, key: &[u8; 32]) -> Result<usize> {
         atomically(self.conn, || {
-            self.record_deletions("deleted = 1", &[], key)?;
+            self.record_deletions("deleted = 1", &[], Dated::Now, key)?;
             self.remove_for_good("deleted = 1", &[])
         })
     }
@@ -378,26 +392,46 @@ impl NoteRepository<'_> {
     /// `older_than`, telling the server. The date is this device's own. A note that came
     /// here deleted has `remote_deleted_at` instead, and doesn't get this far, because a
     /// date from the server shouldn't be able to empty the bin.
+    ///
+    /// Nothing goes while this device joins an account, which another copy of the program can have begun
+    /// just now: so that is asked in the transaction that removes them. Another device may have taken a note out of
+    /// the bin under version 1, and only the end of the joining's pull tells. The next unlock asks
+    /// again.
+    ///
+    /// This runs before the first sync after an unlock. So a deletion has the date on which its note
+    /// went into the bin: if another device took it out since, the server keeps it.
     pub fn purge_expired_bin(&self, older_than: DateTime<Utc>, key: &[u8; 32]) -> Result<usize> {
         const EXPIRED: &str = "deleted = 1 AND remote_deleted_at IS NULL AND deleted_at < ?1";
         let cutoff = older_than.to_rfc3339();
+        if self.conn.is_autocommit() {
+            pass(Point::BeforeStoring);
+        }
         atomically(self.conn, || {
-            self.record_deletions(EXPIRED, params![&cutoff], key)?;
+            if self.sealed().is_joining()? {
+                return Ok(0);
+            }
+            self.record_deletions(EXPIRED, params![&cutoff], Dated::WhenBinned, key)?;
             self.remove_for_good(EXPIRED, params![&cutoff])
         })
     }
 
     /// Permanently remove notes deleted elsewhere that have been in the bin long enough.
     /// Only a sealed account has to be told: some of them may be merely in the bin there. Its
-    /// sync also sees to their files, at its end.
+    /// sync also sees to their files, at its end. Nothing goes while this device joins, as above.
     pub fn purge_remote_deletions(&self, older_than: DateTime<Utc>, key: &[u8; 32]) -> Result<usize> {
         const EXPIRED: &str = "remote_deleted_at < ?1";
         let cutoff = older_than.to_rfc3339();
+        if self.conn.is_autocommit() {
+            pass(Point::BeforeStoring);
+        }
         atomically(self.conn, || {
             if !self.is_joined()? {
                 return self.remove_for_good(EXPIRED, params![&cutoff]);
             }
-            self.record_deletions(EXPIRED, params![&cutoff], key)?;
+            if self.sealed().is_joining()? {
+                return Ok(0);
+            }
+            self.record_deletions(EXPIRED, params![&cutoff], Dated::WhenBinned, key)?;
             let (count, files) = self.remove_but_for_files(EXPIRED, params![&cutoff])?;
             for id in files {
                 self.sealed().free_file(&id)?;
@@ -408,14 +442,18 @@ impl NoteRepository<'_> {
 
     /// Record the deletion of the notes matching `condition`, which are about to go. Once
     /// joined, that is each note's last revision.
-    fn record_deletions(&self, condition: &str, parameters: &[&dyn ToSql], key: &[u8; 32]) -> Result<()> {
+    fn record_deletions(&self, condition: &str, parameters: &[&dyn ToSql], dated: Dated, key: &[u8; 32]) -> Result<()> {
         let is_joined = self.is_joined()?;
         let now = Utc::now();
         for id in self.matching(condition, parameters)? {
+            let deleted_at = match dated {
+                Dated::Now => now,
+                Dated::WhenBinned => self.binned_at(&id)?.map_or(now, |at| at.min(now)),
+            };
             if !is_joined {
                 self.conn.execute(
                     "INSERT OR REPLACE INTO note_deletions (id, deleted_at, synced) VALUES (?1, ?2, 0)",
-                    params![id, now.to_rfc3339()],
+                    params![id, deleted_at.to_rfc3339()],
                 )?;
                 continue;
             }
@@ -424,7 +462,7 @@ impl NoteRepository<'_> {
             self.sealed().record_deletion(&StoredDeletion {
                 kind: ItemKind::Note,
                 id,
-                deleted_at: now,
+                deleted_at,
                 token: Some(revision.content_hash),
                 hash_chain: Some(revision.hash_chain),
                 accepted_token: standing.accepted_token,
@@ -432,6 +470,15 @@ impl NoteRepository<'_> {
             })?;
         }
         Ok(())
+    }
+
+    /// When a note in the bin last changed, which is when it went in there or later. A server refuses a
+    /// deletion that is a moment older than that, and then the note is back.
+    fn binned_at(&self, id: &str) -> Result<Option<DateTime<Utc>>> {
+        let dates: [Option<String>; 2] = self.conn.query_row("SELECT deleted_at, modified_at FROM notes WHERE id = ?1", params![id], |row| {
+            Ok([row.get(0)?, row.get(1)?])
+        })?;
+        Ok(dates.into_iter().flatten().filter_map(|at| DateTime::parse_from_rfc3339(&at).ok()).map(|at| at.to_utc()).max())
     }
 
     /// Keep what the held deletions named, and push those notes back to the server. An

@@ -5,17 +5,12 @@
 //! Everything here is pure: no storage, network or clock. Much of what it reads
 //! is chosen by the server, so every failure is a `SealedDataError`, never a panic.
 
-// The sync key is made, wrapped and unwrapped when a device joins, which nothing does yet
-// (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md)
-#![allow(dead_code)]
-
 use aes_gcm::{
     aead::{Aead, Generate, KeyInit, Payload},
     Aes256Gcm,
 };
 use base64::{engine::general_purpose, Engine as _};
 use hmac::{Hmac, Mac};
-use pbkdf2::pbkdf2_hmac;
 use serde_json::Value;
 use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
@@ -210,12 +205,28 @@ impl SyncKeys {
     }
 }
 
+/// An id for a copy of something whose own id no sealed account can have. It follows from that and the
+/// notes key from before, so it's the same on every device that has those.
+pub fn id_from(old_key: &[u8; KEY_BYTES], kind: &str, id: &str) -> String {
+    let mac = hmac_sha256(old_key, format!("jottery/copy\n{kind}\n{id}").as_bytes());
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&mac[..16]);
+    uuid::Builder::from_random_bytes(bytes).into_uuid().to_string()
+}
+
 pub fn generate_sync_key() -> Zeroizing<[u8; KEY_BYTES]> {
     Zeroizing::new(<[u8; KEY_BYTES]>::generate())
 }
 
+/// 16 random bytes in the letters that both kinds of base64 have. Version 1 of the web client drops a hash with
+/// any other, and a token can get there after a disconnect.
 pub fn new_token() -> String {
-    general_purpose::URL_SAFE_NO_PAD.encode(<[u8; SHORT_ID_BYTES]>::generate())
+    loop {
+        let token = general_purpose::URL_SAFE_NO_PAD.encode(<[u8; SHORT_ID_BYTES]>::generate());
+        if !token.contains(['-', '_']) {
+            return token;
+        }
+    }
 }
 
 fn wrap_data(user_id: &str, generation: u64) -> Result<Vec<u8>, SealedDataError> {
@@ -227,9 +238,7 @@ fn wrap_data(user_id: &str, generation: u64) -> Result<Vec<u8>, SealedDataError>
 
 /// The password is used exactly as typed: normalising it would lock out the other clients.
 fn wrapping_key(password: &str, salt: &[u8], iterations: u32) -> Zeroizing<[u8; KEY_BYTES]> {
-    let mut key = Zeroizing::new([0; KEY_BYTES]);
-    pbkdf2_hmac::<Sha256>(password.as_bytes(), salt, iterations, key.as_mut_slice());
-    key
+    super::derived(password, salt, iterations)
 }
 
 pub fn wrap_sync_key(
@@ -812,6 +821,14 @@ mod tests {
         for blob in [&first, &second] {
             assert_eq!(*unwrap_sync_key(blob, "password", "user", 3).unwrap(), *key);
         }
+    }
+
+    /// Web's version 1 takes only the letters that both kinds of base64 have, and drops the hash of a note that
+    /// comes with another. A token can get there after a disconnect
+    #[test]
+    fn no_token_has_a_letter_that_web_drops_a_hash_for() {
+        let tokens: Vec<String> = (0..200).map(|_| new_token()).collect();
+        assert!(tokens.iter().all(|token| token.len() == 22 && token.chars().all(|c| c.is_ascii_alphanumeric())), "{tokens:?}");
     }
 
     #[test]

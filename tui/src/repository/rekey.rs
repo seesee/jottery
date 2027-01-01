@@ -1,6 +1,7 @@
 //! Moving a vault's contents from one master key to another.
 
 use anyhow::{Context, Result};
+use rusqlite::types::Value;
 use rusqlite::{params, Connection, OptionalExtension};
 use zeroize::Zeroizing;
 
@@ -101,31 +102,36 @@ fn rekey_saved_searches(
     Ok(changed)
 }
 
-/// Re-encrypt what sealed sync keeps: the sync key, and the fields this version doesn't
-/// know. Those read as none if they won't open, so they're no reason to stop.
+/// Re-encrypt what sealed sync keeps: the sync key, a pending one, what a move tells of the items that
+/// it can't take, and the fields this version doesn't know. The last two read as none if they won't
+/// open, so they're no reason to stop.
 fn rekey_sealed_state(
     conn: &Connection,
     crypto: &CryptoService,
     old_key: &[u8; 32],
     new_key: &[u8; 32],
 ) -> Result<()> {
-    let stored: Option<String> = conn.query_row("SELECT sync_key FROM sealed_sync", [], |row| row.get(0)).optional()?;
-    if let Some(stored) = stored {
-        let wrapped: EncryptedData = serde_json::from_str(&stored).context("sync key")?;
-        let sync_key = Zeroizing::new(crypto.unwrap_master_key(old_key, &wrapped).context("sync key")?);
-        let stored = serde_json::to_string(&crypto.wrap_master_key(new_key, sync_key.as_slice())?)?;
-        conn.execute("UPDATE sealed_sync SET sync_key = ?1", params![stored])?;
+    for table in ["sealed_sync", "pending_key"] {
+        let stored: Option<String> = conn.query_row(&format!("SELECT sync_key FROM {table}"), [], |row| row.get(0)).optional()?;
+        if let Some(stored) = stored {
+            let wrapped: EncryptedData = serde_json::from_str(&stored).context("sync key")?;
+            let sync_key = Zeroizing::new(crypto.unwrap_master_key(old_key, &wrapped).context("sync key")?);
+            let stored = serde_json::to_string(&crypto.wrap_master_key(new_key, sync_key.as_slice())?)?;
+            conn.execute(&format!("UPDATE {table} SET sync_key = ?1"), params![stored])?;
+        }
     }
 
-    for (table, id_column) in [("notes", "id"), ("note_versions", "version_key"), ("saved_searches", "id")] {
-        let mut read = conn.prepare(&format!("SELECT {id_column}, extra FROM {table} WHERE extra IS NOT NULL"))?;
-        let rows: Vec<(String, String)> = read
+    for (table, id_column, column) in [
+        ("notes", "id", "extra"), ("note_versions", "version_key", "extra"), ("saved_searches", "id", "extra"), ("move_items", "rowid", "about"),
+    ] {
+        let mut read = conn.prepare(&format!("SELECT {id_column}, {column} FROM {table} WHERE {column} IS NOT NULL"))?;
+        let rows: Vec<(Value, String)> = read
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
 
-        let mut write = conn.prepare(&format!("UPDATE {table} SET extra = ?1 WHERE {id_column} = ?2"))?;
-        for (id, extra) in rows {
-            let plain = serde_json::from_str::<EncryptedData>(&extra).ok()
+        let mut write = conn.prepare(&format!("UPDATE {table} SET {column} = ?1 WHERE {id_column} = ?2"))?;
+        for (id, stored) in rows {
+            let plain = serde_json::from_str::<EncryptedData>(&stored).ok()
                 .and_then(|encrypted| crypto.decrypt_text(&encrypted, old_key).ok());
             if let Some(plain) = plain {
                 write.execute(params![serde_json::to_string(&crypto.encrypt_text(&plain, new_key)?)?, id])?;
@@ -256,7 +262,9 @@ mod tests {
     #[test]
     fn the_sync_key_and_unknown_fields_move_with_the_vault() {
         use crate::crypto::sealed::{generate_sync_key, SyncKeys};
+        use crate::repository::sealed_move::{About, MoveRow, RowState};
         use crate::repository::{saved_search::SearchSyncState, sealed::SealedSyncRepository, SavedSearchRepository};
+        use crate::sealed_replies::ItemRef;
 
         let vault = vault();
         let conn = vault.db.connection();
@@ -274,10 +282,15 @@ mod tests {
         searches.set_sync_state(&search.id, &state, &vault.old_key).unwrap();
         let sync_key = generate_sync_key();
         let sealed = SealedSyncRepository::new(conn);
-        sealed.join(&sync_key, 1, SyncKeys::derive(&sync_key).key_id(), &vault.old_key).unwrap();
+        sealed.join(&sync_key, 1, SyncKeys::derive(&sync_key).key_id(), None, &vault.old_key).unwrap();
+
+        let left = (ItemRef { kind: "note".to_string(), id: "left".to_string() }, MoveRow { state: RowState::Left, ..Default::default() });
+        let about = About { title: Some("Its title".to_string()), date: None };
+        sealed.put_move_row(&left.0, &MoveRow { about: about.sealed(&vault.old_key).unwrap(), ..left.1 }).unwrap();
 
         rekey_vault(conn, &CryptoService::new(), &vault.old_key, &vault.new_key).unwrap();
 
+        assert_eq!(sealed.left_rows().unwrap()[0].1.about(&vault.new_key), about);
         assert_eq!(notes.get(&vault.note.id, &vault.new_key).unwrap().unwrap().extra, extra);
         assert_eq!(versions.get_version_with_key("another", &vault.new_key).unwrap().unwrap().extra, extra);
         assert_eq!(searches.sync_state(&search.id, &vault.new_key).unwrap().unwrap().extra, extra);

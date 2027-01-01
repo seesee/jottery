@@ -294,7 +294,7 @@ The clients treat the server as untrusted for the content of notes, but not for 
 
 ### Sealed Sync (Not Switched On)
 
-The clients and the server contain a second way to sync that closes several of the limits above. **It isn't switched on, so it protects nobody yet**: no released client uses it, of the clients only web can join a sealed account, and a server lets no account in unless its operator sets `SEALED_SYNC`. Until then the list above is what holds. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#two-ways-to-sync) explains the two ways.
+The clients and the server contain a second way to sync that closes several of the limits above. **It isn't switched on, so it protects nobody yet**: no released client uses it, of the clients only web and the TUI can join a sealed account, and a server lets no account in unless its operator sets `SEALED_SYNC`. Until then the list above is what holds. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#two-ways-to-sync) explains the two ways.
 
 **What it will protect, for an account that uses it:**
 
@@ -302,7 +302,7 @@ The clients and the server contain a second way to sync that closes several of t
 - **An item is bound to what it is.** Its kind, id and revision are authenticated with it, and a file's id with the file. An item or file that was changed, or passed off as another, doesn't open, and the client keeps its own copy and records that it couldn't verify the server's.
 - **Only a deletion made by one of the account's devices deletes.** It is sealed like everything else.
 - **The server doesn't choose the salt** of the wrapped key. That is random, and the user id and the key's generation are authenticated with it.
-- **The key for the server's copy is separate** from the key of each device's own vault, so that it can be replaced without re-encrypting the devices. The web client can do that, where a server allows it; the others can't yet.
+- **The key for the server's copy is separate** from the key of each device's own vault, so that it can be replaced without re-encrypting the devices. The web client and the TUI can do that, where a server allows it; iOS can't yet.
 
 So a server won't be able to make a device show, send or delete anything that no device of the account made. A device that was lost or stolen while it was in the account is still one of its devices: what it seals is genuine.
 
@@ -324,7 +324,7 @@ Sealing proves who made an item, not that it is the latest one, or that it is al
 These limits stay as they are:
 
 - **The account password.** The server still receives it at every sign-in, so it must differ from the notes password.
-- **An old password.** Changing the notes password doesn't change the sync key. Whoever kept an old wrapped key, the server included, and knows the old password can still read everything, later notes too. Only a new sync key ends that, and no client can make one yet.
+- **An old password.** Changing the notes password doesn't change the sync key. Whoever kept an old wrapped key, the server included, and knows the old password can still read everything, later notes too. Only a new sync key ends that, which the web client and the TUI can make, where a server allows it.
 - **A weak notes password.** The server holds the wrapped key, so it can guess at the password as often as it likes, without anybody noticing.
 - **The web client's code** comes from the server, so a web user has to trust it.
 - **A device's own vault** can be opened by someone who has the device's storage from before a password change, and the old password.
