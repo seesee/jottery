@@ -39,7 +39,9 @@ struct DrawingPresentationTests {
             state.insertDrawing(in: noteId, at: nil)
             let session = try #require(state.openDrawing)
             await waitUntil { session.isOpen && canvas?.window != nil }
-            return (session, DrawingPageHost(window: window, webView: try #require(canvas)))
+            let page = DrawingPageHost(window: window, webView: try #require(canvas))
+            await page.canMakePictures()
+            return (session, page)
         }
 
         func attachmentCount() -> Int? { state.displayedNote(id: noteId)?.attachments.count }

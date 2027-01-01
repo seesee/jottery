@@ -16,6 +16,9 @@ enum TestVaults {
             .appendingPathComponent("jottery-test-vault-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let state = AppState()
+        // The last save of a drawing has 30 seconds in the app, which a slow machine can need in full. A test about that
+        // limit decides itself when it's up. This one only ends a test whose page never answers
+        state.pendingSaves.pause = { _ in try? await Task.sleep(for: .seconds(300)) }
         try state.initialise(database: TestFolder.database(in: dir))
         return state
     }

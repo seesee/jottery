@@ -41,7 +41,26 @@ struct DrawingPageHost {
             let below = "innerHeight - document.getElementById('canvas').getBoundingClientRect().bottom"
             return (try? await host.run("Math.abs(\(below) - \(bottom)) < 1")) == "true"
         }
+        if !session.isClosed { await host.canMakePictures() }
         return host
+    }
+
+    /// Waits until WebKit can turn a canvas into a picture, which its GPU process does. On a slow machine, where that has
+    /// only just been started for the first page, it can leave WebKit without an answer for 15 seconds. The canvas then has
+    /// no picture to give, and the app rightly says that the drawing couldn't be saved and can be tried again.
+    func canMakePictures() async {
+        let isMade = await waitUntil {
+            let made = try? await webView.callAsyncJavaScript("""
+            const canvas = document.createElement('canvas');
+            canvas.width = canvas.height = 400;
+            canvas.getContext('2d').fillRect(0, 0, 400, 400);
+            const picture = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+            canvas.width = 0;
+            return picture !== null;
+            """, contentWorld: .page)
+            return made as? Bool == true
+        }
+        if !isMade { Issue.record("WebKit never made a picture") }
     }
 
     func close() {
@@ -209,6 +228,7 @@ final class RawDrawingPage: NSObject, WKScriptMessageHandler {
         let url = try #require(DrawingCanvasView.bundleURL)
         page.host.webView.loadFileURL(url, allowingReadAccessTo: url)
         await waitUntil { page.messages == [.ready] }
+        await page.host.canMakePictures()
         page.messages = []
         return page
     }

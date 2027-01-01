@@ -153,6 +153,32 @@ struct DrawingSessionTests {
         #expect(try ids(of: id, in: state) != [ref.id])
     }
 
+    /// The page was only slower than the limit, as on a phone that is very busy.
+    @Test("a second Done after the limit loses the drawing, saves it twice, or never closes")
+    func doneAgainAfterTheLimit() async throws {
+        let state = try makeState()
+        let (id, ref) = try noteWithDrawing(in: state)
+        let (session, page) = try await edit(ref, of: id, in: state)
+        page.open()
+        page.draw(testPNG("two"))
+        page.answer = nil
+        state.pendingSaves.pause = { _ in }
+        await session.done()
+        #expect(!session.isClosed && session.isDirty && session.errorMessage == L.inkSaveFailed)
+        #expect(try ids(of: id, in: state) == [ref.id])
+
+        let limitIsUp = AsyncGate()
+        state.pendingSaves.pause = { _ in await limitIsUp.wait() }
+        let again = Task { await session.done() }
+        await waitUntil { await limitIsUp.waitingCount == 1 }
+        session.receive(.saved(token: session.token, bytes: testPNG("two").base64EncodedString()))
+        await again.value
+        #expect(session.isClosed && session.errorMessage == nil)
+        let saved = try ids(of: id, in: state)
+        #expect(saved.count == 1 && saved != [ref.id])
+        await limitIsUp.open()
+    }
+
     @Test func aPageThatNeverAnswersDoneLeavesTheUserAWayOut() async throws {
         let state = try makeState()
         let limitIsUp = AsyncGate()
