@@ -546,12 +546,24 @@ function deletionOf(
   kind: 'note' | 'search',
   item: Note | SavedSearch,
   prepared: PreparedChange,
-  syncState?: NoteSyncMetadata
+  syncState?: NoteSyncMetadata,
+  deletedAt = new Date().toISOString()
 ): DeletionRecord {
   const { contentHash, hashChain, serverHash } = revise(item, prepared, syncState);
   return {
-    id: item.id, deletedAt: new Date().toISOString(), synced: false, kind, token: contentHash, chain: hashChain, acceptedToken: serverHash,
+    id: item.id, deletedAt, synced: false, kind, token: contentHash, chain: hashChain, acceptedToken: serverHash,
   };
+}
+
+/**
+ * When a note that is purged was last touched as far as this device knows: as it was put in the bin,
+ * if nothing was changed in it there. The purge runs before the first sync after an unlock, so with the
+ * date of now it would win over another device that has taken the note out of the bin since, and
+ * delete it everywhere. The server of version 1 refuses this one, and the next pull brings the note.
+ */
+function lastTouched({ deletedAt, modifiedAt }: Note): string {
+  const known = [deletedAt, modifiedAt].map(date => Date.parse(asTimestampString(date ?? ''))).filter(time => !Number.isNaN(time));
+  return new Date(known.length ? Math.min(Math.max(...known), Date.now()) : Date.now()).toISOString();
 }
 
 /**
@@ -570,11 +582,12 @@ export async function recordNoteDeletion(id: string, { isPurge = false } = {}): 
       if (await isJoinedIn(tx) !== joined) return false;
       const note = await tx.objectStore(STORES.NOTES).get(id);
       if (isPurge && (!note?.deleted || (await deviceIn(tx))?.joinStage !== undefined)) return 'left';
+      const deletedAt = isPurge && note ? lastTouched(note) : new Date().toISOString();
       if (!joined) {
-        await tx.objectStore(STORES.DELETIONS).put({ id, deletedAt: new Date().toISOString(), synced: false });
+        await tx.objectStore(STORES.DELETIONS).put({ id, deletedAt, synced: false });
       } else if (note) {
         const current = { ...prepared, ownToken: note.contentHash || prepared.ownToken };
-        await tx.objectStore(STORES.DELETIONS).put(deletionOf('note', note, current, await syncStateOf(tx, id)));
+        await tx.objectStore(STORES.DELETIONS).put(deletionOf('note', note, current, await syncStateOf(tx, id), deletedAt));
       }
 
       await deleteVersionsIn(tx, id);

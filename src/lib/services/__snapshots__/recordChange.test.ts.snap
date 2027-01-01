@@ -3170,7 +3170,7 @@ exports[`not joined, what is stored is what it always was: > 'preview', a note t
 exports[`not joined, what is stored is what it always was: > 'purge', a note that is 'clean' 1`] = `
 "{
  "deletions a0000000-0000-4000-8000-000000000003 (new)": {
-  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "deletedAt": "2026-11-01T10:00:00.000Z",
   "id": "a0000000-0000-4000-8000-000000000003",
   "synced": false
  },
@@ -3184,7 +3184,7 @@ exports[`not joined, what is stored is what it always was: > 'purge', a note tha
 exports[`not joined, what is stored is what it always was: > 'purge', a note that is 'unsent' 1`] = `
 "{
  "deletions a0000000-0000-4000-8000-000000000003 (new)": {
-  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "deletedAt": "2026-11-01T10:00:00.000Z",
   "id": "a0000000-0000-4000-8000-000000000003",
   "synced": false
  },
@@ -3198,7 +3198,7 @@ exports[`not joined, what is stored is what it always was: > 'purge', a note tha
 exports[`not joined, what is stored is what it always was: > 'purge', a note that is 'without a hash' 1`] = `
 "{
  "deletions a0000000-0000-4000-8000-000000000003 (new)": {
-  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "deletedAt": "2026-11-01T10:00:00.000Z",
   "id": "a0000000-0000-4000-8000-000000000003",
   "synced": false
  },

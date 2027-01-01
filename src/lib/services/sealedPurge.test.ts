@@ -1,10 +1,15 @@
 /** The bin empties itself at an unlock, which mustn't delete for everybody what another device has taken out of it */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { oldNote, oldVault, putRows } from '../../test/oldVault';
-import { closeVault, ID, noteBody, NOW, sealed, synced, type JoinedVault } from '../../test/sealedVault';
+import { closeVault, EARLIER, ID, noteBody, NOW, sealed, synced, type JoinedVault } from '../../test/sealedVault';
 import { PASSWORD } from '../../test/secrets';
+import { oldNote as sentNote, oldWorld, plantOld, type OldWorld } from '../../test/movingVault';
+import { settings } from '../stores/appStore';
+import type { UserSettings } from '../types';
+import { noteRepository } from './noteRepository';
 import { noteService } from './noteService';
 import { join } from './sealedJoin';
+import { syncService } from './syncService';
 
 const LONG_AGO = '2026-10-01T10:00:00.000Z';
 
@@ -29,6 +34,7 @@ describe('a note that has been in this bin for more than a month, and that anoth
   afterEach(closeVault);
 
   it.each([
+    ['before this device joins', async () => { await unlocks(); await joins(); }],
     ['while it joins', async () => { await stopsHalfway(); await unlocks(); await joins(); }],
     ['once it has joined', async () => { await joins(); await unlocks(); }],
   ])('is still there if the bin is emptied %s', async (_when, act) => {
@@ -38,12 +44,6 @@ describe('a note that has been in this bin for more than a month, and that anoth
     expect(await noteService.getNote(ID(1))).toMatchObject({ content: 'kept', deleted: false });
   });
 
-  it('goes if the bin is emptied before this device joins, as version 1 lets a deletion of that moment win', async () => {
-    await unlocks();
-    await joins();
-    expect(world.server.vaultOf(world.account).items.get(`note ${ID(1)}`)!.item.gone).toBe(true);
-  });
-
   it('is purged at the next unlock if it is still in the bin then', async () => {
     world.server.vaultOf(world.account).items.clear();
     await stopsHalfway();
@@ -51,5 +51,56 @@ describe('a note that has been in this bin for more than a month, and that anoth
     await joins();
     expect(await unlocks()).toBe(1);
     expect(await noteService.getNote(ID(1))).toBeNull();
+  });
+});
+
+describe('the bin of a device that hasn\'t joined, emptied at an unlock before its first sync', () => {
+  let world: OldWorld;
+  const BINNED = '2026-10-01T10:00:00.000Z';
+  const syncs = async () => { expect(await syncService.syncNow()).toMatchObject({ success: true }); };
+  /** Binned here or there for long enough, and both have it so */
+  const isBinned = async (modifiedAt: string) => {
+    await putRows({ notes: [await oldNote(1, { text: 'kept', deleted: true, deletedAt: BINNED, binnedAt: BINNED, modifiedAt })] });
+    await plantOld(world, { notes: [await sentNote(1, { text: 'kept', deleted: true, deletedAt: BINNED, modifiedAt })] });
+  };
+
+  beforeEach(async () => {
+    for (const level of ['log', 'warn'] as const) vi.spyOn(console, level).mockImplementation(() => {});
+    world = await oldWorld();
+    settings.set({ syncEnabled: true } as UserSettings);
+  });
+  afterEach(closeVault);
+
+  it('leaves a note that another device has taken out of it, on both', async () => {
+    await isBinned(BINNED);
+    const there = world.old.notes.get(ID(1))!;
+    Object.assign(there, { deleted: false, deletedAt: undefined, modifiedAt: EARLIER });
+    world.old.touch(there);
+
+    await noteService.purgeOldDeletedNotes();
+    await syncs();
+    await syncs();
+    expect(world.old.notes.get(ID(1))).toMatchObject({ deleted: false });
+    expect(await noteService.getNote(ID(1))).toMatchObject({ content: 'kept', deleted: false });
+  });
+
+  it.each([
+    ['as it was binned', BINNED],
+    ['changed in the bin since, which both know', EARLIER],
+  ])('deletes one for good everywhere that nobody has taken out: %s', async (_what, modifiedAt) => {
+    await isBinned(modifiedAt);
+    expect(await noteService.purgeOldDeletedNotes()).toBe(1);
+    await syncs();
+    await syncs();
+    expect(world.old.notes.has(ID(1))).toBe(false);
+    expect(world.old.tombstones.has(ID(1))).toBe(true);
+    expect(await noteService.getNote(ID(1))).toBeNull();
+  });
+
+  it('takes no date from a server for it that is still to come', async () => {
+    const ahead = '2027-06-01T10:00:00.000Z';
+    await putRows({ notes: [await oldNote(1, { deleted: true, deletedAt: ahead, binnedAt: BINNED, modifiedAt: ahead })] });
+    await noteService.purgeOldDeletedNotes();
+    expect(await noteRepository.getPendingDeletions()).toEqual([{ id: ID(1), deletedAt: NOW }]);
   });
 });
