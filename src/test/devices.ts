@@ -677,6 +677,7 @@ export class Household {
   /** Delete notes for good, with every text that this device has of them */
   private async purge(ids: string[], act: () => Promise<unknown>): Promise<void> {
     const seen = (await this.textsHere()).filter(({ noteId }) => ids.includes(noteId));
+    const files = (await this.files()).stored;
     await act();
     const gone = [];
     for (const id of ids) if (await getDB().getKey(STORES.NOTES, id) === undefined) gone.push(id);
@@ -694,6 +695,11 @@ export class Household {
       else if (others.every(id => typed.deletedFrom.has(id))) typed.deletedAfter = others;
     }
     const isIn = await this.isIn();
+    if (!isIn) {
+      // Version 1 doesn't send the files of old versions, so this may have been the only copy
+      const { stored } = await this.files();
+      for (const id of files) if (!stored.has(id) && !this.old!.blobs.has(id)) this.leftFiles.add(id);
+    }
     for (const id of ids) {
       this.deleted.add(id);
       if (!isIn) this.deletedBefore.set(id, this.clock);

@@ -89,14 +89,14 @@ async function run(seed: number, isOld = false): Promise<void> {
 
     const { named, inNotes, stored } = await home.files();
     const { blobs } = home.server.vaultOf(device.account);
-    // The note went up and its file didn't, and then the only device that had it got an old backup
+    // The note went up and its file didn't, and then the only device that had it got an old backup, or its person deleted the note for good
     const { leftFiles } = home;
     const isLeft = (id: string) => leftFiles.has(id) && !stored.has(id) && !blobs.has(id);
     expect([...inNotes].filter(id => !stored.has(id) && !isLeft(id)), `files that ${device.name} lacks`).toEqual([]);
     // Those of old versions are fetched when somebody asks for the version
     const nowhere = [...named].filter(id => !stored.has(id) && !blobs.has(id));
     expect(nowhere.filter(id => !isLeft(id)), `files of ${device.name} that nobody has`).toEqual([]);
-    if (nowhere.length) Household.count('a file that was only on a device that then got an old backup', nowhere.length);
+    if (nowhere.length) Household.count('a file that was only on a device that lost it or deleted it', nowhere.length);
     expect([...stored].filter(id => !named.has(id) && !device.strays.has(id)), `files that ${device.name} keeps for nothing`).toEqual([]);
 
     const before = await home.dump();
