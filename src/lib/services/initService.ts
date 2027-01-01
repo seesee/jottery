@@ -28,7 +28,7 @@ import { syncService } from './syncService';
 import { passwordUnlocksVault } from './vaultPassword';
 import { pendingSyncSetup, restrictConnections, serverToAllow } from './cspService';
 import { searchService } from './searchService';
-import { AccountKeyExistsError, AccountKeyUnreadableError, LocalNotesOrphanedError, ValidationError } from '../errors';
+import { AccountKeyExistsError, AccountKeyUnreadableError, ApplicationLockedError, LocalNotesOrphanedError, ValidationError } from '../errors';
 import { isNotesPasswordLongEnough, MIN_NOTES_PASSWORD_LENGTH } from '../utils/passwordRules';
 import { toast } from '../utils/toast.svelte';
 import { get } from 'svelte/store';
@@ -539,6 +539,13 @@ async function uploadWrappedKey(password: string, masterKeyBytes: Uint8Array, wr
   }, write);
 
   await syncRepository.updateMetadata({ serverKeyVerified: true, serverKeyStale: false }, { apiKey: syncMetadata.apiKey });
+}
+
+/** Give the server its key under this vault's password, in place of the one that it was read to have */
+export async function finishPasswordChange(password: string, existing: WrappedKeyResponse): Promise<void> {
+  const masterKey = keyManager.getMasterKey();
+  if (!masterKey) throw new ApplicationLockedError();
+  await uploadWrappedKey(password, masterKey.keyBytes, overwriteOf(existing));
 }
 
 /** The key changed between reading it and writing, so the write was refused. */

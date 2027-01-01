@@ -19,15 +19,16 @@ import type { IDBPTransaction } from 'idb';
 import { CryptoError } from '../errors';
 import type { MoveItem, MoveRecord, MoveTrouble, Note, NoteVersion, SealedItem, SealedKind } from '../types';
 import { asTimestampString } from '../utils/timestamps';
+import { AuthApiError } from './authService';
 import { applyContentHash, cryptoService } from './crypto';
 import { getDB, STORES, writeTogether, type JotteryDB } from './db';
-import { serverWrappingIterations, unwrapServerBlob } from './initService';
+import { finishPasswordChange, serverWrappingIterations, unwrapServerBlob } from './initService';
 import { keyManager, requireMasterKey } from './keyManager';
 import { isSameSave } from './noteRepository';
 import type { NoteBody, VersionBody } from './sealedBody';
 import {
   commitMove, countedSize, endMove, getOldWrappedKey, listMove, putMoveBlob, putMoveItems, SealedSyncError, startMove,
-  type HeldName, type MoveCommit, type RefusedItem, type SealedServer, type StartedMove, type Vault,
+  type HeldName, type MoveCommit, type OldWrappedKey, type RefusedItem, type SealedServer, type StartedMove, type Vault,
 } from './sealedClient';
 import { deriveSyncKeys, generateSyncKey, type SyncKeys } from './sealedFormat';
 import { bodyOfNote, bodyOfSearch, bodyOfVersion, noteFrom, sealBody, sealFile, versionFrom } from './sealedItems';
@@ -370,7 +371,7 @@ async function openPresent(run: Run, vault: Vault | null): Promise<Present> {
     return run.present = { wrappedKey, keyUpdatedAt };
   }
 
-  const wrapped = await patiently(run, () => getOldWrappedKey(run.server));
+  const wrapped = await oldWrappedKey(run);
   if (!wrapped) {
     // The notes are then under the master key of whoever has synced them
     if (!await envelopeOpenedBy(password)) throw new Ended({ state: 'wrongPassword' });
@@ -383,6 +384,31 @@ async function openPresent(run: Run, vault: Vault | null): Promise<Present> {
   const masterKey = await unwrapServerBlob(wrapped, password, userId);
   if (!masterKey) throw await refuse();
   return run.present = { wrappedKey: blob, keyUpdatedAt: updatedAt, masterKey };
+}
+
+/**
+ * The key of an account from before sealed sync. If a change of this vault's password never got to the
+ * server, and it is that password which was given, the change is finished first, as an unlock does it.
+ * Otherwise the account would keep the one before for good, which can be why it was changed.
+ */
+async function oldWrappedKey(run: Run): Promise<OldWrappedKey | null> {
+  const { asker: { userId }, options: { password } } = run;
+  for (let tries = 1; ; tries++) {
+    const wrapped = await patiently(run, () => getOldWrappedKey(run.server));
+    if (!wrapped || tries > MAX_TEXTS || !(await syncRepository.getMetadata())?.serverKeyStale || !await envelopeOpenedBy(password)) return wrapped;
+    if (serverWrappingIterations(wrapped) === null || await unwrapServerBlob(wrapped, password, userId)) return wrapped;
+    const isOver = await patiently(run, async () => {
+      try {
+        await finishPasswordChange(password, wrapped);
+      } catch (error) {
+        if (!(error instanceof AuthApiError)) throw stopFor(error) ?? new SealedSyncError('offline');
+        if (error.status >= 500 || error.status === 429) throw new SealedSyncError('server_error');
+        return error.status !== 409; // it takes none, or another device has just written one
+      }
+      return false;
+    });
+    if (isOver) return wrapped;
+  }
 }
 
 /** This vault's own master key */
@@ -868,11 +894,14 @@ async function compareCopy(run: Moving): Promise<Copy | undefined> {
   const listed = new Map<RowName, string | undefined>();
   const rows = await readAllRows();
   const on = leadingOn();
+  const limit = itemsAtMost(rows.size);
   let after: string | undefined;
+  let read = 0;
   do {
     const page = await patiently(run, () => listMove(run.server, after));
     if (page?.moveId !== moveId) throw new SealedSyncError('move_lost');
-    if (listed.size > itemsAtMost(rows.size)) throw new SealedSyncError('unreadable_reply');
+    read += page.items.length + page.blobs.length;
+    if (read > limit) throw new SealedSyncError('unreadable_reply');
     for (const { kind, id, rev } of page.items) listed.set(rowName(kind, id), rev);
     for (const id of page.blobs) listed.set(rowName('file', id), undefined);
     after = page.after === null ? undefined : on(page.after);

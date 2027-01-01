@@ -8,7 +8,7 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FakeRequest } from '../../test/fakeSealedServer';
 import {
-  agreeing, bytesOf, expectedOf, oldNote, oldVersion, oldWorld, openAccount, plantBad, plantMuch, plantOld, quickPasswords, rowsLeft, sealedWorld, shownBy, wrappedOld, type OldWorld, type Shown,
+  agreeing, bytesOf, expectedOf, oldBlob, oldNote, oldVersion, oldWorld, openAccount, plantBad, plantMuch, plantOld, quickPasswords, rowsLeft, sealedWorld, shownBy, wrappedOld, type OldWorld, type Shown,
 } from '../../test/movingVault';
 import { setPassword, USER, wrappedFor } from '../../test/oldVault';
 import { OTHER_PASSWORD, PASSWORD, SYNC_KEY, THIRD_PASSWORD } from '../../test/secrets';
@@ -149,6 +149,34 @@ describe('an account of version 1', () => {
       expect(await upgrade({ password: OTHER_PASSWORD })).toMatchObject({ ...done, join: { passwordDiffers: true } });
       await expectMoved(world, OTHER_PASSWORD);
       expect(await syncRepository.getSealedDevice()).toMatchObject({ passwordChangedElsewhere: true });
+    });
+
+    describe('after a change of this vault\'s password that the server hasn\'t had yet', () => {
+      const isPut = ({ method, path }: FakeRequest) => method === 'PUT' && path === '/api/v1/auth/wrapped-key';
+      /** The account is still under the one before, which may have leaked */
+      beforeEach(async () => {
+        world.old.putKey(await wrappedOld(OTHER_PASSWORD));
+        await syncRepository.updateMetadata({ serverKeyStale: true });
+      });
+
+      it.each<[string, (() => Response) | undefined]>([
+        ['at once', undefined],
+        ['though the server fails first', () => answer(500)],
+        ['though another device writes the key at that moment', () => answer(409)],
+      ])('finishes that, so the account doesn\'t stay under the old one for good: %s', async (_how, first) => {
+        if (first) onceBefore(world, isPut, first);
+        expect(await upgrade()).toMatchObject(done);
+        await expectMoved(world);
+        expect((await syncRepository.getSealedDevice())?.passwordChangedElsewhere).toBeUndefined();
+        expect(await checkServerPassword(PASSWORD)).toBe('inStep');
+      });
+
+      it('goes by the account\'s if the server takes no change any more', async () => {
+        world.server.before = async request => isPut(request) ? answer(426, 'update_required') : undefined;
+        expect(await upgrade()).toEqual({ state: 'needsPassword' });
+        expect(await upgrade({ password: OTHER_PASSWORD })).toMatchObject({ ...done, join: { passwordDiffers: true } });
+        await expectMoved(world, OTHER_PASSWORD);
+      });
     });
 
     it('without a key of the account by whoever has synced it', async () => {
@@ -362,6 +390,27 @@ describe('an account of version 1', () => {
         await edit();
         const [second] = (await goOn()).outcome.copiedNoteIds!;
         expect([await contents(first), await contents(second)]).toEqual([undefined, '# Kept\nEDITED']);
+      });
+
+      it.each<[string, () => Promise<unknown>, string | undefined]>([
+        ['typed in', () => noteService.updateNote(first, { content: 'typed just now' }), 'typed just now'],
+        ['put in the bin', () => noteService.deleteNote(first), '# Kept'],
+        ['deleted for good', () => noteService.permanentlyDeleteNote(first), undefined],
+      ])('and is %s between the reading and the storing of it: neither that nor the new state is lost', async (_what, act, left) => {
+        world.old.blobs.set(ID(45), await oldBlob(bytesOf('new')));
+        await plantOld(world, {
+          notes: [await oldNote('my-note', { text: '# Kept\nEDITED', contentHash: 'c'.repeat(64), attachments: [{ id: ID(45), filename: await encrypt('new.txt'), mimeType: 'text/plain', size: 3, data: ID(45) }] })],
+        });
+        // The file is the last that is made ready before the copy is stored
+        const { encryptBinary } = cryptoService;
+        vi.spyOn(cryptoService, 'encryptBinary').mockImplementationOnce(async (...args) => {
+          await act();
+          return encryptBinary.apply(cryptoService, args);
+        });
+        const { outcome } = await goOn();
+        const second = outcome.copiedNoteIds!.find(id => id !== first)!;
+        expect((await contents(first))?.split('\n')[0]).toBe(left);
+        expect(await contents(second)).toBe('# Kept\nEDITED');
       });
 
       it('as it is committed: that is asked about, and then in the copy', async () => {

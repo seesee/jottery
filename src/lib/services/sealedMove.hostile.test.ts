@@ -185,11 +185,22 @@ describe.each(['upgrade', 'replaceKey'] as const)('%s', purpose => {
   it('a list without an end', async () => {
     let n = 0;
     rewrite(world, ({ path, method }) => path.startsWith(MOVE) && method === 'GET', (said: { items: unknown[] }) => said.items.length === 0 ? said
-      : { ...said, items: Array.from({ length: 2000 }, () => ({ kind: 'note', id: crypto.randomUUID(), rev: 'x'.repeat(22) })), after: `further.${++n}` });
+      : { ...said, items: Array.from({ length: 1000 }, () => ({ kind: 'note', id: crypto.randomUUID(), rev: 'x'.repeat(22) })), after: `further.${++n}` });
     const { fetch } = world.server;
     vi.stubGlobal('fetch', (url: string, init: RequestInit) => fetch(String(url).replace(/\?after=further.*/, ''), init));
     expect(await run(purpose)).toEqual({ state: 'stopped', reason: 'unreadableReply' });
-    expect(n).toBeLessThan(10);
+    expect(n).toBeLessThan(15);
+  });
+
+  it('the same list for ever, each time as the next', async () => {
+    let n = 0;
+    world.server.before = async ({ path }) => path.startsWith(MOVE) && n > 50 ? json({}, 400) : undefined;
+    rewrite(world, ({ path, method }) => path.startsWith(MOVE) && method === 'GET', (said: { items: object[] }) => said.items.length === 0 ? said
+      : { ...said, items: Array.from({ length: 1000 }, () => said.items[0]), after: `again.${++n}` });
+    const { fetch } = world.server;
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => fetch(String(url).replace(/\?after=again.*/, ''), init));
+    expect(await run(purpose)).toEqual({ state: 'stopped', reason: 'unreadableReply' });
+    expect(n).toBeLessThan(15);
   });
 
   it('a list that goes round for ever', async () => {
