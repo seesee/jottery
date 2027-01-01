@@ -218,8 +218,15 @@ pub fn generate_sync_key() -> Zeroizing<[u8; KEY_BYTES]> {
     Zeroizing::new(<[u8; KEY_BYTES]>::generate())
 }
 
+/// 16 random bytes in the letters that both kinds of base64 have. Version 1 of the web client drops a hash with
+/// any other, and a token can get there after a disconnect.
 pub fn new_token() -> String {
-    general_purpose::URL_SAFE_NO_PAD.encode(<[u8; SHORT_ID_BYTES]>::generate())
+    loop {
+        let token = general_purpose::URL_SAFE_NO_PAD.encode(<[u8; SHORT_ID_BYTES]>::generate());
+        if !token.contains(['-', '_']) {
+            return token;
+        }
+    }
 }
 
 fn wrap_data(user_id: &str, generation: u64) -> Result<Vec<u8>, SealedDataError> {
@@ -814,6 +821,14 @@ mod tests {
         for blob in [&first, &second] {
             assert_eq!(*unwrap_sync_key(blob, "password", "user", 3).unwrap(), *key);
         }
+    }
+
+    /// Web's version 1 takes only the letters that both kinds of base64 have, and drops the hash of a note that
+    /// comes with another. A token can get there after a disconnect
+    #[test]
+    fn no_token_has_a_letter_that_web_drops_a_hash_for() {
+        let tokens: Vec<String> = (0..200).map(|_| new_token()).collect();
+        assert!(tokens.iter().all(|token| token.len() == 22 && token.chars().all(|c| c.is_ascii_alphanumeric())), "{tokens:?}");
     }
 
     #[test]
