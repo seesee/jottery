@@ -11,7 +11,7 @@ import { agreeing, oldNote, oldVersion, oldWorld, openAccount, plantBad, plantMu
 import { connect, oldNote as localNote, setPassword } from '../../test/oldVault';
 import { actAt, closeAt, points, reset, worthActingAt, type Point } from '../../test/points';
 import { closeVault, ID, noteBody, pushes, sealed, synced, type JoinedVault } from '../../test/sealedVault';
-import { LOCAL_KEY, OTHER_PASSWORD, PASSWORD } from '../../test/secrets';
+import { LOCAL_KEY, OTHER_PASSWORD, PASSWORD, THIRD_PASSWORD } from '../../test/secrets';
 import type { TestAccount } from '../../test/sealedAcceptance';
 import { closeDB, getDB, initDB, STORES } from './db';
 import { changePassword } from './initService';
@@ -20,6 +20,7 @@ import { noteService } from './noteService';
 import { join } from './sealedJoin';
 import { giveUpMove, runMove, type MoveOutcome, type MovePurpose } from './sealedMove';
 import { syncSealed } from './sealedSync';
+import { checkServerPassword } from './sealedVault';
 import { syncRepository } from './syncRepository';
 
 vi.mock('./db', async importOriginal => (await import('../../test/points')).watched(await importOriginal<typeof import('./db')>()));
@@ -50,9 +51,9 @@ const arranged: Record<MovePurpose, () => Promise<JoinedVault>> = {
     const world = countRequests(await oldWorld());
     await plantMuch(world);
     await plantBad(world);
-    await getDB().put(STORES.NOTES, await localNote(7, { text: 'only here', needsSync: true }));
     // Its token is made under the key of the move, which is another one on the device that takes over
     await plantOld(world, { versions: [await oldVersion('my-note', 2, { contentHash: undefined })] });
+    await getDB().put(STORES.NOTES, await localNote(7, { text: 'only here', needsSync: true }));
     return world;
   },
   async replaceKey() {
@@ -280,6 +281,36 @@ describe.each(['upgrade', 'replaceKey'] as const)('%s', purpose => {
       await closeVault();
     }
     expect(states.has('done')).toBe(true);
+  }, 300_000);
+
+  // Or the account would be under a password that was given up, with nobody told
+  it('leaves a password that was chosen for the account alone, if this vault\'s is changed at any point after the commit', async () => {
+    let moments = 0;
+    for (let nth = 0, isLate = false; !isLate; nth++) {
+      const world = await arranged[purpose]();
+      if (purpose === 'upgrade') (world as OldWorld).old.putKey(await wrappedOld(OTHER_PASSWORD));
+      let passed = 0;
+      let isChanged = false;
+      const pass = async () => {
+        if (isChanged || world.server.vaultOf(world.account).generation < generationAfter[purpose] || await isIn(purpose) || passed++ < nth) return;
+        isChanged = true;
+        points.pass = undefined;
+        await changePassword(PASSWORD, THIRD_PASSWORD);
+      };
+      points.pass = pass;
+      const outcome = (await agreeing(agreed => runMove({
+        purpose, agreed, copyNotes: true, pace, sync: async () => {}, ...(purpose === 'upgrade' ? { password: OTHER_PASSWORD } : { password: PASSWORD, newPassword: OTHER_PASSWORD }),
+      }))).outcome;
+      reset();
+      isLate = !isChanged;
+      if (isChanged) moments++;
+      expect(outcome, `moment ${nth}`).toMatchObject({ state: 'done', join: { state: 'joined', passwordDiffers: true } });
+      for (let syncs = 0; syncs < 2; syncs++) await synced(world);
+      if (isChanged) expect(await checkServerPassword(THIRD_PASSWORD), `moment ${nth}`).toBe('changedElsewhere');
+      await openAccount(world.server, world.account, OTHER_PASSWORD);
+      await closeVault();
+    }
+    expect(moments).toBeGreaterThan(2);
   }, 300_000);
 });
 
