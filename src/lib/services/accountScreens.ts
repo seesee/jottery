@@ -8,7 +8,7 @@ import { derived, get, writable, type Readable } from 'svelte/store';
 import { isLocked, syncStopped } from '../stores/appStore';
 import { dismissMove, moveView, type MoveView } from './accountMove';
 import type { LeftItem, MovePurpose } from './sealedMove';
-import type { StopReason } from './sealedRun';
+import { stopFor, type StopReason } from './sealedRun';
 import {
   accountNeed, isPasswordOwed, keepPaused, lookAtAccount, passwordCase, upgradeLater, type AccountNeed, type UploadAnswer,
 } from './syncAccount';
@@ -184,6 +184,13 @@ export type Said =
   | { isOver: true; tone: 'success' | 'info'; text: Words }
   | { isOver: false; wrong: string }
   | { isOver: false; stop: AnyStop };
+
+/** What to show for an error that nobody thought of, or for one that stops things in a known way */
+export function stopOf(error: unknown): AnyStop {
+  const stop = stopFor(error);
+  if (!stop) console.error('[Account] Failed:', error);
+  return stop?.reason ?? 'failed';
+}
 
 export function sayOf(result: UploadAnswer, asked: 'account' | 'vault' = 'account'): Said {
   switch (result.state) {

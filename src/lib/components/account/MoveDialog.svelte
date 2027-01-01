@@ -6,9 +6,9 @@
   import { onMount } from 'svelte';
   import { _ } from 'svelte-i18n';
   import { agreeToLeave, answerPassword, dismissMove, moveView, startMove, stopMove } from '../../services/accountMove';
-  import { accountDialog, closeDialog, dialogFor, moveTitle, quarterOf } from '../../services/accountScreens';
+  import { accountDialog, closeDialog, dialogFor, moveTitle, quarterOf, stopOf } from '../../services/accountScreens';
   import { accountNeed, devicesPage } from '../../services/syncAccount';
-  import { stopText } from '../../services/syncTexts';
+  import { stopText, type AnyStop } from '../../services/syncTexts';
   import { attachmentService } from '../../services/attachmentService';
   import { formatDate } from '../../utils/dateFormat';
   import AccountDialog from './AccountDialog.svelte';
@@ -20,6 +20,7 @@
 
   let password = '';
   let isWrongHere = false;
+  let problem: AnyStop | undefined;
   let isBusy = false;
   let keepsCopies = true;
   let devicesUrl: string | undefined;
@@ -35,7 +36,7 @@
   // What was typed for one step isn't for the next
   $: step = view?.step;
   $: forgetTyped(step);
-  function forgetTyped(_step: unknown) { password = ''; isWrongHere = false; }
+  function forgetTyped(_step: unknown) { password = ''; isWrongHere = false; problem = undefined; }
 
   const TITLES = { password: 'move.passwordTitle', agree: 'left.title', elsewhere: 'elsewhere.title', lost: 'elsewhere.lostTitle' } as const;
   function titleOf(now: NonNullable<typeof view>): string {
@@ -60,32 +61,26 @@
   }
   $: isEnd = step === 'elsewhere' || step === 'lost' || step === 'stopped' || step === 'gaveUp' || step === 'done';
 
-  async function answer() {
+  /** @param isTaken - False if it isn't the password that it has to be */
+  async function give(isTaken: () => Promise<boolean>) {
     isBusy = true;
     isWrongHere = false;
+    problem = undefined;
     try {
-      isWrongHere = !await answerPassword(password);
+      isWrongHere = !await isTaken();
       password = '';
+    } catch (error) {
+      problem = stopOf(error);
     } finally {
       isBusy = false;
     }
   }
-
-  async function takeOver() {
-    if (!view) return;
-    isBusy = true;
-    isWrongHere = false;
-    try {
-      isWrongHere = !await startMove(view.purpose, password, { takeOver: true });
-      password = '';
-    } finally {
-      isBusy = false;
-    }
-  }
+  const answer = () => give(() => answerPassword(password));
+  const takeOver = () => give(async () => !view || startMove(view.purpose, password, { takeOver: true }));
 </script>
 
 {#if view}
-  <AccountDialog title={$_(titleOf(view))} onClose={isEnd ? close : hide}>
+  <AccountDialog title={$_(titleOf(view))} onClose={isEnd ? close : hide} {isBusy}>
     {#if view.step === 'running'}
       {@const { progress, waiting } = view}
       <div
@@ -164,6 +159,8 @@
       {#if view.mayHoldOldCopies}<p class="text-sm">{$_('accountSync.move.oldCopies')}</p>{/if}
     {/if}
 
+    {#if problem}<StopMessage reason={problem} />{/if}
+
     <svelte:fragment slot="buttons">
       {#if view.step === 'running'}
         <DialogButton disabled={view.isStopping} onClick={stopMove}>{$_(view.isStopping ? 'accountSync.move.stopping' : 'accountSync.move.stop')}</DialogButton>
@@ -177,7 +174,7 @@
           {$_(keepsCopies && copies > 0 ? 'accountSync.left.agreeCopies' : 'accountSync.left.agree', { values: { count: staysBehind } })}
         </DialogButton>
       {:else}
-        <DialogButton tone={view.step === 'done' || view.step === 'gaveUp' || view.step === 'lost' ? 'main' : 'plain'} onClick={close}>{$_('accountSync.close')}</DialogButton>
+        <DialogButton tone={view.step === 'done' || view.step === 'gaveUp' || view.step === 'lost' ? 'main' : 'plain'} disabled={isBusy} onClick={close}>{$_('accountSync.close')}</DialogButton>
         {#if view.step === 'elsewhere' && view.canTakeOver}
           <DialogButton tone="main" disabled={!password || isBusy} onClick={takeOver}>{$_('accountSync.elsewhere.takeOver')}</DialogButton>
         {:else if view.step === 'stopped' && next}

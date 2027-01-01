@@ -1,7 +1,7 @@
 <script lang="ts">
   /** The server's notes were deleted, and the person wants this device's there */
   import { _ } from 'svelte-i18n';
-  import { accountDialog, act, closeDialog, sayOf } from '../../services/accountScreens';
+  import { accountDialog, act, closeDialog, sayOf, stopOf } from '../../services/accountScreens';
   import { accountNeed, uploadAgain } from '../../services/syncAccount';
   import type { AnyStop } from '../../services/syncTexts';
   import { toast } from '../../utils/toast.svelte';
@@ -23,23 +23,29 @@
   async function upload() {
     isBusy = true;
     problem = stop = undefined;
-    const result = await uploadAgain(password).finally(() => { isBusy = false; });
-    // Another device was first, and made a key under another password
-    if ($accountNeed.kind === 'password') return accountDialog.set('password');
-    const said = sayOf(result, 'vault');
-    if (said.isOver) {
-      toast[said.tone]($_(said.text.key));
-      closeDialog('upload');
-    } else if ('wrong' in said) {
-      problem = said.wrong;
-      password = '';
-    } else {
-      stop = said.stop;
+    try {
+      const result = await uploadAgain(password);
+      // Another device was first, and made a key under another password
+      if ($accountNeed.kind === 'password') return accountDialog.set('password');
+      const said = sayOf(result, 'vault');
+      if (said.isOver) {
+        toast[said.tone]($_(said.text.key));
+        closeDialog('upload');
+      } else if ('wrong' in said) {
+        problem = said.wrong;
+        password = '';
+      } else {
+        stop = said.stop;
+      }
+    } catch (error) {
+      stop = stopOf(error);
+    } finally {
+      isBusy = false;
     }
   }
 </script>
 
-<AccountDialog title={$_('accountSync.emptied.title')} onClose={() => accountDialog.set(null)}>
+<AccountDialog title={$_('accountSync.emptied.title')} onClose={() => accountDialog.set(null)} {isBusy}>
   <p>{$_('accountSync.emptied.password')}</p>
   <PasswordField label={$_('accountSync.notesPassword')} bind:value={password} disabled={isBusy} onEnter={upload} problem={problem && $_(problem)} />
   {#if isBusy}<p class="text-sm" role="status">{$_('accountSync.emptied.working')}</p>{/if}

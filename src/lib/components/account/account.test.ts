@@ -14,7 +14,9 @@ import { OTHER_KEY_ID, OTHER_PASSWORD, PASSWORD, THIRD_PASSWORD } from '../../..
 import { closeVault, ID } from '../../../test/sealedVault';
 import { forgetMove, moveView, whenIdle, type MoveView } from '../../services/accountMove';
 import { forgetScreens } from '../../services/accountScreens';
+import * as initService from '../../services/initService';
 import { forgetAccount, lookAtAccount, setWait } from '../../services/syncAccount';
+import * as syncAccount from '../../services/syncAccount';
 import { syncRepository } from '../../services/syncRepository';
 import { isLocked, notes, settings, syncStopped } from '../../stores/appStore';
 import type { UserSettings } from '../../types';
@@ -68,6 +70,19 @@ const type = (value: string, index = 0) => {
 };
 const shows = (text: string) => vi.waitFor(() => { flushSync(); expect(textOf(dialog())).toContain(text); }, { timeout: 3000, interval: 2 });
 const isClosed = () => vi.waitFor(() => { flushSync(); expect(dialog()).toBeNull(); }, { timeout: 3000, interval: 2 });
+const escape = () => dialog()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+const tapBeside = (detail = 1) => dialog()!.parentElement!.dispatchEvent(new MouseEvent('click', { bubbles: true, detail }));
+/** Every way out of the dialogue, tried while something is under way */
+const nothingCloses = (button: string) => {
+  flushSync();
+  const open = textOf(dialog());
+  expect(open).not.toBe('');
+  expect(named(dialog(), button)!.disabled).toBe(true);
+  escape();
+  tapBeside();
+  flushSync();
+  expect(textOf(dialog())).toBe(open);
+};
 const banner = () => { flushSync(); return document.body.querySelector('[role="status"] [data-testid^="account-card"]'); };
 
 it('shows nothing at all with a server that doesn\'t offer it', async () => {
@@ -187,13 +202,126 @@ describe('the account\'s password', () => {
     // And for as long as there are two
     expect(textOf(document.body)).toContain('Your account has another notes password');
     press('Use this device\'s password', document.body);
-    await shows('Your other devices will ask for this password.');
+    await shows('Devices that you add, or that have to sign in again, will ask for this password.');
     type(PASSWORD);
     press('Use this device\'s password');
     await isClosed();
     await openAccount(vault.server, vault.account, PASSWORD);
     expect(textOf(document.body)).not.toContain('another notes password');
   });
+});
+
+describe('while a step begins, no way out closes the dialogue and lets it go on behind', () => {
+  it('the upgrade', async () => {
+    const world = await oldWorld();
+    await lookAtAccount(PASSWORD);
+    press('Upgrade', banner());
+    type(PASSWORD);
+    press('Upgrade');
+    nothingCloses('Later');
+    await shows('Your synced notes are upgraded');
+    expect(world.server.vaultOf(world.account).state).toBe('ready');
+  });
+
+  it('the check before a new key, and its start', async () => {
+    await sealedWorld();
+    await lookAtAccount(PASSWORD);
+    press('Replace encryption key', document.body);
+    type(PASSWORD);
+    press('Continue');
+    nothingCloses('Cancel');
+    await shows('Keep my current password');
+    dialog()!.querySelector<HTMLInputElement>('input[value="keep"]')!.click();
+    press('Replace key');
+    nothingCloses('Cancel');
+    await shows('Your encryption key is replaced');
+  });
+
+  it('carrying on with an upgrade', async () => {
+    const world = await oldWorld();
+    await plantBad(world);
+    await lookAtAccount(PASSWORD);
+    press('Upgrade', banner());
+    type(PASSWORD);
+    press('Upgrade');
+    await shows('Some things can\'t be converted');
+    press('Not now');
+    await vi.waitFor(() => press('Carry on'));
+    type(PASSWORD);
+    press('Carry on');
+    nothingCloses('Later');
+    await shows('Some things can\'t be converted');
+  });
+
+  it('joining, and giving the account this device\'s password', async () => {
+    const vault = await oldVault();
+    vault.server.vaultOf(vault.account).wrappedKey = await wrappedFor(OTHER_PASSWORD);
+    await lookAtAccount(PASSWORD);
+    press('Enter password', banner());
+    type(OTHER_PASSWORD);
+    press('Carry on');
+    expect(textOf(dialog())).toContain('Getting your synced notes');
+    nothingCloses('Later');
+    await isClosed();
+    press('Use this device\'s password', document.body);
+    type(PASSWORD);
+    press('Use this device\'s password');
+    expect(textOf(dialog())).toContain('Giving your account this device\'s password');
+    nothingCloses('Later');
+    await isClosed();
+  });
+
+  it('taking over from another device', async () => {
+    const world = await oldWorld();
+    world.server.beginMove(world.server.account(world.account));
+    world.server.forgetActivity(world.account, 20 * 60_000);
+    await lookAtAccount(PASSWORD);
+    press('Upgrade', banner());
+    type(PASSWORD);
+    press('Upgrade');
+    await shows('Another device is at work');
+    type(PASSWORD);
+    press('Take over');
+    nothingCloses('Close');
+    await shows('Your synced notes are upgraded');
+  });
+});
+
+it('a second tap on the button of a notice doesn\'t close what it opened', async () => {
+  await oldWorld();
+  await lookAtAccount(PASSWORD);
+  press('Upgrade', banner());
+  flushSync();
+  tapBeside(2);
+  flushSync();
+  expect(dialog()).not.toBeNull();
+  tapBeside();
+  await isClosed();
+});
+
+it.each([
+  ['the upgrade', oldWorld, 'Upgrade', ['Upgrade']],
+  ['a new key', sealedWorld, 'Replace encryption key', ['Continue']],
+] as const)('%s says so if something goes wrong that nobody thought of', async (_name, arrange, open, [go]) => {
+  await arrange();
+  await lookAtAccount(PASSWORD);
+  press(open, document.body);
+  vi.spyOn(initService, 'verifyUnlockPassword').mockRejectedValue(new Error('nobody thought of it'));
+  type(PASSWORD);
+  press(go);
+  await shows('Something went wrong on this device');
+  expect(named(dialog(), go)!.disabled).toBe(false);
+});
+
+it('the account\'s password says so too', async () => {
+  const vault = await oldVault();
+  vault.server.vaultOf(vault.account).wrappedKey = await wrappedFor(OTHER_PASSWORD);
+  await lookAtAccount(PASSWORD);
+  press('Enter password', banner());
+  vi.spyOn(syncAccount, 'joinAccount').mockRejectedValue(new Error('nobody thought of it'));
+  type(OTHER_PASSWORD);
+  press('Carry on');
+  await shows('Something went wrong on this device');
 });
 
 describe('an emptied server', () => {

@@ -6,6 +6,8 @@
   export let title: string;
   /** What closing it means, by Escape, the backdrop or a button. Nothing is ever lost by it */
   export let onClose: () => void;
+  /** While a step begins that closing wouldn't stop, nothing closes it, or that would go on behind it */
+  export let isBusy = false;
 
   /** Changes with what is asked, if the title doesn't */
   export let step: unknown = undefined;
@@ -24,18 +26,22 @@
   /** It starts at the top, and not on a button that Enter would press. A password field takes the focus by itself */
   const initialFocus = () => heading;
 
-  $: backdropHandler = createBackdropHandler(onClose);
+  function close() {
+    if (!isBusy) onClose();
+  }
+  // The second tap on the button that opened it lands beside it
+  const tappedBeside = createBackdropHandler(close);
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <div
   class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4"
-  on:click={backdropHandler}
+  on:click={event => { if (event.detail <= 1) tappedBeside(event); }}
   role="dialog"
   aria-modal="true"
   aria-labelledby={id}
   tabindex="-1"
-  use:modal={{ onEscape: onClose, initialFocus }}
+  use:modal={{ onEscape: close, initialFocus }}
 >
   <!-- All of it scrolls: with large text, a title and buttons that stay would leave no room between them -->
   <div bind:this={frame} class="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-lg w-full max-h-full overflow-y-auto" data-testid="account-dialog">

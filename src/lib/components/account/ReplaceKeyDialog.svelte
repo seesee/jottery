@@ -5,12 +5,14 @@
   import { verifyUnlockPassword } from '../../services/initService';
   import { noteService } from '../../services/noteService';
   import { replaceKeyWithNewPassword, startMove } from '../../services/accountMove';
-  import { accountDialog } from '../../services/accountScreens';
+  import { accountDialog, stopOf } from '../../services/accountScreens';
   import { devicesPage } from '../../services/syncAccount';
+  import type { AnyStop } from '../../services/syncTexts';
   import { isNotesPasswordLongEnough } from '../../utils/passwordRules';
   import AccountDialog from './AccountDialog.svelte';
   import DialogButton from './DialogButton.svelte';
   import PasswordField from './PasswordField.svelte';
+  import StopMessage from './StopMessage.svelte';
 
   let isChecked = false;
   let password = '';
@@ -19,6 +21,7 @@
   let repeated = '';
   let problem: string | undefined;
   let failure: string | undefined;
+  let stop: AnyStop | undefined;
   let isBusy = false;
   let count: number | undefined;
   let devicesUrl: string | undefined;
@@ -33,13 +36,15 @@
 
   async function check() {
     isBusy = true;
-    problem = undefined;
+    problem = stop = undefined;
     try {
       isChecked = await verifyUnlockPassword(password);
       if (!isChecked) {
         problem = 'accountSync.join.wrongHere';
         password = '';
       }
+    } catch (error) {
+      stop = stopOf(error);
     } finally {
       isBusy = false;
     }
@@ -67,7 +72,7 @@
   }
 </script>
 
-<AccountDialog title={$_('accountSync.replace.title')} onClose={() => accountDialog.set(null)} step={isChecked}>
+<AccountDialog title={$_('accountSync.replace.title')} onClose={() => accountDialog.set(null)} step={isChecked} {isBusy}>
   {#if !isChecked}
     <p>{$_('accountSync.replace.what')}</p>
     <p>{$_('accountSync.replace.limits')}</p>
@@ -79,6 +84,7 @@
     </p>
     {#if count !== undefined}<p class="text-sm">{$_('accountSync.replace.amount', { values: { count } })}</p>{/if}
     <PasswordField label={$_('accountSync.replace.current')} bind:value={password} disabled={isBusy} onEnter={check} problem={problem && $_(problem)} />
+    {#if stop}<StopMessage reason={stop} />{/if}
   {:else}
     <fieldset class="space-y-3" disabled={isBusy}>
       <legend class="font-medium mb-2">{$_('accountSync.replace.choose')}</legend>

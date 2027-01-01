@@ -4,7 +4,7 @@
    * too, there is a second way: to give the account this device's password.
    */
   import { _ } from 'svelte-i18n';
-  import { closeDialog, passwordWords, sayOf } from '../../services/accountScreens';
+  import { closeDialog, passwordWords, sayOf, stopOf } from '../../services/accountScreens';
   import { accountNeed, joinAccount, useOwnPassword } from '../../services/syncAccount';
   import type { AnyStop } from '../../services/syncTexts';
   import { toast } from '../../utils/toast.svelte';
@@ -31,30 +31,42 @@
   async function carryOn() {
     isBusy = true;
     problem = stop = undefined;
-    const said = sayOf(await joinAccount(password).finally(() => { isBusy = false; }));
-    if (said.isOver) {
-      toast[said.tone]($_(said.text.key));
-      close();
-    } else if ('wrong' in said) {
-      problem = said.wrong;
-      password = '';
-    } else {
-      stop = said.stop;
+    try {
+      const said = sayOf(await joinAccount(password));
+      if (said.isOver) {
+        toast[said.tone]($_(said.text.key));
+        close();
+      } else if ('wrong' in said) {
+        problem = said.wrong;
+        password = '';
+      } else {
+        stop = said.stop;
+      }
+    } catch (error) {
+      stop = stopOf(error);
+    } finally {
+      isBusy = false;
     }
   }
 
   async function giveOwn() {
     isBusy = true;
     problem = stop = undefined;
-    const answer = await useOwnPassword(password).finally(() => { isBusy = false; });
-    if (answer === 'done') {
-      toast.success($_('accountSync.password.fixed'));
-      close();
-    } else if (answer === 'wrongPassword') {
-      problem = 'accountSync.join.wrongHere';
-      password = '';
-    } else {
-      stop = answer.stopped;
+    try {
+      const answer = await useOwnPassword(password);
+      if (answer === 'done') {
+        toast.success($_('accountSync.password.fixed'));
+        close();
+      } else if (answer === 'wrongPassword') {
+        problem = 'accountSync.join.wrongHere';
+        password = '';
+      } else {
+        stop = answer.stopped;
+      }
+    } catch (error) {
+      stop = stopOf(error);
+    } finally {
+      isBusy = false;
     }
   }
 
@@ -65,7 +77,7 @@
   }
 </script>
 
-<AccountDialog title={usesOwn ? $_('accountSync.join.useOwn') : $_(words?.title.key ?? 'accountSync.join.title')} onClose={close}>
+<AccountDialog title={usesOwn ? $_('accountSync.join.useOwn') : $_(words?.title.key ?? 'accountSync.join.title')} onClose={close} {isBusy}>
   {#if usesOwn}
     <p>{$_('accountSync.join.useOwnHint')}</p>
   {:else if words}
@@ -76,7 +88,7 @@
     <PasswordField label={$_(usesOwn ? 'accountSync.join.devicePassword' : 'accountSync.notesPassword')} bind:value={password} disabled={isBusy}
       onEnter={usesOwn ? giveOwn : carryOn} problem={problem && $_(problem)} />
   {/key}
-  {#if isBusy}<p class="text-sm" role="status">{$_('accountSync.join.working')}</p>{/if}
+  {#if isBusy}<p class="text-sm" role="status">{$_(isIn ? 'accountSync.join.givingOwn' : 'accountSync.join.working')}</p>{/if}
   {#if stop}<StopMessage reason={stop} />{/if}
   {#if hasOwnKey && !usesOwn}
     <div class="border-t border-gray-200 dark:border-gray-700 pt-4 text-sm space-y-2">
@@ -89,7 +101,7 @@
     {#if usesOwn && !isIn}
       <DialogButton disabled={isBusy} onClick={switchWay}>{$_('common.back')}</DialogButton>
     {:else}
-      <DialogButton onClick={close}>{$_('accountSync.later')}</DialogButton>
+      <DialogButton disabled={isBusy} onClick={close}>{$_('accountSync.later')}</DialogButton>
     {/if}
     <DialogButton tone="main" disabled={!password || isBusy} onClick={usesOwn ? giveOwn : carryOn}>
       {$_(usesOwn ? 'accountSync.join.useOwn' : 'accountSync.carryOn')}
