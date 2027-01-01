@@ -87,7 +87,8 @@ struct JoinedRestoreTests {
     }
 
     /// Another device's backup can hold what that device only sends later. This one knows the state
-    /// then, but the user chooses between two sides, and hasn't seen that one.
+    /// then, but the user chooses between two sides, and hasn't seen that one. If both are the same by then, there is
+    /// nothing to choose.
     @Test(arguments: [false, true])
     func aRestoreOverAConflictDoesNotHideWhatTheServerHasNext(isDeletion: Bool) async throws {
         let device = try SealedDevice()
@@ -106,12 +107,12 @@ struct JoinedRestoreTests {
         } else {
             try device.plant(id, "theirs next", chain: [third, second, first])
         }
-        #expect(try await device.synced().conflictNoteIds == [id])
-        let shown = try #require(try device.conflict(id))
-        #expect(shown.serverContentHash == third && (shown.serverDeletedForGoodAt != nil) == isDeletion)
-        if !isDeletion { #expect(shown.serverContent == "theirs next") }
-
-        #expect(try await device.service.resolveConflict(noteId: id, strategy: .keepServer, shown: shown))
+        #expect(try await device.synced().conflictNoteIds == (isDeletion ? [id] : []))
+        if isDeletion {
+            let shown = try #require(try device.conflict(id))
+            #expect(shown.serverContentHash == third && shown.serverDeletedForGoodAt != nil)
+            #expect(try await device.service.resolveConflict(noteId: id, strategy: .keepServer, shown: shown))
+        }
         #expect(try token(id, device) == third && device.stored(id)?.needsSync == false && device.conflict(id) == nil)
         #expect(try device.historyTexts(id).contains("mine"))
         #expect(try await device.pushed { try await device.synced() }.allSatisfy { $0.hasPrefix("version") })
@@ -206,6 +207,27 @@ struct JoinedRestoreTests {
         let outcome = try await device.synced()
         #expect(outcome.lostByServer.isEmpty && (isDeletion || outcome.conflictNoteIds == [id]))
         #expect(try device.text(id) == (isDeletion ? "bin: never sent" : "never sent"))
+    }
+
+    /// The same of one that was held in the bin for another device's deletion, which nobody sends. The backup brings the
+    /// time of a sync with it, and that was with another server.
+    @Test("The server is blamed for a note that only a backup knew", arguments: [false, true])
+    func aRestoredNoteThatWasHeldIsNotCalledLost(isDeletion: Bool) async throws {
+        let device = try SealedDevice()
+        let id = UUID().uuidString.lowercased()
+        let backup = try backup(id, "held", chain: [SyncKeys.newToken()], on: device) { note in
+            (note.deleted, note.deletedAt, note.deletedElsewhere) = (true, note.modifiedAt, true)
+            (note.needsSync, note.syncHash, note.syncedAt) = (false, note.contentHash, note.modifiedAt)
+        }
+        #expect(try device.notes.restore([backup], key: key).restored == 1)
+        if isDeletion {
+            try device.plantDeletion(id, chain: [SyncKeys.newToken()])
+        } else {
+            try device.plant(id, "theirs", chain: [SyncKeys.newToken()])
+        }
+        let outcome = try await device.synced()
+        #expect(outcome.lostByServer.isEmpty && outcome.conflictNoteIds.isEmpty)
+        #expect(try device.text(id) == (isDeletion ? "bin: held" : "theirs"))
     }
 
     /// The backup is from between two changes, as if the device had never been away: a note with

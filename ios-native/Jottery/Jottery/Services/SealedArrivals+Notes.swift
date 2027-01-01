@@ -238,15 +238,15 @@ extension SealedArrivals {
         if fate == .lost { try nameAsLost(note) }
     }
 
-    /// Only what a server is known to have accepted. That isn't known of a state from a backup, and
-    /// what is here as this device joins was for another server. Nor is it of what the account merely lacks, unless
-    /// that was found to have had it: nobody was told then, as it was to go up again.
+    /// Only what a server is known to have accepted. That isn't known of a state from a backup, which comes without
+    /// the time of a sync, and what is here as this device joins was for another server. Nor is it of what the account
+    /// merely lacks, unless that was found to have had it: nobody was told then, as it was to go up again.
     private mutating func nameAsLost(_ note: NoteRecord) throws {
         if isJoining { return }
         if let lacked = note.lackedToken {
             let lost = try String.fetchOne(db, sql: "SELECT lost_token FROM notes WHERE id = ?", arguments: [note.id])
             if lost == lacked { effects.lostByServer.insert(note.id) }
-        } else if !note.isMarkedUnsent || note.syncHash?.nonEmpty != nil {
+        } else if note.syncedAt?.nonEmpty != nil, !note.isMarkedUnsent || note.syncHash?.nonEmpty != nil {
             effects.lostByServer.insert(note.id)
         }
     }
