@@ -43,7 +43,7 @@ import {
 import { itemsAtMost } from './sealedPull';
 import { stopFor, SyncStopped, type StopReason } from './sealedRun';
 import {
-  isOwnText, keepCommitText, requireSyncOn, opensWith, ownConnection, readSituation, settleOwnKey, STOPS, storeFor, wrapOnce,
+  isOwnText, keepCommitText, requireSyncOn, opensWith, ownConnection, readSituation, sendOwedKey, settleOwnKey, STOPS, storeFor, wrapOnce,
   type AccountSituation, type Asker, type CommitText, type WrappedOnce,
 } from './sealedVault';
 import { alone } from './syncLock';
@@ -268,13 +268,14 @@ export async function runMove(options: MoveOptions): Promise<MoveOutcome> {
     const run = await startRun(options, copiedNoteIds);
     run.envelope = await envelopeOpenedBy(chosenIn(options));
     requireMasterKey(); // locked, it would open nothing
-    const found = await readAccount(run);
+    let found = await readAccount(run);
     if (found.situation !== 'committed' && !misfitOf(options.purpose, found)) {
       await openPresent(run, found.vault);
       // So that as little as possible of this device's own is still to go up. It is no reason to stop if that fails
       await (options.sync ?? (() => syncService.syncNow()))().catch(() => {});
     }
     const moved = await alone(() => resultOf(() => move(run)));
+      if (options.purpose === 'replaceKey' && await hasSentOwed(run)) found = await readAccount(run);
     return moved === 'taken' ? { state: 'syncIsRunning' } : moved;
   });
   return copiedNoteIds.length > 0 ? { ...result, copiedNoteIds } : result;
@@ -286,6 +287,18 @@ async function startRun(options: MoveOptions, copiedNoteIds: string[]): Promise<
   if (!userId) throw stopped('unknownUser');
   const pace = options.pace ?? realPace;
   return {
+/** A change of the password that the server hasn't heard of goes first, or the one of now would be refused */
+async function hasSentOwed(run: Run): Promise<boolean> {
+  if (!(await syncRepository.getSealedDevice())?.owedKey) return false;
+  await patiently(run, () => sendOwedKey(run.asker, run.options.password)).catch((error: unknown) => {
+    // The account has another key or password by now. Reading it again says which
+    if (!(error instanceof SealedSyncError) || !['key_changed', 'vault_changed', 'unexpected'].includes(error.reason)) throw error;
+  });
+  return true;
+}
+
+const isUncertain = async (): Promise<boolean> => !!(await ownRecord())?.isCommitSent;
+
     options, pace, asker: { ...asker, userId }, server: { ...asker.server, ...(options.signal && { signal: options.signal }) }, failures: 0,
     present: undefined, agreed: new Set([...options.agreed ?? []].map(agreementOn)), progress: { read: 0, sent: 0, files: 0 }, toldAt: -Infinity, activeAt: pace.now(),
     copiedNoteIds, copied: new Map(), envelope: null, wrapped: new Map(),

@@ -648,6 +648,27 @@ describe('a sealed account', () => {
     expect(await syncRepository.getSealedDevice()).not.toHaveProperty('passwordChangedElsewhere');
   });
 
+  it('is moved with a password that was changed while the server was out of reach: it hears of that first', async () => {
+    world.server.before = async () => { throw new TypeError('offline'); };
+    await changePassword(PASSWORD, OTHER_PASSWORD);
+    await syncSealed(world.account).catch(() => {});
+    world.server.before = undefined;
+    expect(await replaceKey({ password: OTHER_PASSWORD })).toMatchObject(done);
+    await openAccount(world.server, world.account, OTHER_PASSWORD);
+    expect(await syncRepository.getSealedDevice()).not.toHaveProperty('owedKey');
+  });
+
+  it('isn\'t moved with the changed password if another device has changed the account\'s since', async () => {
+    await syncSealed(world.account); // which notes the time of the key that is there
+    world.server.requests = [];
+    world.server.before = async () => { throw new TypeError('offline'); };
+    await changePassword(PASSWORD, OTHER_PASSWORD);
+    world.server.before = undefined;
+    Object.assign(world.server.vaultOf(world.account), { wrappedKey: await wrappedFor(THIRD_PASSWORD), keyUpdatedAt: 'theirs' });
+    expect(await replaceKey({ password: OTHER_PASSWORD })).toEqual({ state: 'needsPassword' });
+    expect(count(world, isStart)).toBe(0);
+  });
+
   it('is moved by nobody who isn\'t in it, or for whom it is moved already', async () => {
     expect(await upgrade()).toEqual({ state: 'stopped', reason: 'alreadyMoved' });
     await syncRepository.leave();
