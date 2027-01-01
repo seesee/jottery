@@ -607,6 +607,28 @@ struct SealedMoveLineTests {
         #expect(await device.upgrades().said == "done: joined")
     }
 
+    /// As the one above, but the person begins again: the server then starts another move, whose id isn't the record's.
+    @Test("A commit that gets there just before the next start keeps its key", arguments: [true, false])
+    func aCommitThatComesBeforeTheStart(isUpgrade: Bool) async throws {
+        let device = try isUpgrade ? SealedDevice.toUpgrade() : .toReplace()
+        device.changeOld { $0.lose("file \(ID(44))") }
+        device.server.vault(of: device.account) { $0.blobs[ID(44)] = nil }
+        func runs() async -> String { await (isUpgrade ? device.upgrades() : device.replaces()).said }
+        let commit = OSAllocatedUnfairLock(initialState: Request?.none)
+        device.server.change { $0.before = { request in
+            guard request.isCommit else { return nil }
+            commit.withLock { $0 = request }
+            return .failure(.notConnectedToInternet)
+        } }
+        #expect(await runs() == "stopped: offline")
+        device.once(before: \.isStart) {
+            let late = commit.withLock { $0 }!
+            #expect(Fake.isSuccess(device.server.change { $0.answer(late) }))
+            return nil
+        }
+        #expect(await runs().hasPrefix("done: joined"))
+    }
+
     @Test("Giving up a move from before doesn't touch the one of now") func anotherMoveIsGivenUp() async throws {
         let (device, moveId) = try await Self.halfway()
         let rows = try device.moveRows()
