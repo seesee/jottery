@@ -99,7 +99,7 @@ impl Household {
             return;
         }
         let (now, _) = self.read_password();
-        let named = named.unwrap_or_else(|| self.account_password.borrow().clone());
+        let named = named.unwrap_or_else(|| self.password_of_the_account(home));
         let changed_for = home.named.borrow_mut().changed_for.take();
         let is_taken_along = home.named.borrow().had.contains(&named) || changed_for == Some(self.key_id());
         // Version 1 has other rules, and tests of its own
@@ -146,9 +146,19 @@ impl Household {
         self.homes().iter().any(|other| !std::ptr::eq(&**other, home) && other.named.borrow().is_moving)
     }
 
+    /// The one that was noted last, or that of a device which is at work now and has just taken its own along
+    fn password_of_the_account(&self, home: &Home) -> String {
+        let (noted, (now, _)) = (self.account_password.borrow().clone(), self.read_password());
+        let is_taken_along = self.homes().iter().filter(|other| !std::ptr::eq(&***other, home) && other.is_syncing.get()).any(|other| {
+            let named = other.named.borrow();
+            now == *other.password.borrow() && (named.had.contains(&noted) || named.changed_for == Some(self.key_id()))
+        });
+        if is_taken_along { now } else { noted }
+    }
+
     /// By the password that the account has now
     pub fn join_by_password(&self, home: &Home) -> JoinResult {
-        let password = if self.is_another_moving(home) { self.read_password().0 } else { self.account_password.borrow().clone() };
+        let password = if self.is_another_moving(home) { self.read_password().0 } else { self.password_of_the_account(home) };
         joiner(&home.device, |joiner| join(joiner, Some(&password), &mut |_, _| {}))
     }
 
