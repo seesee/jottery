@@ -295,6 +295,21 @@ extension SyncRepository {
         try db.dbPool.read { try UnverifiedItem.order(Column.rowID).fetchAll($0) }
     }
 
+    /// Version 1's sync has met a copy on the server that can't be read, and kept the one here. Everything of that
+    /// goes as the device joins, or disconnects.
+    func recordUnreadable(kind: String, id: String) throws {
+        _ = try db.dbPool.write { try Self.recordUnverified(kind: kind, id: id, rev: "", reason: "unreadable", in: $0) }
+    }
+
+    /// What version 1's sync has set aside is good again: what the server has can be read, or is this device's own, or gone.
+    func clearUnreadable(kind: String, ids: [String]) throws {
+        let recorded = Set(try unverifiedItems().filter { $0.kind == kind }.map(\.id)).intersection(ids)
+        guard !recorded.isEmpty else { return }
+        try db.dbPool.write { db in
+            for id in recorded { try Self.clearUnverified(kind: kind, id: id, in: db) }
+        }
+    }
+
     /// The server chooses how many there are, so there's an end to it.
     static let maxUnverified = 1_000
 

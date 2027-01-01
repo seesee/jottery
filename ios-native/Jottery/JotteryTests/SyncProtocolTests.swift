@@ -197,6 +197,7 @@ struct SyncProtocolTests {
         id: String = UUID().uuidString,
         content: String = "from the server",
         ciphertext: String? = nil,
+        tags: [String] = [],
         contentHash: String? = nil,
         parentHash: String? = nil,
         hashChain: [String]? = nil,
@@ -208,7 +209,7 @@ struct SyncProtocolTests {
         SyncNote(
             id: id, createdAt: "2026-01-01T00:00:00Z", modifiedAt: modifiedAt,
             content: try ciphertext ?? CryptoService.serializeEncryptedJSON(CryptoService.encryptText(content, key: key)),
-            tags: [], attachments: [], pinned: false, archived: false,
+            tags: tags, attachments: [], pinned: false, archived: false,
             deleted: deleted, deletedAt: deletedAt, version: 1, showPreview: showPreview,
             contentHash: contentHash, parentHash: parentHash, hashChain: hashChain
         )
@@ -727,6 +728,89 @@ struct SyncProtocolTests {
         #expect(deletion.id == record.id)
         let (deleted, binned) = (try #require(Date(iso8601: deletion.deletedAt)), try #require(Date(iso8601: binnedAt)))
         #expect(deleted >= binned && deleted.timeIntervalSince(binned) < 0.01)
+    }
+
+    // MARK: - What can't be read
+
+    /// Under another key, or damaged. It took the place of the only good copy, which was in no history, and nothing said so.
+    @Test("A note is gone once the server sends a copy of it that can't be read", arguments: ["text", "tags"], [false, true])
+    func aCopyThatCannotBeReadIsNotTaken(what: String, hasHashes: Bool) async throws {
+        let fixture = try makeFixture()
+        let id = try fixture.repo.create(content: "mine", tags: ["home"], key: key).id
+        try fixture.repo.markSynced(id: id, syncedAt: Date().iso8601)
+        if !hasHashes { try await fixture.db.dbPool.write { try $0.execute(sql: "UPDATE notes SET content_hash = NULL") } }
+        let note = try #require(try fixture.repo.getRaw(id: id))
+        let other = SymmetricKey(data: Data(repeating: 8, count: 32))
+        let unreadable = try CryptoService.serializeEncryptedJSON(CryptoService.encryptText("\"theirs\"", key: other))
+        func theirs(_ hash: String, isReadable: Bool) throws -> SyncNote {
+            try remoteNote(
+                id: note.id, content: "theirs", ciphertext: isReadable || what == "tags" ? nil : unreadable,
+                tags: isReadable || what == "text" ? [] : [unreadable],
+                contentHash: hasHashes ? hash : nil, parentHash: note.contentHash, hashChain: hasHashes ? [hash, note.contentHash!] : nil,
+                modifiedAt: Date().iso8601
+            )
+        }
+
+        ScriptedServerProtocol.pullReplies = [page(notes: [try theirs("h2", isReadable: false)])]
+        let changes = try await fixture.service.sync()
+        let kept = try #require(try fixture.repo.getRaw(id: note.id))
+        #expect((kept.content, kept.tags) == (note.content, note.tags) && kept.contentHash == note.contentHash)
+        #expect(changes.unreadableIds == [note.id])
+        #expect(try fixture.syncRepo.unverifiedItems().map(\.id) == [note.id])
+
+        // A later sync that brings nothing doesn't make it good
+        #expect(try await fixture.service.sync().unreadableIds.isEmpty)
+        #expect(try fixture.syncRepo.unverifiedItems().map(\.id) == [note.id])
+
+        ScriptedServerProtocol.pullReplies = [page(notes: [try theirs("h3", isReadable: true)])]
+        _ = try await fixture.service.sync()
+        #expect(try fixture.repo.get(id: note.id, key: key)?.content == "theirs")
+        #expect(try fixture.syncRepo.unverifiedItems().isEmpty)
+    }
+
+    /// If neither can be read there is nothing to keep, and the newer one may be for a key that comes back.
+    @Test func aCopyThatCannotBeReadReplacesOneThatCannotEither() async throws {
+        let fixture = try makeFixture()
+        let note = try synced(fixture.repo)
+        let other = SymmetricKey(data: Data(repeating: 8, count: 32))
+        func unreadable(_ text: String) throws -> String {
+            try CryptoService.serializeEncryptedJSON(CryptoService.encryptText(text, key: other))
+        }
+        let (mine, theirs) = (try unreadable("a"), try unreadable("b"))
+        try await fixture.db.dbPool.write { try $0.execute(sql: "UPDATE notes SET content = ?", arguments: [mine]) }
+        ScriptedServerProtocol.pullReplies = [page(notes: [try remoteNote(
+            id: note.id, ciphertext: theirs, contentHash: "h2", parentHash: note.contentHash, hashChain: ["h2", note.contentHash!]
+        )])]
+        #expect(try await fixture.service.sync().unreadableIds.isEmpty)
+        #expect(try fixture.repo.getRaw(id: note.id)?.content == theirs)
+    }
+
+    /// The pulled one counts as newer, and the list leaves out what it can't read.
+    @Test("A saved search disappears once the server sends a copy that can't be read", arguments: ["name", "query"])
+    func aSearchThatCannotBeReadIsNotTaken(field: String) async throws {
+        let fixture = try makeFixture()
+        let searches = SavedSearchRepository(db: fixture.db)
+        let own = try searches.create(name: "mine", query: "#a", key: key)
+        let other = SymmetricKey(data: Data(repeating: 8, count: 32))
+        func theirs(isReadable: Bool) throws -> ScriptedServerProtocol.Reply {
+            func text(_ value: String, _ name: String) throws -> String {
+                try CryptoService.serializeEncryptedJSON(CryptoService.encryptText(value, key: isReadable || name != field ? key : other))
+            }
+            let response = SyncPullResponse(notes: [], attachments: [], versions: [], savedSearches: [SyncSavedSearch(
+                id: own.id, name: try text("theirs", "name"), query: try text("#b", "query"), order: 0,
+                createdAt: "2026-01-01T00:00:00Z", modifiedAt: "2999-01-01T00:00:00Z", deleted: false, version: 2
+            )], syncedAt: "2026-11-05T09:23:45Z", hasMore: false)
+            return .init(body: try JSONEncoder().encode(response))
+        }
+        ScriptedServerProtocol.pullReplies = [try theirs(isReadable: false)]
+        #expect(try await fixture.service.sync().unreadableIds == [own.id])
+        #expect(try searches.listAll(key: key).map(\.name) == ["mine"])
+        #expect(try fixture.syncRepo.unverifiedItems().map(\.id) == [own.id])
+
+        ScriptedServerProtocol.pullReplies = [try theirs(isReadable: true)]
+        _ = try await fixture.service.sync()
+        #expect(try searches.listAll(key: key).map(\.name) == ["theirs"])
+        #expect(try fixture.syncRepo.unverifiedItems().isEmpty)
     }
 
     /// The server takes no deletion from before the note's last change, and compares to the last digit. The note would be

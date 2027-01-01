@@ -836,6 +836,7 @@ actor SyncService {
                 Log.debug("[Sync] push: failed to mark accepted note \(accepted.id): \(error)")
             }
         }
+        try syncRepo.clearUnreadable(kind: NoteRecord.kind, ids: Array(acceptedRefs.keys))
         // A blob for a note that wasn't accepted is ignored by the server.
         try attachmentRepo.markUploaded(
             ids: acceptedRefs.values.joined().filter { sentBlobs.contains($0.id) }.map(\.data)
@@ -998,6 +999,7 @@ actor SyncService {
             Log.debug("[Sync] push: \(refused.count) deletion(s) refused: the notes have newer edits")
         }
         try syncRepo.clearDeletions(ids: deletions.map(\.id))
+        try syncRepo.clearUnreadable(kind: NoteRecord.kind, ids: deletions.map(\.id))
     }
 
     private func pushSavedSearches(_ records: [SavedSearchRepository.SavedSearchRecord]) async throws {
@@ -1026,6 +1028,7 @@ actor SyncService {
         }
 
         let now = Date().iso8601
+        try syncRepo.clearUnreadable(kind: SavedSearchRepository.SavedSearchRecord.kind, ids: records.map(\.id))
         for record in records {
             do {
                 try savedSearchRepo.markSynced(id: record.id, syncedAt: now)
@@ -1156,6 +1159,11 @@ actor SyncService {
             // if it refuses, the note comes back on a later pull.
             guard !pendingDeletions.contains(syncNote.id) else { continue }
             undelivered.remove(syncNote.id)
+            guard isReadable(syncNote) || canTake(unreadable: syncNote) else {
+                try syncRepo.recordUnreadable(kind: NoteRecord.kind, id: syncNote.id)
+                changes.unreadableIds.insert(syncNote.id)
+                continue
+            }
             do {
                 try processNote(syncNote, syncedAt: now, changes: &changes)
                 // Index attachment refs by their blob ID (ref.data)
@@ -1171,6 +1179,9 @@ actor SyncService {
                 changes.fullReloadRequired = true
             }
         }
+
+        let readable = page.notes.map(\.id).filter { !changes.unreadableIds.contains($0) }
+        try syncRepo.clearUnreadable(kind: NoteRecord.kind, ids: readable + (page.deletions ?? []).map(\.id))
 
         // Store pulled attachment blobs
         for syncAttachment in page.attachments {
@@ -1228,7 +1239,15 @@ actor SyncService {
         // loadNotes() fallback to actually reach the UI.
         if let savedSearches = page.savedSearches, !savedSearches.isEmpty {
             changes.fullReloadRequired = true
+            let kind = SavedSearchRepository.SavedSearchRecord.kind
             for remote in savedSearches {
+                // The list leaves out one that can't be read, so nobody would see what became of the one here
+                guard remote.deleted || canRead(remote.name) && canRead(remote.query) else {
+                    try syncRepo.recordUnreadable(kind: kind, id: remote.id)
+                    changes.unreadableIds.insert(remote.id)
+                    continue
+                }
+                try syncRepo.clearUnreadable(kind: kind, ids: [remote.id])
                 try savedSearchRepo.insertOrReplace(record: SavedSearchRepository.SavedSearchRecord(
                     id: remote.id,
                     name: remote.name,
@@ -1243,6 +1262,25 @@ actor SyncService {
                     needsSync: false
                 ))
             }
+        }
+    }
+
+    private func canRead(_ text: String) -> Bool {
+        (try? CryptoService.decryptText(CryptoService.parseEncryptedJSON(text), key: key)) != nil
+    }
+
+    private func isReadable(_ note: SyncNote) -> Bool { canRead(note.content) && note.tags.allSatisfy(canRead) }
+
+    /// Whether a copy that can't be read, which may be under another key, or damaged, can be dealt with as any other:
+    /// not if it would go over a good one, which may be in no history. That one stays, and the next copy that can be
+    /// read is taken. A conflict is for the user, and says what can't be read.
+    private func canTake(unreadable note: SyncNote) -> Bool {
+        guard !pendingConflicts.contains(where: { $0.id == note.id }) else { return true }
+        // With tags that don't open there's no row to be made of it
+        guard let local = try? noteRepo.getRaw(id: note.id) else { return note.tags.allSatisfy(canRead) }
+        switch Self.action(forPulled: note, local: local) {
+        case .take: return !canRead(local.content) && note.tags.allSatisfy(canRead)
+        case .keepLocal, .conflict: return true
         }
     }
 
