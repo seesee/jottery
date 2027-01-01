@@ -2,7 +2,8 @@
 //! pressed to what the server has in the end. Each screen is read as it is drawn.
 
 use std::cell::Cell;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent};
@@ -316,6 +317,57 @@ fn a_move_that_stops_says_what_is_known_and_no_more() {
             assert!(!person.sees(&say(key)), "{name}: {key}:\n{}", person.screen());
         }
     }
+}
+
+/// The server is gone from some request after the switch on. Whatever the screen says is so
+#[test]
+fn a_move_is_done_only_once_this_device_is_in() {
+    let mut seen_switched = 0;
+    for nth in 0.. {
+        let world = old_world();
+        let person = Person::at(&world.device);
+        person.unlock().key('u');
+        let (mut since, is_down) = (None, Arc::new(AtomicBool::new(false)));
+        let down = is_down.clone();
+        world.server.after(move |seen, answer| {
+            if seen.is(COMMIT) {
+                since = Some(0);
+                return answer;
+            }
+            let Some(count) = &mut since else { return answer };
+            *count += 1;
+            down.fetch_or(*count > nth, Ordering::SeqCst);
+            if down.load(Ordering::SeqCst) { Reply::lost() } else { answer }
+        });
+        person.enter(database_password());
+        let is_in = world.device.sealed().is_joined().unwrap();
+        let says = |key: &str| person.sees(&say(key));
+        assert_eq!(says("move.upgrade_done"), is_in, "{nth}:\n{}", person.screen());
+        assert!(!says("move.stopped"), "{nth}:\n{}", person.screen());
+        if !is_in {
+            assert!(says("stop.offline.title") && (says("move.switched") || says("move.may_be_done")), "{nth}:\n{}", person.screen());
+            seen_switched += usize::from(says("move.switched"));
+        }
+        if !is_down.load(Ordering::SeqCst) {
+            break;
+        }
+    }
+    assert!(seen_switched > 0);
+}
+
+/// A server that was put back in the middle of a move. What it had of that may be gone
+#[test]
+fn of_a_server_that_was_put_back_nobody_says_that_what_was_prepared_is_kept() {
+    let world = new_world();
+    world.device.write(&id(1), "One");
+    world.device.sync();
+    let person = Person::at(&world.device);
+    person.unlock().settings().key('K').enter(database_password());
+    world.server.before(|seen| seen.is(ITEMS).then(Reply::lost));
+    person.choose(&say("replace.keep")).reads("stop.offline.title").reads("move.stopped").choose(&say("carry_on"));
+    world.server.behave();
+    world.server.vault(&world.account.on_server, |vault| vault.generation -= 1);
+    person.enter(database_password()).reads("stop.restored.title").reads_nothing_of("move.stopped").reads_nothing_of("move.switched");
 }
 
 /// Point 45: the program is started again, and the server can't be reached
@@ -724,6 +776,25 @@ fn nothing_starts_while_a_note_is_open_and_the_screen_says_why() {
     assert!(!lines(&world.server).iter().any(|line| line.contains("vault/next")));
 }
 
+/// By what is open there, and not by a lock that the test takes itself
+#[test]
+fn nothing_starts_while_a_note_is_open_in_another_copy_of_the_program() {
+    let world = new_world();
+    world.device.write(&id(1), "One");
+    world.device.sync();
+    let person = Person::at(&world.device);
+    person.unlock().settings();
+    let path = world.device.vault.borrow().path();
+    let mut other = App::headless(path.clone(), Database::open_another(&path, database_password()).unwrap(), world.device.key).unwrap();
+    crate::ui::operations::notes::load_notes(&mut other).unwrap();
+    other.editing_note_id = Some(id(1));
+    other.remember_open_note();
+    person.key('K').enter(database_password()).choose(&say("replace.keep")).reads("note_open.title");
+    other.editing_note_id = None;
+    other.remember_open_note();
+    person.choose(&say("close")).key('K').enter(database_password()).choose(&say("replace.keep")).reads("move.replace_done");
+}
+
 #[test]
 fn an_answer_that_cannot_be_stored_is_told_and_the_question_stays() {
     let world = old_world();
@@ -864,6 +935,27 @@ fn a_right_password_is_not_called_wrong_if_the_key_is_another_by_then() {
         person.press(KeyCode::Esc).key('y').key('u').reads("join.almost");
         person.enter(&second).reads("join.done_differs");
     }
+}
+
+/// It can't be taken back, and its end would be told to nobody
+#[test]
+fn a_dialogue_stays_open_while_its_password_is_tried() {
+    let theirs = made_up();
+    let (account, device) = halfway_in(&theirs);
+    let person = Person::at(&device);
+    person.unlock().key('u');
+    let (go_on, is_reached) = hold_back(&account.server, |_| true);
+    person.app(App::enable_background_sync);
+    person.type_in(&theirs).press(KeyCode::Enter);
+    until("the request arrives", || is_reached.try_recv().is_ok());
+    for key in [KeyCode::Esc, KeyCode::Enter, KeyCode::Tab] {
+        person.press(key);
+        assert!(person.screen_is(Some(&Screen::Password)), "{key:?}");
+        person.reads("join.working");
+    }
+    drop((go_on, is_reached));
+    account.server.behave();
+    person.wait_for_the_end().reads("join.done_differs");
 }
 
 #[test]
@@ -1077,6 +1169,34 @@ fn upgrade_sync_leaves_nothing_behind_without_its_own_flag() {
 
     assert!(run_command(&world.device, MovePurpose::Upgrade, Options { leave_behind: true, ..YES }, &mut Typist::default()));
     assert_eq!(texts_of(&world.account()), set(["note groceries"]));
+}
+
+#[test]
+fn a_command_takes_over_from_another_device_only_with_its_own_flag() {
+    let world = old_world();
+    world.server.before(|seen| seen.is(ITEMS).then(Reply::lost));
+    world.ask().by(&world.device);
+    world.server.behave();
+    world.server.store().minutes += 16;
+    let other = world.another();
+    let mut typist = Typist::default();
+    assert!(!run_command(&other, MovePurpose::Upgrade, YES, &mut typist), "it took over, and nobody had said so");
+    has(&typist.warned, "elsewhere.title");
+    has(&typist.warned, "cli.take_over");
+    assert!(!other.sealed().is_joined().unwrap());
+    assert!(run_command(&other, MovePurpose::Upgrade, Options { take_over: true, ..YES }, &mut Typist::default()));
+}
+
+/// A yes that is given beforehand isn't one to what nobody was told
+#[test]
+fn a_command_warns_of_a_device_that_never_synced_also_if_it_is_not_to_ask() {
+    let world = old_world();
+    has_synced(&world.device, false);
+    // So that the command's own first sync isn't what makes it one that has
+    world.server.before(|seen| seen.is("POST v1/sync/push").then(Reply::lost));
+    let mut typist = Typist::default();
+    run_command(&world.device, MovePurpose::Upgrade, YES, &mut typist);
+    has(&typist.said, "upgrade.never_synced");
 }
 
 #[test]
