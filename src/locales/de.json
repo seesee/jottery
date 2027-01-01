@@ -1731,6 +1731,7 @@
       "sent": "Hochgeladen: {sent}",
       "files": "Hochgeladene Dateien: {files}",
       "keepOpen": "Lassen Sie Jottery geöffnet. Sie können weiterschreiben: Was Sie schreiben, wird danach hochgeladen.",
+      "mayLock": "Wenn sich Jottery zwischendurch sperrt, geben Sie Ihr Notizen-Passwort ein, und es geht dort weiter.",
       "stopHint": "Sie können jederzeit anhalten. Nichts geht verloren, und Sie können später fortfahren.",
       "waiting": "Der Server kann gerade nicht weitermachen. Neuer Versuch in {seconds} Sekunden.",
       "retrying": "Neuer Versuch…",

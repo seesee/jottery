@@ -1413,9 +1413,12 @@ export class Household {
   private async textsHere(): Promise<{ noteId: string; text: string }[]> {
     const db = getDB();
     const states = (await db.getAll(STORES.SYNC_METADATA) as NoteSyncMetadata[]).filter(({ conflictData }) => conflictData?.serverContent);
+    const notes = await this.allNotes();
+    const versions = await db.getAll(STORES.NOTE_VERSIONS) as NoteVersion[];
+    // All is read by now: a text that doesn't open while nobody listens yet would end the whole run
     return Promise.all([
-      ...(await this.allNotes()).map(async ({ id, content }) => ({ noteId: id, text: await this.openText(content) })),
-      ...(await db.getAll(STORES.NOTE_VERSIONS) as NoteVersion[]).map(async ({ noteId, content }) => ({ noteId, text: await this.openText(content) })),
+      ...notes.map(async ({ id, content }) => ({ noteId: id, text: await this.openText(content) })),
+      ...versions.map(async ({ noteId, content }) => ({ noteId, text: await this.openText(content) })),
       ...states.map(async ({ noteId, conflictData }) => ({ noteId, text: await this.openText(conflictData!.serverContent) })),
     ]);
   }

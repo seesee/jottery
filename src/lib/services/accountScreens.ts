@@ -262,7 +262,10 @@ export function startJoin(password: string, usesOwn = false): Promise<Said> {
     const said = await (usesOwn ? useOwnPassword(password).then(ofOwn) : joinAccount(password).then(result => sayOf(result)))
       .catch((error: unknown): Said => ({ isOver: false, stop: stopOf(error) }));
     const isHidden = get(joinView) !== null && get(accountDialog) !== 'password';
-    joinView.set(isHidden && said.isOver ? { step: 'done', tone: said.tone, text: said.text } : null);
+    // In it, but without having given it this device's password: nothing else would tell of that
+    const isHalfway = usesOwn && 'stop' in said && get(accountNeed).kind === 'none' && get(passwordCase) !== undefined;
+    const over = said.isOver ? said : isHalfway ? { tone: 'info' as const, text: own('join.doneDiffers') } : undefined;
+    joinView.set(isHidden && over ? { step: 'done', tone: over.tone, text: over.text } : null);
     // What has no name isn't in what is needed yet
     if (isHidden && 'stop' in said && said.stop === 'failed') accountNeed.update(need => need.kind === 'password' ? { ...need, trouble: 'failed' } : need);
     return said;

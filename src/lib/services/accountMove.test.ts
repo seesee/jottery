@@ -3,7 +3,7 @@ import 'fake-indexeddb/auto';
 import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FakeRequest } from '../../test/fakeSealedServer';
-import { oldNote, oldWorld, openAccount, plantBad, plantMuch, plantOld, quickPasswords, sealedWorld, wrappedOld } from '../../test/movingVault';
+import { arrivesAfterJoining, oldNote, oldWorld, openAccount, plantBad, plantMuch, plantOld, quickPasswords, sealedWorld, wrappedOld } from '../../test/movingVault';
 import { wrappedFor } from '../../test/oldVault';
 import { OTHER_PASSWORD, PASSWORD, THIRD_PASSWORD } from '../../test/secrets';
 import { closeVault, ID, type JoinedVault } from '../../test/sealedVault';
@@ -15,8 +15,10 @@ import {
 } from './accountMove';
 import { changePassword, verifyUnlockPassword } from './initService';
 import { accountNeed, forgetAccount, lookAtAccount, passwordCase, setWait } from './syncAccount';
+import * as syncAccount from './syncAccount';
 import { alone } from './syncLock';
 import { syncRepository } from './syncRepository';
+import { syncService } from './syncService';
 
 beforeEach(() => {
   quickPasswords();
@@ -77,6 +79,19 @@ function hold({ server }: Pick<JoinedVault, 'server'>, is: (request: FakeRequest
   return { isHeld, go: () => go() };
 }
 
+it('a stop at a question is heard of if the account can\'t be looked at then, and ends nothing else', async () => {
+  const world = await oldWorld();
+  world.old.putKey(await wrappedOld(OTHER_PASSWORD));
+  await startMove('upgrade', PASSWORD);
+  await until('password');
+  await whenIdle();
+  vi.spyOn(syncAccount, 'lookAtAccount').mockRejectedValue(new Error('the storage is gone'));
+  stopMove();
+  await expect(whenIdle()).resolves.toBeUndefined();
+  expect(console.error).toHaveBeenCalledWith(expect.stringContaining('[AccountMove]'), expect.objectContaining({ message: 'the storage is gone' }));
+  expect(get(moveView)).toMatchObject({ step: 'stopped', reason: 'cancelled' });
+});
+
 describe('upgrading', () => {
   it('goes from the password to the end, and shows everything anew', async () => {
     const world = await oldWorld();
@@ -93,6 +108,28 @@ describe('upgrading', () => {
     await vi.waitFor(() => expect(get(accountNeed)).toEqual({ kind: 'none' }));
     dismissMove();
     expect(get(moveView)).toBeNull();
+  });
+
+  it('brings what another device sent meanwhile soon after, and not only at the next change', async () => {
+    const world = await oldWorld();
+    arrivesAfterJoining(world);
+    await startMove('upgrade', PASSWORD);
+    await until('done');
+    await vi.waitFor(() => expect(get(notes).map(({ id }) => id)).toContain(ID(700)));
+  });
+
+  it('sends what was written meanwhile soon after it was stopped, as the old account goes on', async () => {
+    const world = await oldWorld();
+    const { isHeld, go } = hold(world, ({ path }) => path.startsWith(MOVE));
+    const syncs = vi.spyOn(syncService, 'syncNow');
+    await startMove('upgrade', PASSWORD);
+    await isHeld;
+    stopMove();
+    syncs.mockClear();
+    go();
+    await until('stopped');
+    await whenIdle();
+    expect(syncs).toHaveBeenCalledTimes(1);
   });
 
   it('begins nothing with a password that isn\'t this vault\'s', async () => {
@@ -112,6 +149,18 @@ describe('upgrading', () => {
     await answerPassword(OTHER_PASSWORD);
     expect(await until('done')).toMatchObject({ passwordDiffers: true });
     expect(get(passwordCase)).toBe('changedElsewhere');
+  });
+
+  it('calls this vault\'s password wrong where the account\'s other one was asked for, and not only asks again', async () => {
+    const world = await oldWorld();
+    world.old.putKey(await wrappedOld(OTHER_PASSWORD));
+    await startMove('upgrade', PASSWORD);
+    await until('password');
+    await answerPassword(PASSWORD);
+    await settled();
+    expect(get(moveView)).toMatchObject({ step: 'password', whose: 'account', wasWrong: true });
+    await answerPassword(OTHER_PASSWORD);
+    await until('done');
   });
 
   it('asks before it leaves anything behind, and marks what is new when the list has grown', async () => {
@@ -175,6 +224,20 @@ describe('upgrading', () => {
     expect(await syncRepository.isJoined()).toBe(true);
   });
 
+  it('goes on after the unlock if the app locked itself in the middle, as its screen says', async () => {
+    const world = await oldWorld();
+    await plantMuch(world);
+    const { isHeld, go } = hold(world, isItems);
+    await startMove('upgrade', PASSWORD);
+    await isHeld;
+    forgetMove(); // what a lock calls
+    go();
+    await whenIdle();
+    expect(get(moveView)).toBeNull();
+    await followUp(PASSWORD);
+    await until('done');
+  });
+
   it('says that it is done if the app was closed just as the server switched', async () => {
     const world = await oldWorld();
     await plantMuch(world);
@@ -191,6 +254,33 @@ describe('upgrading', () => {
     world.server.before = undefined;
     await followUp(PASSWORD);
     expect(get(moveView)).toEqual({ purpose: 'upgrade', step: 'done', leftBehind: 0 });
+  });
+
+  /** The server refuses everything that is uploaded for the move */
+  const refuseItems = (world: Pick<JoinedVault, 'server'>, status: number, code: string) => {
+    world.server.before = async request => isItems(request) ? new Response(JSON.stringify({ error: 'no', code }), { status }) : undefined;
+  };
+  it.each([
+    ['a full account', 507, 'storage_quota_exceeded', 'overQuota'],
+    ['an account that was disabled', 403, 'account_disabled', 'disabled'],
+  ])('stopped by %s, it waits for the person, and an unlock doesn\'t begin it again', async (_name, status, code, reason) => {
+    const world = await oldWorld();
+    await plantMuch(world);
+    refuseItems(world, status, code);
+    await startMove('upgrade', PASSWORD);
+    expect(await until('stopped')).toMatchObject({ reason });
+    await whenIdle();
+    dismissMove();
+    forgetMove();
+    world.server.before = undefined;
+
+    await followUp(PASSWORD);
+    await whenIdle();
+    expect(get(moveView)).toBeNull();
+    expect(get(accountNeed)).toMatchObject({ kind: 'unfinished' });
+    expect(world.server.vaultOf(world.account).state).toBe('legacy');
+    await startMove('upgrade', PASSWORD);
+    await until('done');
   });
 
   it('can be given up, and then everything is as it was', async () => {

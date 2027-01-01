@@ -1717,6 +1717,7 @@
       "sent": "Uploaded: {sent}",
       "files": "Files uploaded: {files}",
       "keepOpen": "Keep Jottery open. You can go on writing: what you write is uploaded afterwards.",
+      "mayLock": "If Jottery locks itself meanwhile, enter your notes password, and it goes on from there.",
       "stopHint": "You can stop at any time. Nothing is lost, and you can carry on later.",
       "waiting": "The server can't go on just now. Trying again in {seconds} seconds.",
       "retrying": "Trying again…",

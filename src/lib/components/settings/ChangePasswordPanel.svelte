@@ -24,9 +24,17 @@
     if (!isNotesPasswordLongEnough(newPasswordInput)) return;
 
     changingPassword = true;
+    // What fails once the new password opens the vault mustn't say that it failed: the old one is gone
+    let isChanged = false;
+    let serverKeyUpdated = false;
     try {
-      const { serverKeyUpdated } = await changePassword(currentPasswordInput, newPasswordInput);
-      await showPassword();
+      try {
+        ({ serverKeyUpdated } = await changePassword(currentPasswordInput, newPasswordInput, () => { isChanged = true; }));
+        await showPassword();
+      } catch (error) {
+        if (!isChanged) throw error;
+        console.error('[ChangePassword] The password has changed, but not all that follows from it:', error);
+      }
       if (serverKeyUpdated) {
         toast.success($_('settings.syncTab.changePassword.success'));
       } else {

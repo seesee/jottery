@@ -21,11 +21,11 @@ export interface CleanupResult {
   errors: string[];
 }
 
-/** Every attachment id that a note, a version, or the server's side of a waiting conflict lists */
+/** Every attachment id that a note, a version, or the server's side of a waiting conflict lists, one that a disconnect left too */
 function referencedBy(notes: Note[], versions: NoteVersion[], syncStates: Partial<NoteSyncMetadata>[]): Set<string> {
   const lists = [
     ...[...notes, ...versions].map(owner => owner.attachments),
-    ...syncStates.map(state => state.conflictData?.serverAttachments),
+    ...syncStates.flatMap(state => [state.conflictData?.serverAttachments, state.leftConflict?.serverAttachments]),
   ];
   return new Set(lists.flatMap(list => (list ?? []).map(attachment => attachment.id)));
 }

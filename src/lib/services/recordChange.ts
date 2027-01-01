@@ -18,14 +18,14 @@ import { ApplicationLockedError, NoteUnreadableError } from '../errors';
 import { rewriteAttachmentReferences } from '../utils/attachmentMarkdown';
 import { asTimestampString } from '../utils/timestamps';
 import { attachmentRepository } from './attachmentRepository';
-import { extendChain, placeOn, repairChain, type Revision } from './chain';
+import { apartFrom, extendChain, placeOn, repairChain, type Revision } from './chain';
 import { applyContentHash, cryptoService, decryptJSON, updateHashChain } from './crypto';
 import { getDB, STORES, writeTogether, type JotteryDB } from './db';
 import { keyManager } from './keyManager';
 import { isSameSave, isSameValue, stampChange } from './noteRepository';
 import { legacyDate } from './sealedBody';
 import { deriveSyncKeys, legacyToken, newToken } from './sealedFormat';
-import { acceptedTokenOf, deviceIn, isChanged, isJoinedIn, syncRepository } from './syncRepository';
+import { acceptedTokenOf, deviceIn, isChanged, isInConflict, isJoinedIn, syncRepository } from './syncRepository';
 import { deleteVersionsIn, isKeyedByNumber, versionRepository } from './versionRepository';
 
 type ChangeStore = 'notes' | 'note_versions' | 'saved_searches' | 'sync_metadata' | 'sealed_sync' | 'deletions';
@@ -355,6 +355,7 @@ export async function readAgain(tx: ChangeTransaction, read: Note, { joined }: P
 
 /**
  * The new state of an item in a joined device: its token and chain, and that it is to be sent.
+ * While a note waits in a conflict, the other side's token stays out of both.
  * @param settled - The conflict that this ends, whose other side it is then built on
  */
 export function revise(
@@ -365,9 +366,11 @@ export function revise(
 ): Revision & Pick<Note, 'serverHash' | 'needsSync' | 'lackedToken'> {
   const item = { ...current, contentHash: ownToken };
   const acceptedToken = acceptedTokenOf(item, syncState);
+  const otherSide = isInConflict(syncState) ? syncState?.conflictData : undefined;
   const revision = settled
     ? placeOn({ ...item, acceptedToken }, repairChain({ contentHash: settled.serverContentHash, hashChain: settled.serverHashChain }), token)
-    : extendChain({ ...item, acceptedToken }, token);
+    : otherSide && apartFrom(item, { contentHash: otherSide.serverContentHash, hashChain: otherSide.serverHashChain }, token)
+      || extendChain({ ...item, acceptedToken }, token);
   // Settled, it is built on the server's side, which has to stay in the chain from then on.
   // No server has the other side if that is a copy which this device had stored
   const isOnServers = settled && settled.serverAcceptedHash === undefined;

@@ -1,4 +1,5 @@
 /** Accounts to move: one of version 1 with everything in it that years of use can leave, and a sealed one */
+import { get } from 'svelte/store';
 import { vi } from 'vitest';
 import { CRYPTO_WRAPPING_ITERATIONS } from '../lib/constants';
 import { cryptoService } from '../lib/services/crypto';
@@ -9,6 +10,7 @@ import { deriveSyncKeys, openBlob, sealBlob, unwrapSyncKey, type SyncKeys } from
 import { openSealed } from '../lib/services/sealedItems';
 import type { LeftItem, MoveOutcome } from '../lib/services/sealedMove';
 import { syncRepository } from '../lib/services/syncRepository';
+import { vaultReloads } from '../lib/stores/storeHelpers';
 import type { AttachmentRef, SyncNote, SyncNoteVersion, SyncSavedSearch } from '../lib/types';
 import { arrayBufferToBase64, base64ToUint8Array } from '../lib/utils/base64';
 import { FakeOldServer } from './fakeOldServer';
@@ -192,4 +194,18 @@ export async function agreeing(go: (agreed: Shown[]) => Promise<MoveOutcome>): P
     agreed = [...agreed, ...shownBy(outcome)];
   }
   throw new Error('it asks for ever');
+}
+
+/**
+ * Another device's note comes up once the joining has read all that it will, so that only a sync
+ * after it brings it. The list is read anew then, and the account looked at after that
+ */
+export function arrivesAfterJoining({ server, account }: Pick<JoinedVault, 'server' | 'account'>): void {
+  const reloads = get(vaultReloads);
+  server.before = async ({ path }) => {
+    if (path !== '/api/v2/vault' || get(vaultReloads) === reloads) return undefined;
+    server.before = undefined;
+    server.plant(account, await sealed((await openAccount(server, account)).keys, noteBody({ id: ID(700), content: 'from another device' })));
+    return undefined;
+  };
 }

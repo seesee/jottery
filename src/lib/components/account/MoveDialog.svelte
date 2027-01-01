@@ -97,6 +97,7 @@
       </ReadProgress>
       {#if waiting}<p class="text-sm" role="status">{waitText(waiting)}</p>{/if}
       <p>{$_('accountSync.move.keepOpen')}</p>
+      <p>{$_('accountSync.move.mayLock')}</p>
       <p class="text-sm">{$_('accountSync.move.stopHint')}</p>
 
     {:else if view.step === 'givingUp'}

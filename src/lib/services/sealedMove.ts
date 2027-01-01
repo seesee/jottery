@@ -280,9 +280,12 @@ async function runIt(options: MoveOptions): Promise<MoveOutcome> {
     const run = await startRun(options, copiedNoteIds, commits);
     run.envelope = await envelopeOpenedBy(chosenIn(options));
     requireMasterKey(); // locked, it would open nothing
+    // Looked at before the account is read: another window's sync can send it just after that, and then
+    // nothing is owed any more, while the key that was read is still under the password before
+    const wasOwed = await isKeyOwed();
     let found = await readAccount(run);
     if (found.situation !== 'committed' && !misfitOf(options.purpose, found)) {
-      if (options.purpose === 'replaceKey' && await hasSentOwed(run)) found = await readAccount(run);
+      if (options.purpose === 'replaceKey' && (await hasSentOwed(run) || wasOwed)) found = await readAccount(run);
       await openPresent(run, found.vault);
       // So that as little as possible of this device's own is still to go up. It is no reason to stop if that fails
       await (options.sync ?? (() => syncService.syncNow()))().catch(() => {});
@@ -295,15 +298,17 @@ async function runIt(options: MoveOptions): Promise<MoveOutcome> {
   return { ...result, ...(mayBeDone && { mayBeDone: true }), ...(copiedNoteIds.length > 0 && { copiedNoteIds }) };
 }
 
+const isKeyOwed = async (): Promise<boolean> => !!(await syncRepository.getSealedDevice())?.owedKey;
+
 /** A change of the password that the server hasn't heard of goes first, or the one of now would be refused */
 async function hasSentOwed(run: Run): Promise<boolean> {
-  if (!(await syncRepository.getSealedDevice())?.owedKey) return false;
+  if (!await isKeyOwed()) return false;
   const { password } = run.options;
   const own = await envelopeOpenedBy(password) ? password : undefined;
   await patiently(run, () => sendOwedKey(run.asker, own)).catch(async (error: unknown) => {
     // The account has another key or password by now. Reading it again says which. As long as it is
     // owed, the account would take the password that was given up, and the new key would be under that
-    if (!(error instanceof SealedSyncError) || (await syncRepository.getSealedDevice())?.owedKey) throw error;
+    if (!(error instanceof SealedSyncError) || await isKeyOwed()) throw error;
   });
   return true;
 }

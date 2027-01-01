@@ -1731,6 +1731,7 @@
       "sent": "Subido: {sent}",
       "files": "Archivos subidos: {files}",
       "keepOpen": "Mantén Jottery abierto. Puedes seguir escribiendo: lo que escribas se subirá después.",
+      "mayLock": "Si Jottery se bloquea mientras tanto, introduce la contraseña de las notas y continuará desde ahí.",
       "stopHint": "Puedes detenerlo en cualquier momento. No se pierde nada y puedes continuar más tarde.",
       "waiting": "El servidor no puede continuar ahora mismo. Nuevo intento en {seconds} segundos.",
       "retrying": "Nuevo intento…",

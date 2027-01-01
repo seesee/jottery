@@ -1731,6 +1731,7 @@
       "sent": "Yüklenen: {sent}",
       "files": "Yüklenen dosyalar: {files}",
       "keepOpen": "Jottery'yi açık tutun. Yazmaya devam edebilirsiniz: yazdıklarınız sonra yüklenir.",
+      "mayLock": "Bu sırada Jottery kendini kilitlerse not parolanızı girin; işlem kaldığı yerden devam eder.",
       "stopHint": "İstediğiniz zaman durdurabilirsiniz. Hiçbir şey kaybolmaz ve daha sonra devam edebilirsiniz.",
       "waiting": "Sunucu şu anda devam edemiyor. {seconds} saniye sonra yeniden denenecek.",
       "retrying": "Yeniden deneniyor…",
