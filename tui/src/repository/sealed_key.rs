@@ -43,9 +43,9 @@ fn hash_of(wrapped_key: &str) -> String {
 pub enum KeyPurpose {
     /// An empty account's first key, which takes no move
     First,
-    #[allow(dead_code)] // For moving an account
+    /// For an account from before sealed sync
     Upgrade,
-    #[allow(dead_code)] // The same
+    /// For a sealed account, in place of the key that it has
     Replace,
 }
 
@@ -58,7 +58,7 @@ impl KeyPurpose {
         }
     }
 
-    fn of(name: &str) -> Option<Self> {
+    pub(super) fn of(name: &str) -> Option<Self> {
         [Self::First, Self::Upgrade, Self::Replace].into_iter().find(|purpose| purpose.as_str() == name)
     }
 }

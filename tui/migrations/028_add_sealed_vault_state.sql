@@ -72,7 +72,7 @@ CREATE TABLE own_wrappings (
 -- A key that isn't the account's yet, stored before anything is sent under it, and the move that
 -- it's for. sync_key is ciphertext under the vault's master key. purpose: 'first' for an empty
 -- account's first key, which takes no move, 'upgrade' or 'replace'. cursor: how far the copy in
--- use has been read and sent. key_updated_at: the time of the wrapped key that is replaced.
+-- use has been read and sent, empty for not at all.
 CREATE TABLE pending_key (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     user_id TEXT NOT NULL,
@@ -81,18 +81,41 @@ CREATE TABLE pending_key (
     key_id TEXT NOT NULL,
     generation INTEGER NOT NULL,
     move_id TEXT,
-    cursor TEXT,
-    key_updated_at TEXT
+    cursor TEXT NOT NULL DEFAULT ''
 );
 
--- What that move has read: each item and file by its name, what became of it and, if it wasn't
--- sent, why
+-- What that move has read: each item by its name, and each file under the kind 'file'. Named before
+-- it's sent, so the new copy has nothing that isn't here. state: 'named' is all that is known of it
+-- yet, 'taken' by the server, 'absent' from the account, or 'left', as it can't be converted.
+--
+-- note_id: the note that a version or a file belongs to. rev: what the new copy has of it. size: as
+-- the server counts it. gone: it's a deletion. reason, field: why it's left, and what of it is to
+-- blame. has_earlier: the new copy has an earlier state of it. entry: a hash of it as the server sent
+-- it, which is what the user agrees to leave behind. about: its title and date, as ciphertext under
+-- the vault's master key.
+--
+-- can_copy: a note that could be kept under other ids. copied_to: the note that was made of it, or of
+-- a version's note. copied_from: the entry that this note is a copy of. copied_as: a hash of this note
+-- as it was stored, which it has no longer once somebody has changed it.
 CREATE TABLE move_items (
     kind TEXT NOT NULL,
     id TEXT NOT NULL,
     state TEXT NOT NULL,
+    note_id TEXT,
+    rev TEXT,
+    size INTEGER,
+    gone INTEGER NOT NULL DEFAULT 0,
     reason TEXT,
+    field TEXT,
+    has_earlier INTEGER NOT NULL DEFAULT 0,
+    entry TEXT,
+    about TEXT,
+    can_copy INTEGER NOT NULL DEFAULT 0,
+    copied_to TEXT,
+    copied_from TEXT,
+    copied_as TEXT,
     PRIMARY KEY (kind, id)
 );
+CREATE INDEX idx_move_items_state ON move_items(state);
 
 INSERT INTO schema_version (version, applied_at) VALUES (28, datetime('now'));

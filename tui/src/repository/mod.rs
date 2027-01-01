@@ -14,6 +14,7 @@ mod restored;
 pub mod saved_search;
 pub mod sealed;
 pub mod sealed_key;
+pub mod sealed_move;
 pub mod sealed_state;
 pub mod sealed_work;
 
