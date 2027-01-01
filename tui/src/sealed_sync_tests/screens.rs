@@ -25,7 +25,7 @@ use crate::test_support::{database_password, made_up, text_of};
 use crate::sealed_account::Need;
 use crate::sealed_move::MovePurpose;
 use crate::ui::account::command::{self, Options, Password};
-use crate::ui::account::{cards, holds_syncs, MoveView, Screen};
+use crate::ui::account::{cards, holds_syncs, Known, MoveView, Screen};
 use crate::ui::app::App;
 use crate::ui::operations::sync::perform_sync;
 use crate::ui::operations::{auth, settings};
@@ -540,6 +540,47 @@ fn closed_halfway<'d>(device: &'d Device, server: &FakeServer, purpose: MovePurp
 fn sync_by_itself(person: &Person) {
     person.app(|app| app.sync_requested = Some(false));
     person.tick().wait_for_the_end();
+}
+
+/// It went on by itself, with no dialogue, and the server was gone from the switch on, or a little later. The next
+/// sync finds that it's done, and the person hears so, whether they have looked meanwhile or not
+#[test]
+fn a_hidden_move_that_had_switched_says_that_it_is_done_after_the_next_sync() {
+    for (purpose, done) in [(MovePurpose::Upgrade, "move.upgrade_done"), (MovePurpose::ReplaceKey, "move.replace_done")] {
+        let mut seen_switched = 0;
+        for (nth, is_looked_at) in (0..5).map(|nth| (nth, false)).chain([(0, true)]) {
+            let (old, new) = (old_world(), new_world());
+            let (device, server) = match purpose {
+                MovePurpose::Upgrade => (&old.device, &old.server),
+                MovePurpose::ReplaceKey => (&new.device, &new.server),
+            };
+            device.write(&id(5), "One");
+            let person = closed_halfway(device, server, purpose);
+            let mut since = None;
+            server.after(move |seen, answer| {
+                if since.is_some() || seen.is(COMMIT) {
+                    since = Some(since.map_or(0, |count| count + 1));
+                }
+                if since.is_some_and(|count| count >= nth) { Reply::lost() } else { answer }
+            });
+            sync_by_itself(&person);
+            person.reads_nothing_of("move.unfinished_upgrade").reads_nothing_of("move.unfinished_replace");
+            if nth == 0 {
+                person.reads("move.uncertain_title").reads_nothing_of(done);
+            }
+            seen_switched += person.app(|app| {
+                let view = app.account.moving.as_ref().map(|moving| &moving.view);
+                usize::from(matches!(view, Some(MoveView::Stopped { known: Some(Known::Done), .. })))
+            });
+            if is_looked_at {
+                person.key('u').reads("move.may_be_done");
+            }
+            server.behave();
+            sync_by_itself(&person);
+            person.reads(done).reads_nothing_of("move.may_be_done").reads_nothing_of("move.uncertain_title");
+        }
+        assert!(seen_switched > 0, "{purpose:?}");
+    }
 }
 
 /// Also after a sync that did reach the server: the card is what says that the move still waits

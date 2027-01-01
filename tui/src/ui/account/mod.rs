@@ -353,7 +353,14 @@ fn take_look(app: &mut App, mut looked: Looked, before: Option<(MovePurpose, usi
     app.account.need = need;
     read_facts(app);
     // The program was closed as the server switched, and this device has just followed: that is the end of it
-    if let (Some((purpose, left_behind)), Some(PasswordFor::Own), true, None) = (before, looked.why, is_in, &app.account.moving) {
+    // So it is of one whose last word was that nobody knew. That it had switched, and this device wasn't in yet, can be
+    // the answer to somebody who wanted to give it up, and they are to read that
+    let is_last_word = app.account.moving.as_ref().is_none_or(|moving| match moving.view {
+        MoveView::Stopped { known: Some(Known::MayBeDone), .. } => true,
+        MoveView::Stopped { known: Some(Known::Done), .. } => !is_open(app, &Screen::Move),
+        _ => false,
+    });
+    if let (Some((purpose, left_behind)), Some(PasswordFor::Own), true, true) = (before, looked.why, is_in, is_last_word) {
         let password_differs = matches!(looked.joined, Some(JoinResult::Joined { has_other_password: true, .. }));
         app.account.moving = Some(Moving::ended(purpose, MoveView::Done { left_behind, may_hold_old_copies: false, password_differs }));
     }
