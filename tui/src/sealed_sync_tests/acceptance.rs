@@ -435,6 +435,351 @@ const CASES: &[Case] = &[
     }),
 ];
 
+// ---------------------------------------------------------------- Moving an account
+
+impl TestDevice {
+    /// With the status that it's to have, and what came with that
+    fn says(&self, method: &str, path: &str, body: Value, status: u16) -> Value {
+        let body = (!body.is_null()).then(|| body.to_string().into_bytes());
+        let (answered, reply) = self.ask(method, path, body);
+        assert_eq!(answered, status, "{method} {path}: {}", String::from_utf8_lossy(&reply));
+        serde_json::from_slice(&reply).unwrap_or_default()
+    }
+
+    fn is_refused(&self, method: &str, path: &str, body: Value, status: u16, with: &str) -> Value {
+        let reply = self.says(method, path, body, status);
+        assert_eq!(reply["code"].as_str().unwrap_or(""), with, "{method} {path}");
+        reply
+    }
+
+    fn start_move(&self) -> String {
+        self.says("POST", "/api/v2/vault/next", json!({}), 201)["moveId"].as_str().unwrap().to_string()
+    }
+
+    fn send(&self, move_id: &str, items: &[&WireItem]) {
+        self.says("PUT", "/api/v2/vault/next/items", json!({ "moveId": move_id, "items": items }), 204);
+    }
+
+    fn send_file(&self, move_id: &str, id: &str) -> u16 {
+        self.ask("PUT", &format!("/api/v2/vault/next/blobs/{id}?moveId={move_id}"), Some(vec![7; 40])).0
+    }
+
+    /// What is in the new copy, in pages
+    fn listed(&self) -> (BTreeSet<Accepted>, BTreeSet<String>) {
+        let (mut items, mut blobs, mut after) = (BTreeSet::new(), BTreeSet::new(), String::new());
+        loop {
+            let page = self.says("GET", &format!("/api/v2/vault/next{after}"), Value::Null, 200);
+            items.extend(serde_json::from_value::<Vec<Accepted>>(page["items"].clone()).unwrap());
+            blobs.extend(serde_json::from_value::<Vec<String>>(page["blobs"].clone()).unwrap());
+            match page["after"].as_str() {
+                Some(next) => after = format!("?after={next}"),
+                None => return (items, blobs),
+            }
+        }
+    }
+
+    /// What goes with a commit, as the account and the copy are now
+    fn commit_of(&self, move_id: &str, key_id: &str) -> Value {
+        let (items, blobs) = self.listed();
+        let vault = self.vault();
+        let is_sealed = vault["state"] == "ready";
+        let (read_up_to, key_updated_at) = if is_sealed {
+            let account = TestAccount { generation: vault["generation"].as_u64().unwrap(), key_id: vault["keyId"].as_str().unwrap().to_string(), ..self.account.clone() };
+            (TestDevice::new(account).page("", 500).next_cursor, vault["keyUpdatedAt"].clone())
+        } else {
+            let old_key = self.ask("GET", "/api/v1/auth/wrapped-key", None);
+            let at = serde_json::from_slice::<Value>(&old_key.1).unwrap()["updatedAt"].clone();
+            (self.old_page("")["nextCursor"].as_str().unwrap().to_string(), at)
+        };
+        json!({
+            "moveId": move_id, "keyId": key_id, "wrappedKey": "new", "keyUpdatedAt": key_updated_at, "items": items.len(), "blobs": blobs.len(),
+            "readUpTo": read_up_to, "leftBehind": { "items": [], "blobs": [] },
+        })
+    }
+
+    fn commit(&self, commit: &Value, status: u16, with: &str) -> Value {
+        self.is_refused("POST", COMMIT, commit.clone(), status, with)
+    }
+
+    fn old_page(&self, cursor: &str) -> Value {
+        self.says("POST", "/api/v1/sync/pull", json!({ "cursor": cursor, "knownAttachmentIds": [], "knownNoteIds": [], "limit": 500 }), 200)
+    }
+
+    fn old_push(&self, what: Value) -> Value {
+        let mut body = json!({ "notes": [], "deletions": [], "attachments": [], "versions": [], "savedSearches": [] });
+        body.as_object_mut().unwrap().extend(what.as_object().unwrap().clone());
+        self.says("POST", "/api/v1/sync/push", body, 200)
+    }
+}
+
+const COMMIT: &str = "/api/v2/vault/next/commit";
+
+fn with(value: &Value, field: &str, to: Value) -> Value {
+    let mut changed = value.clone();
+    changed[field] = to;
+    changed
+}
+
+type MoveCase = (&'static str, fn([&TestDevice; 2]));
+
+/// Each has two devices of an account that is `ready`, and has nothing in it
+const MOVE_CASES: &[MoveCase] = &[
+    ("gives a device its own move again, and no other one", |[one, two]| {
+        assert_eq!(one.vault()["move"], Value::Null);
+        one.says("GET", "/api/v2/vault/next", Value::Null, 404);
+        let started = one.says("POST", "/api/v2/vault/next", json!({ "takeOver": false }), 201);
+        assert!(started["generation"].as_u64().unwrap() > one.account.generation);
+        assert_eq!(one.says("POST", "/api/v2/vault/next", json!({ "takeOver": true }), 201), started);
+        for take_over in [false, true] {
+            let refusal = two.is_refused("POST", "/api/v2/vault/next", json!({ "takeOver": take_over }), 409, "move_in_progress");
+            assert!(refusal["device"].is_string() && refusal["lastActivity"].is_string());
+        }
+        assert_eq!((&one.vault()["move"]["mine"], &two.vault()["move"]["mine"]), (&json!(true), &json!(false)));
+        for body in [json!({ "takeOver": null }), json!("text")] {
+            one.says("POST", "/api/v2/vault/next", body, 400);
+        }
+    }),
+    ("lists what has arrived, whatever that is, and replaces it", |[one, _]| {
+        let id = one.start_move();
+        assert_eq!(one.listed(), Default::default());
+        let (first, search, deleted) = (note(), of_kind("search"), gone());
+        let items = [&version_of(&note()), &first, &search, &deleted, &of_kind("later")];
+        one.send(&id, &items);
+        let edited = WireItem { rev: new_token(), ..first.clone() };
+        one.send(&id, &[&edited]);
+        let files = [uuid(), uuid()];
+        assert_eq!([one.send_file(&id, &files[0]), one.send_file(&id, &files[1]), one.send_file(&id, &files[0])], [201, 201, 200]);
+        let expected = [items[0], &edited, items[2], items[3], items[4]];
+        let (items, blobs) = one.listed();
+        assert_eq!(items, expected.iter().map(|item| Accepted { kind: item.kind.clone(), id: item.id.clone(), rev: item.rev.clone() }).collect());
+        assert_eq!(blobs, files.into_iter().collect());
+        for after in ["", "nothing"] {
+            one.says("GET", &format!("/api/v2/vault/next?after={after}"), Value::Null, 400);
+        }
+        assert_eq!(one.all(), [], "the one in use is as it was");
+    }),
+    ("lists more than fits in a page", |[one, _]| {
+        let id = one.start_move();
+        let items: Vec<WireItem> = (0..2001).map(|_| note()).collect();
+        for part in items.chunks(1000) {
+            one.send(&id, &part.iter().collect::<Vec<_>>());
+        }
+        assert_eq!(one.send_file(&id, &uuid()), 201);
+        let page = one.says("GET", "/api/v2/vault/next", Value::Null, 200);
+        assert!(page["items"].as_array().unwrap().len() == 2000 && page["blobs"] == json!([]) && page["after"].is_string());
+        let (items, blobs) = one.listed();
+        assert_eq!((items.len(), blobs.len()), (2001, 1));
+    }),
+    ("refuses items that are bad or too many, and all with them", |[one, _]| {
+        let id = one.start_move();
+        let (good, many) = (note(), (0..1001).map(|_| note()).collect::<Vec<_>>());
+        let send = |items: Vec<&WireItem>, status| {
+            one.says("PUT", "/api/v2/vault/next/items", json!({ "moveId": id, "items": items }), status);
+        };
+        send(vec![&good, &good], 400);
+        send(vec![&good, &WireItem { rev: "short".to_string(), ..note() }], 400);
+        send(vec![&good, &WireItem { note_id: None, ..version_of(&good) }], 400);
+        send(many.iter().collect(), 413);
+        assert_eq!(one.ask("PUT", &format!("/api/v2/vault/next/blobs/{}?moveId={id}", uuid()), Some(vec![7; 28])).0, 400);
+        assert_eq!(one.listed(), Default::default());
+    }),
+    ("knows no move but the one that it gave this device", |[one, two]| {
+        let id = one.start_move();
+        for (device, id) in [(one, "another"), (two, id.as_str())] {
+            device.is_refused("PUT", "/api/v2/vault/next/items", json!({ "moveId": id, "items": [note()] }), 409, "move_lost");
+            assert_eq!(device.send_file(id, &uuid()), 409);
+            device.is_refused("DELETE", &format!("/api/v2/vault/next?moveId={id}"), Value::Null, 409, "move_lost");
+            device.commit(&json!({
+                "moveId": id, "keyId": new_token(), "wrappedKey": "new", "items": 0, "blobs": 0, "readUpTo": "",
+            }), 409, "move_lost");
+        }
+        one.says("DELETE", &format!("/api/v2/vault/next?moveId={id}"), Value::Null, 204);
+        one.is_refused("DELETE", &format!("/api/v2/vault/next?moveId={id}"), Value::Null, 409, "move_lost");
+        assert_eq!(one.vault()["move"], Value::Null);
+        assert_ne!(two.start_move(), id);
+    }),
+    ("switches only to a copy of all there is", |[one, two]| {
+        let (first, second) = (WireItem { blobs: vec![uuid()], ..note() }, note());
+        let versions = [version_of(&first), version_of(&second)];
+        one.push(&[&first, &second, &versions[0], &versions[1]]);
+        one.put(&first.blobs[0], vec![7; 40]);
+        let id = one.start_move();
+        let key_id = new_token();
+
+        // In the order in which it looks
+        let commit = one.commit_of(&id, &key_id);
+        for bad in [with(&commit, "keyId", json!("short")), with(&commit, "wrappedKey", json!("")), with(&commit, "keyId", json!(one.account.key_id))] {
+            one.commit(&bad, 400, "");
+        }
+        one.commit(&with(&commit, "wrappedKey", json!("x".repeat(8193))), 413, "");
+        let wrong = with(&with(&commit, "items", json!(1)), "readUpTo", json!(""));
+        one.commit(&with(&wrong, "keyUpdatedAt", json!("then")), 409, "key_changed");
+        one.commit(&with(&wrong, "keyUpdatedAt", Value::Null), 409, "key_changed");
+        one.commit(&wrong, 409, "copy_changed");
+        assert!(one.commit(&with(&commit, "items", json!(1)), 409, "copy_incomplete")["absent"].is_null());
+
+        let lacks = |names: &[&WireItem], blobs: &[&String]| {
+            let refusal = one.commit(&one.commit_of(&id, &key_id), 409, "copy_incomplete");
+            let absent: BTreeSet<Name> = serde_json::from_value::<Vec<Name>>(refusal["absent"]["items"].clone()).unwrap().into_iter().collect();
+            assert_eq!((absent, &refusal["absent"]["blobs"]), (self::names(names.iter().copied()), &json!(blobs)));
+        };
+        let file = &first.blobs[0];
+        lacks(&[&first, &second, &versions[0], &versions[1]], &[file]);
+        one.send(&id, &[&WireItem { rev: new_token(), ..first.clone() }, &versions[0]]);
+        lacks(&[&second, &versions[1]], &[file]);
+        assert_eq!(one.send_file(&id, file), 201);
+        // The versions of a note that is gone there aren't missing
+        one.send(&id, &[&WireItem { gone: true, ..second.clone() }]);
+        assert_eq!(one.send_file(&id, &uuid()), 201);
+
+        // Whatever comes to the one in use meanwhile has to be read
+        let commit = one.commit_of(&id, &key_id);
+        let third = note();
+        two.push(&[&third]);
+        one.commit(&commit, 409, "copy_changed");
+        let commit = one.commit_of(&id, &key_id);
+        let left = json!({ "items": [{ "kind": "note", "id": third.id }, { "kind": "note", "id": "never there" }], "blobs": ["nor this"] });
+        let done = one.commit(&with(&commit, "leftBehind", left), 200, "");
+        let vault = one.vault();
+        assert_eq!((&vault["generation"], &vault["keyUpdatedAt"]), (&done["generation"], &done["keyUpdatedAt"]));
+        assert_eq!((&vault["keyId"], &vault["wrappedKey"], &vault["move"]), (&json!(key_id), &json!("new"), &Value::Null));
+        assert_eq!(two.pushing(&[&note()]), 409, "nothing goes to the one before");
+
+        // Once more, whatever else it says: it's known by its key
+        let again = json!({ "moveId": id, "keyId": key_id, "wrappedKey": "another", "items": 0, "blobs": 0, "readUpTo": "" });
+        assert_eq!(one.commit(&again, 200, ""), done);
+        one.commit(&with(&again, "keyId", json!(new_token())), 409, "move_lost");
+
+        let account = TestAccount { generation: done["generation"].as_u64().unwrap(), key_id, ..two.account.clone() };
+        let moved = TestDevice::new(account);
+        assert_eq!(names(&moved.all()), names([&first, &second, &versions[0]]));
+        assert_eq!(moved.get(file), (200, vec![7; 40]));
+    }),
+    ("leaves files that nothing names in no doubt", |[one, _]| {
+        let (file, first) = (uuid(), note());
+        one.push(&[&first]);
+        one.put(&file, vec![7; 40]);
+        let id = one.start_move();
+        one.send(&id, &[&first]);
+        let commit = one.commit_of(&id, &new_token());
+        assert_eq!(one.commit(&commit, 409, "copy_incomplete")["absent"], json!({ "items": [], "blobs": [file] }));
+        one.commit(&with(&commit, "leftBehind", json!({ "blobs": [file] })), 200, "");
+    }),
+    ("has a late file for a note as a change", |[one, two]| {
+        let first = WireItem { blobs: vec![uuid()], ..note() };
+        one.push(&[&first]);
+        let id = one.start_move();
+        one.send(&id, &[&first]);
+        let commit = one.commit_of(&id, &new_token());
+        two.put(&first.blobs[0], vec![7; 40]);
+        one.commit(&commit, 409, "copy_changed");
+    }),
+];
+
+/// The same, of an account from before sealed sync that has nothing yet
+const OLD_MOVE_CASES: &[MoveCase] = &[
+    ("switches from the old format only to a copy of all there is", |[one, two]| {
+        let time = "2026-01-01T00:00:00+00:00";
+        let (id, deleted, search, file) = (uuid(), uuid(), uuid(), uuid());
+        let old_note = |id: &str| json!({
+            "id": id, "createdAt": time, "modifiedAt": time, "content": "{}", "tags": [], "attachments": [], "pinned": false, "archived": false,
+            "locked": false, "deleted": false, "version": 1,
+        });
+        let version = json!({
+            "versionKey": format!("{id}:1"), "noteId": id, "version": 1, "createdAt": time, "syncedAt": time, "content": "{}", "tags": [],
+            "attachments": [], "reason": "sync",
+        });
+        let named = json!([{ "id": file, "filename": "{}", "mimeType": "text/plain", "size": 3, "data": file }]);
+        two.old_push(json!({
+            "notes": [with(&old_note(&id), "attachments", named), old_note(&deleted)], "versions": [version], "attachments": [{ "id": file, "data": bytes(40) }],
+            "savedSearches": [{ "id": search, "name": "{}", "query": "{}", "order": 1, "createdAt": time, "modifiedAt": time, "deleted": false, "version": 1 }],
+        }));
+        two.old_push(json!({ "deletions": [{ "id": deleted, "deletedAt": time }] }));
+        one.says("GET", "/api/v1/auth/wrapped-key", Value::Null, 404);
+        let key = json!({ "blob": "old", "kdfVersion": 1, "kdfIterations": 1_000_000, "replace": false });
+        two.says("PUT", "/api/v1/auth/wrapped-key", key.clone(), 200);
+
+        assert_eq!(one.vault()["state"], "legacy");
+        let page = one.old_page("");
+        let count = |field: &str| page[field].as_array().unwrap().len();
+        assert_eq!(["notes", "versions", "savedSearches", "deletions"].map(count), [1, 1, 1, 1]);
+        assert!(page["hasMore"] == json!(false) && page["nextCursor"].is_string());
+        assert_eq!(one.says("GET", &format!("/api/v1/sync/attachments/{file}"), Value::Null, 200)["data"], json!(bytes(40)));
+
+        let move_id = one.start_move();
+        let key_id = new_token();
+        let commit = one.commit_of(&move_id, &key_id);
+        one.commit(&with(&commit, "keyUpdatedAt", Value::Null), 409, "key_changed");
+        two.says("PUT", "/api/v1/auth/wrapped-key", with(&key, "replace", json!(true)), 200);
+        one.commit(&commit, 409, "key_changed");
+        let commit = one.commit_of(&move_id, &key_id);
+        one.commit(&with(&commit, "readUpTo", json!("")), 409, "copy_changed");
+        let absent = one.commit(&commit, 409, "copy_incomplete")["absent"].clone();
+        let absent_items: BTreeSet<Name> = serde_json::from_value::<Vec<Name>>(absent["items"].clone()).unwrap().into_iter().collect();
+        let named = |kind: &str, id: &str| Name { kind: kind.to_string(), id: id.to_string() };
+        let all = [named("note", &id), named("note", &deleted), named("version", &format!("{id}:1")), named("search", &search)];
+        assert_eq!((absent_items, &absent["blobs"]), (all.into_iter().collect(), &json!([file])));
+
+        let first = WireItem { id: id.clone(), ..note() };
+        let items = [&first, &WireItem { id: format!("{id}:1"), ..version_of(&first) }, &WireItem { id: deleted, ..gone() }, &WireItem { id: search, ..of_kind("search") }];
+        one.send(&move_id, &items);
+        one.send_file(&move_id, &file);
+        let commit = one.commit_of(&move_id, &key_id);
+        two.old_push(json!({ "notes": [old_note(&uuid())] }));
+        one.commit(&commit, 409, "copy_changed");
+        let commit = one.commit_of(&move_id, &key_id);
+        let absent = one.commit(&commit, 409, "copy_incomplete")["absent"].clone();
+        one.commit(&with(&commit, "leftBehind", absent), 200, "");
+
+        for (method, path, body) in [
+            ("POST", "/api/v1/sync/pull", json!({ "cursor": "", "knownAttachmentIds": [], "knownNoteIds": [] })),
+            ("GET", "/api/v1/auth/wrapped-key", Value::Null), ("GET", &format!("/api/v1/sync/attachments/{file}"), Value::Null),
+        ] {
+            one.is_refused(method, path, body, 426, "update_required");
+        }
+    }),
+];
+
+fn run_moves(cases: &[MoveCase], mut account: impl FnMut() -> [TestAccount; 2]) {
+    for (name, case) in cases {
+        eprintln!("{name}");
+        let [one, two] = account().map(TestDevice::new);
+        case([&one, &two]);
+    }
+}
+
+#[test]
+fn an_account_moves_at_the_server_of_these_tests_as_the_protocol_says() {
+    run_moves(MOVE_CASES, || {
+        let server = FakeServer::new();
+        let account = server.account();
+        [account.clone(), server.another(&account)]
+    });
+    run_moves(OLD_MOVE_CASES, || {
+        let server = FakeServer::new();
+        let account = server.old_account();
+        [account.clone(), server.another(&account)]
+    });
+}
+
+/// `SEALED_SERVER_MOVES` names a file with two devices of each of as many accounts as there are
+/// cases. All of them have nothing yet.
+#[test]
+#[ignore = "needs a real server"]
+fn an_account_moves_at_the_real_server_in_the_same_way() {
+    let file = std::env::var("SEALED_SERVER_MOVES").unwrap();
+    let accounts: Vec<TestAccount> = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    let accounts = std::cell::RefCell::new(accounts.into_iter());
+    let next = || accounts.borrow_mut().next().unwrap();
+    run_moves(MOVE_CASES, || {
+        let key_id = new_token();
+        let both = [next(), next()].map(|account| TestAccount { generation: 1, key_id: key_id.clone(), ..account });
+        assert_eq!(TestDevice::new(both[0].clone()).put_key("first", Some(false), None).0, 200);
+        both
+    });
+    run_moves(OLD_MOVE_CASES, || [next(), next()]);
+}
+
 #[test]
 fn the_server_of_these_tests_answers_as_the_protocol_says() {
     let server = FakeServer::new();

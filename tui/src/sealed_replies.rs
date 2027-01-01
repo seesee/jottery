@@ -8,6 +8,8 @@
 use std::collections::HashMap;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use chrono::{DateTime, Utc};
+use serde::Serialize;
 use serde_json::value::RawValue;
 
 use crate::sealed_body::whole;
@@ -21,6 +23,8 @@ const MAX_WRAPPED_KEY_BYTES: usize = 8 * 1024;
 const MAX_CURSOR_BYTES: usize = 1024;
 /// As much of a device's name as is worth showing
 const MAX_DEVICE_NAME: usize = 200;
+/// The most names of one kind in a page of a new copy, and in what a commit says is absent
+const MAX_LISTED: usize = 2000;
 
 /// The most values and the deepest nesting in a reply. They are counted before it is parsed,
 /// because a value of two bytes takes many times that once read. The most that a
@@ -143,6 +147,7 @@ pub fn read_item(value: &RawValue) -> Option<SealedItem> {
 pub struct UnreadableItem {
     pub kind: Option<String>,
     pub id: Option<String>,
+    pub note_id: Option<String>,
     pub rev: Option<String>,
 }
 
@@ -151,7 +156,7 @@ fn name_of(entry: &RawValue) -> UnreadableItem {
     let field = |name: &str, is_one: fn(&str) -> bool| {
         fields.get(name).and_then(|value| text(value)).filter(|text| is_one(text))
     };
-    UnreadableItem { kind: field("kind", is_kind), id: field("id", is_item_id), rev: field("rev", is_tag) }
+    UnreadableItem { kind: field("kind", is_kind), id: field("id", is_item_id), note_id: field("noteId", is_item_id), rev: field("rev", is_tag) }
 }
 
 /// One page of what has changed
@@ -342,13 +347,28 @@ pub struct Vault {
     pub sealed_sync: bool,
 }
 
+/// A text from the server that is shown in a terminal, without what that would act on, or what could
+/// have the line around it read as something else
+pub fn fit_to_show(text: &str, most: usize) -> String {
+    let is_invisible = |c: char| matches!(
+        c,
+        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}'
+    );
+    text.chars().filter(|c| !c.is_control() && !is_invisible(*c)).take(most).collect()
+}
+
+/// None for a device that has been deleted
+fn read_device_name(value: &RawValue) -> Option<Option<String>> {
+    match value {
+        name if is_null(name) => Some(None),
+        name => Some(Some(fit_to_show(&text(name)?, MAX_DEVICE_NAME))),
+    }
+}
+
 fn read_move(value: &RawValue) -> Option<VaultMove> {
     let fields = object(value)?;
-    let device = match *fields.get("device")? {
-        name if is_null(name) => None,
-        // It's shown in a terminal, which would act on control characters
-        name => Some(text(name)?.chars().filter(|c| !c.is_control()).take(MAX_DEVICE_NAME).collect()),
-    };
+    let device = read_device_name(fields.get("device")?)?;
     let date = |name: &str| text(fields.get(name)?).filter(|date| is_plain(date, 200));
     Some(VaultMove {
         device,
@@ -387,6 +407,180 @@ pub fn read_key_reply(value: &RawValue, generation: u64) -> Option<String> {
     let fields = object(value)?;
     count(fields.get("generation")?).filter(|named| *named == generation)?;
     text(fields.get("keyUpdatedAt")?).filter(|date| is_plain(date, 200))
+}
+
+// ---------------------------------------------------------------- A move
+
+/// A move that this device has
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartedMove {
+    pub move_id: String,
+    /// The one that the new copy will have
+    pub generation: u64,
+}
+
+/// Who is moving the account instead
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Mover {
+    /// Fit to show. None if it has been deleted
+    pub device: Option<String>,
+    /// None if the server gave none that can be read
+    pub last_activity: Option<DateTime<Utc>>,
+}
+
+impl From<&VaultMove> for Mover {
+    fn from(other: &VaultMove) -> Self {
+        Self { device: other.device.clone(), last_activity: other.last_activity.parse().ok() }
+    }
+}
+
+/// An item, as it's named without what is in it
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+pub struct ItemRef {
+    pub kind: String,
+    pub id: String,
+}
+
+/// A page of what has arrived in a new copy
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoveList {
+    pub started: StartedMove,
+    /// Each with its rev
+    pub items: Vec<(ItemRef, String)>,
+    pub blobs: Vec<String>,
+    /// For the next page. None on the last
+    pub after: Option<String>,
+}
+
+/// What a vault has, and its new copy hasn't
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Absent {
+    pub items: Vec<ItemRef>,
+    pub blobs: Vec<String>,
+}
+
+fn read_ref(fields: &Fields<'_>) -> Option<ItemRef> {
+    Some(ItemRef {
+        kind: text(fields.get("kind")?).filter(|kind| is_kind(kind))?,
+        id: text(fields.get("id")?).filter(|id| is_item_id(id))?,
+    })
+}
+
+/// A list that isn't longer than it may be
+fn entries<'a>(fields: &Fields<'a>, name: &str) -> Option<Vec<&'a RawValue>> {
+    read(fields.get(name)?).filter(|entries: &Vec<&RawValue>| entries.len() <= MAX_LISTED)
+}
+
+fn read_names(fields: &Fields<'_>, name: &str) -> Option<Vec<String>> {
+    texts(fields.get(name)?, is_item_id).filter(|names| names.len() <= MAX_LISTED)
+}
+
+pub fn read_started(value: &RawValue) -> Option<StartedMove> {
+    let fields = object(value)?;
+    Some(StartedMove {
+        move_id: text(fields.get("moveId")?).filter(|id| is_plain(id, 200))?,
+        generation: count(fields.get("generation")?).filter(|generation| *generation > 0)?,
+    })
+}
+
+/// What a refusal says of the other device. It is refused whatever else that says
+pub fn read_mover(value: &RawValue) -> Mover {
+    let fields = object(value).unwrap_or_default();
+    Mover {
+        device: fields.get("device").and_then(|name| read_device_name(name)).flatten(),
+        last_activity: fields.get("lastActivity").and_then(|at| text(at)?.parse().ok()),
+    }
+}
+
+/// `after` is that of the request. A page that says to ask for the same again, or has nothing and
+/// says that there is more, would be read for ever
+pub fn read_move_list(value: &RawValue, after: Option<&str>) -> Option<MoveList> {
+    let fields = object(value)?;
+    let items = entries(&fields, "items")?.into_iter()
+        .map(|entry| {
+            let fields = object(entry)?;
+            Some((read_ref(&fields)?, text(fields.get("rev")?).filter(|rev| is_tag(rev))?))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let blobs = read_names(&fields, "blobs")?;
+    let next = match *fields.get("after")? {
+        next if is_null(next) => None,
+        next => Some(text(next).filter(|next| is_plain(next, MAX_CURSOR_BYTES))?),
+    };
+    if next.is_some() && (next.as_deref() == after || items.is_empty() && blobs.is_empty()) {
+        return None;
+    }
+    Some(MoveList { started: read_started(value)?, items, blobs, after: next })
+}
+
+/// What a refused commit says is absent. None if it doesn't
+pub fn read_absent(value: &RawValue) -> Option<Absent> {
+    let fields = object(object(value)?.get("absent")?)?;
+    let items = entries(&fields, "items")?.into_iter().map(|entry| read_ref(&object(entry)?)).collect::<Option<Vec<_>>>()?;
+    Some(Absent { items, blobs: read_names(&fields, "blobs")? })
+}
+
+/// The account's generation and the time of its key after a commit
+pub fn read_committed(value: &RawValue) -> Option<(u64, String)> {
+    let fields = object(value)?;
+    Some((count(fields.get("generation")?)?, text(fields.get("keyUpdatedAt")?).filter(|date| is_plain(date, 200))?))
+}
+
+// ---------------------------------------------------------------- An account from before sealed sync
+
+/// The account's key as version 1 has it
+pub struct OldWrappedKey {
+    pub blob: String,
+    pub kdf_version: u64,
+    pub kdf_iterations: u64,
+    /// Opaque. None from a server that doesn't say
+    pub updated_at: Option<String>,
+}
+
+/// A page of changes of every kind, each entry as the server sent it: what is wrong with one is no
+/// reason not to read the others. The files that came along are left out
+#[derive(Debug)]
+pub struct OldPage {
+    pub notes: Vec<Box<RawValue>>,
+    pub versions: Vec<Box<RawValue>>,
+    pub searches: Vec<Box<RawValue>>,
+    pub deletions: Vec<Box<RawValue>>,
+    pub next_cursor: String,
+    pub has_more: bool,
+    /// How many notes there are on this page and after it, for showing
+    pub notes_left: Option<u64>,
+}
+
+pub fn read_old_key(value: &RawValue) -> Option<OldWrappedKey> {
+    let fields = object(value)?;
+    Some(OldWrappedKey {
+        blob: text(fields.get("blob")?)?,
+        kdf_version: count(fields.get("kdfVersion")?)?,
+        kdf_iterations: count(fields.get("kdfIterations")?)?,
+        updated_at: fields.get("updatedAt").and_then(|at| text(at)).filter(|at| is_plain(at, 200)),
+    })
+}
+
+/// `cursor` is that of the request
+pub fn read_old_page(value: &RawValue, cursor: &str) -> Option<OldPage> {
+    let fields = object(value)?;
+    let entries = |name: &str| read::<Vec<Box<RawValue>>>(fields.get(name)?);
+    let page = OldPage {
+        notes: entries("notes")?,
+        versions: entries("versions")?,
+        searches: entries("savedSearches")?,
+        deletions: entries("deletions")?,
+        next_cursor: text(fields.get("nextCursor")?).filter(|cursor| cursor.len() <= MAX_CURSOR_BYTES && !cursor.chars().any(char::is_control))?,
+        has_more: read(fields.get("hasMore")?)?,
+        notes_left: fields.get("totalCount").and_then(|total| count(total)),
+    };
+    let is_empty = [&page.notes, &page.versions, &page.searches, &page.deletions].into_iter().all(Vec::is_empty);
+    (!page.has_more || !is_empty && page.next_cursor != cursor).then_some(page)
+}
+
+/// A file as version 1 has it: its bytes, which are an encrypted JSON text
+pub fn read_old_file(value: &RawValue) -> Option<Vec<u8>> {
+    STANDARD.decode(text(object(value)?.get("data")?)?).ok()
 }
 
 #[cfg(test)]
@@ -620,7 +814,7 @@ mod tests {
 
         assert_eq!(page.items, [first, last]);
         let named = |kind: Option<&str>, id: Option<&str>, rev: Option<&str>| UnreadableItem {
-            kind: kind.map(str::to_string), id: id.map(str::to_string), rev: rev.map(str::to_string),
+            kind: kind.map(str::to_string), id: id.map(str::to_string), note_id: None, rev: rev.map(str::to_string),
         };
         assert_eq!(page.unreadable, [
             named(Some("note"), Some("bad"), Some(REV)), named(Some("note"), None, None), named(None, None, None),
@@ -831,5 +1025,76 @@ mod tests {
     fn showing_a_vault_does_not_show_its_key() {
         let shown = format!("{:?}", read_vault(ready()).unwrap());
         assert!(shown.contains(REV) && !shown.contains("a wrapped key"), "{shown}");
+    }
+
+    // ------------------------------------------------------------ Moves
+
+    #[test]
+    fn a_move_is_named_with_the_generation_that_it_makes() {
+        let started = json!({ "moveId": "a move", "generation": 2 });
+        let read = |value: Value| read_started(&raw(&value));
+        assert_eq!(read(started.clone()).unwrap(), StartedMove { move_id: "a move".to_string(), generation: 2 });
+        assert_strict(&started, read, &[("moveId", &[json!("1")])]);
+    }
+
+    /// The name of a device comes from its owner, or from whoever has the server
+    #[test]
+    fn who_moves_the_account_is_told_in_a_name_that_can_be_shown() {
+        for (device, at, name, is_dated) in [
+            (json!("My \u{1b}[2J\u{202e}laptop\u{200b}\n"), json!(TIME), Some("My [2Jlaptop"), true), (json!(null), json!("lately"), None, false),
+            (json!(7), json!(null), None, false), (json!("x".repeat(300)), json!(7), Some("x".repeat(MAX_DEVICE_NAME).as_str()), false),
+        ] {
+            let mover = read_mover(&raw(&json!({ "code": "move_in_progress", "device": device, "lastActivity": at })));
+            assert_eq!((mover.device.as_deref(), mover.last_activity.is_some()), (name, is_dated));
+        }
+        assert_eq!(read_mover(&raw(&json!([]))), Mover::default());
+    }
+
+    #[test]
+    fn a_page_of_the_new_copy_is_read_whole_or_not_at_all() {
+        let page = json!({
+            "moveId": "a move", "generation": 2, "items": [{ "kind": "note", "id": "one", "rev": REV }], "blobs": ["a file"], "after": "next",
+        });
+        let read = |value: Value| read_move_list(&raw(&value), Some("here"));
+        let list = read(page.clone()).unwrap();
+        assert_eq!(list.items, [(ItemRef { kind: "note".to_string(), id: "one".to_string() }, REV.to_string())]);
+        assert_eq!((list.blobs, list.after.as_deref()), (vec!["a file".to_string()], Some("next")));
+        assert_strict(&page, read, &[("moveId", &[json!("1")]), ("items", &[json!([])]), ("blobs", &[json!([])]), ("after", &[json!(null), json!("1")])]);
+
+        for (about, field, value) in [
+            ("the same page again", "after", json!("here")), ("more than a page has", "blobs", json!(vec!["a file"; MAX_LISTED + 1])),
+            ("an item without a rev", "items", json!([{ "kind": "note", "id": "one" }])), ("a kind that is none", "items", json!([{ "kind": "A", "id": "one", "rev": REV }])),
+        ] {
+            assert!(read(with(&page, field, value)).is_none(), "{about}");
+        }
+        assert!(read(with(&with(&page, "items", json!([])), "blobs", json!([]))).is_none(), "nothing, and more of it");
+    }
+
+    #[test]
+    fn what_a_commit_lacks_is_read_whole_or_not_at_all() {
+        let absent = json!({ "items": [{ "kind": "version", "id": "one:1" }], "blobs": ["a file"] });
+        let read = |absent: Value| read_absent(&raw(&json!({ "code": "copy_incomplete", "absent": absent })));
+        let named = Absent { items: vec![ItemRef { kind: "version".to_string(), id: "one:1".to_string() }], blobs: vec!["a file".to_string()] };
+        assert_eq!(read(absent.clone()), Some(named));
+        assert_strict(&absent, read, &[("items", &[json!([])]), ("blobs", &[json!([])])]);
+    }
+
+    #[test]
+    fn a_page_of_version_1_keeps_each_entry_as_it_came() {
+        let page = json!({
+            "notes": [{ "id": "one" }, "odd"], "versions": [], "savedSearches": [], "deletions": [], "nextCursor": "1", "hasMore": true, "totalCount": 3,
+            "attachments": [{ "id": "a file", "data": "" }],
+        });
+        let read = |value: Value| read_old_page(&raw(&value), "0");
+        let found = read(page.clone()).unwrap();
+        assert_eq!(found.notes.iter().map(|entry| entry.get()).collect::<Vec<_>>(), [r#"{"id":"one"}"#, r#""odd""#]);
+        assert_eq!((found.has_more, found.notes_left, found.next_cursor.as_str()), (true, Some(3), "1"));
+        for field in ["notes", "versions", "savedSearches", "deletions", "nextCursor", "hasMore"] {
+            assert!(read(with(&page, field, json!(null))).is_none(), "{field}");
+        }
+        assert!(read(with(&page, "nextCursor", json!("0"))).is_none(), "the same page again");
+        assert!(read(with(&page, "notes", json!([]))).is_none(), "nothing, and more of it");
+        assert!(read(with(&with(&page, "hasMore", json!(false)), "nextCursor", json!("0"))).is_some());
+        assert_eq!(read(with(&page, "totalCount", json!("many"))).unwrap().notes_left, None);
     }
 }

@@ -26,6 +26,8 @@ pub struct OldServer {
     pub blobs: BTreeMap<String, String>,
     /// It answers nothing of version 1 any more
     pub is_sealed: bool,
+    /// The account's key, and how often that was written
+    pub wrapped_key: Option<(Value, u32)>,
     seq: u64,
 }
 
@@ -67,11 +69,31 @@ fn rejected(held: &Value) -> Value {
 
 impl OldServer {
     pub fn answer(&mut self, request: &Seen) -> Option<Answer> {
-        let path = request.path.strip_prefix("/api/v1/sync/").filter(|path| *path != "status")?;
+        let path = request.path.strip_prefix("/api/v1/").filter(|path| {
+            path.starts_with("sync/") && *path != "sync/status" || *path == "auth/wrapped-key"
+        })?;
         if self.is_sealed {
-            return Some(Answer::coded(426, "client_too_old"));
+            return Some(Answer::coded(426, "update_required"));
         }
+        let path = path.trim_start_matches("sync/");
         Some(match path {
+            "auth/wrapped-key" if request.method == "GET" => match &self.wrapped_key {
+                Some((key, _)) => {
+                    let mut key = key.clone();
+                    key["updatedAt"] = json!(self.key_updated_at());
+                    Answer::json(key)
+                }
+                None => Answer::refused(404),
+            },
+            "auth/wrapped-key" => {
+                let key = request.json();
+                let is_first = key["replace"] == json!(false);
+                if is_first && self.wrapped_key.is_some() || request.if_match.is_some() && request.if_match != self.key_updated_at() {
+                    return Some(Answer::coded(409, "conflict"));
+                }
+                self.wrap(json!({ "blob": key["blob"], "kdfVersion": key["kdfVersion"], "kdfIterations": key["kdfIterations"] }));
+                Answer::json(json!({ "success": true }))
+            }
             "push" => Answer::json(self.push(&request.json())),
             "pull" => Answer::json(self.pull(&request.json())),
             _ => {
@@ -79,6 +101,29 @@ impl OldServer {
                 self.blobs.get(id).map_or(Answer::refused(404), |data| Answer::json(json!({ "id": id, "data": data })))
             }
         })
+    }
+
+    /// Have the account's key be this one.
+    pub fn wrap(&mut self, key: Value) {
+        let writes = self.wrapped_key.as_ref().map_or(0, |(_, writes)| *writes);
+        self.wrapped_key = Some((key, writes + 1));
+    }
+
+    pub fn key_updated_at(&self) -> Option<String> {
+        self.wrapped_key.as_ref().map(|(_, writes)| format!("old write {writes}"))
+    }
+
+    /// Whether a pull from there would bring anything
+    pub fn has_changed_since(&self, cursor: &str) -> bool {
+        let from: u64 = cursor.parse().unwrap_or(0);
+        [&self.notes, &self.tombstones, &self.versions, &self.searches].into_iter().flat_map(|held| held.values()).any(|(seq, _)| *seq > from)
+    }
+
+    /// Everything by the name that it has once it's moved, and the note of each version
+    pub fn names(&self) -> Vec<((String, String), Option<String>)> {
+        let named = |kind: &str, held: &Held| held.keys().map(|id| ((kind.to_string(), id.clone()), None)).collect::<Vec<_>>();
+        let versions = self.versions.iter().map(|(key, (_, version))| (("version".to_string(), key.clone()), Some(text(version, "noteId"))));
+        [named("note", &self.notes), named("note", &self.tombstones), named("search", &self.searches)].concat().into_iter().chain(versions).collect()
     }
 
     fn hold(&mut self, which: fn(&mut Self) -> &mut Held, id: String, item: Value) {

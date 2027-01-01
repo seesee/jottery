@@ -2,6 +2,8 @@
 //! what docs/sync-protocol.md says; `acceptance` holds it to that, and the real server to the
 //! same. A test can also have it misbehave, through `before`, `after` and what it stores.
 
+mod moving;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::net::TcpStream;
@@ -13,6 +15,8 @@ use serde_json::{json, Value};
 
 use super::old_server::OldServer;
 use crate::test_support::{local_server, made_up, read_request};
+
+pub use moving::Moving;
 
 const MB: usize = 1024 * 1024;
 const PAGE_BYTES: usize = 16 * MB;
@@ -54,6 +58,8 @@ pub struct Seen {
     pub body: Vec<u8>,
     pub api_key: String,
     pub if_match: Option<String>,
+    /// The header `Jottery-Format`
+    pub format: Option<String>,
 }
 
 impl Seen {
@@ -156,6 +162,10 @@ pub struct Vault {
     items: BTreeMap<(String, String), Held>,
     pub blobs: BTreeMap<String, Vec<u8>>,
     pub inbox: Vec<Value>,
+    /// The copy that a device is making
+    pub moving: Option<Moving>,
+    /// The highest generation that any copy of it was to have
+    highest: u64,
     seq: u64,
 }
 
@@ -170,6 +180,8 @@ impl Vault {
             items: BTreeMap::new(),
             blobs: BTreeMap::new(),
             inbox: Vec::new(),
+            moving: None,
+            highest: generation,
             seq: 0,
         }
     }
@@ -220,6 +232,13 @@ impl Vault {
         self.after(0).into_iter().map(|held| held.item.clone()).collect()
     }
 
+    /// Where a cursor of this vault is. None if it has given none like it
+    fn place(&self, cursor: &str) -> Option<u64> {
+        let (generation, seq) = cursor.strip_prefix("v2.")?.split_once('.')?;
+        let (generation, seq): (u64, u64) = (generation.parse().ok()?, seq.parse().ok()?);
+        (generation == self.generation && seq <= self.seq).then_some(seq)
+    }
+
     fn after(&self, seq: u64) -> Vec<&Held> {
         let mut held: Vec<&Held> = self.items.values().filter(|held| held.seq > seq).collect();
         held.sort_by_key(|held| held.seq);
@@ -258,6 +277,14 @@ pub struct Store {
     pub old: Option<OldServer>,
     /// Items that it refuses with a 400, by themselves or with others
     pub is_bad: IsBad,
+    /// And those that it finds too large for a new copy
+    pub is_too_large: IsBad,
+    /// Its clock, by which a move is abandoned
+    pub minutes: u32,
+    /// Most entries in a page of what a new copy has, how large that may become, and a file in it
+    pub list_limit: usize,
+    pub copy_quota: usize,
+    pub file_limit: usize,
 }
 
 type Before = Box<dyn FnMut(&Seen) -> Option<Answer> + Send>;
@@ -286,7 +313,8 @@ impl FakeServer {
         let shared = Arc::new(Shared {
             store: Mutex::new(Store {
                 vaults: Vec::new(), devices: HashMap::new(), is_full: false, is_switched_off: false, upload_limit: 5 * MB, page_limit: 500,
-                old: None, is_bad: Box::new(|_| false),
+                old: None, is_bad: Box::new(|_| false), is_too_large: Box::new(|_| false), minutes: 0, list_limit: usize::MAX,
+                copy_quota: usize::MAX, file_limit: 100 * MB,
             }),
             before: Mutex::default(),
             after: Mutex::default(),
@@ -318,6 +346,14 @@ impl FakeServer {
     pub fn empty_account(&self) -> TestAccount {
         let account = self.account_of(0, "");
         self.vault(&account, |vault| vault.state = State::Empty);
+        account
+    }
+
+    /// The server's only account, from before sealed sync
+    pub fn old_account(&self) -> TestAccount {
+        let account = self.account_of(0, "");
+        self.vault(&account, |vault| vault.state = State::Legacy);
+        self.store().old = Some(OldServer::default());
         account
     }
 
@@ -385,6 +421,7 @@ fn serve(shared: &Shared, mut stream: TcpStream) {
             query: reqwest::Url::parse(&format!("http://host/?{query}")).unwrap().query_pairs().into_owned().collect(),
             api_key: request.header("Authorization").unwrap_or_default().replace("Bearer ", ""),
             if_match: request.header("If-Match").map(str::to_string),
+            format: request.header("Jottery-Format").map(str::to_string),
             body: request.body,
         };
         locked(&shared.seen).push(request.clone());
@@ -435,13 +472,17 @@ fn answer(store: &mut Store, request: &Seen) -> Answer {
             return Answer::json(json!({
                 "state": match vault.state { State::Ready => "ready", State::Empty => "empty", State::Legacy => "legacy" },
                 "generation": vault.generation, "keyId": ready(&vault.key_id), "wrappedKey": ready(&vault.wrapped_key),
-                "keyUpdatedAt": ready(&vault.key_updated_at()), "move": null, "sealedSync": !store.is_switched_off,
+                "keyUpdatedAt": ready(&vault.key_updated_at()), "move": vault.moving.as_ref().map(|moving| moving.told(&request.api_key)), "sealedSync": !store.is_switched_off,
             }));
         }
         "/api/v2/vault/key" => return put_key(store, index, request),
         _ => {}
     }
+    if let Some(answer) = moving::answer(store, index, request) {
+        return answer;
+    }
 
+    let vault = &store.vaults[index];
     let body = if request.method == "POST" { request.json() } else { Value::Null };
     let named = |field: &str| body[field].as_str().map(str::to_string).or_else(|| request.query.get(field).cloned());
     let generation = body["generation"].as_u64().or_else(|| request.query.get("generation")?.parse().ok());
@@ -657,12 +698,7 @@ fn put_blob(store: &mut Store, index: usize, id: &str, data: &[u8]) -> Answer {
 }
 
 fn pull(vault: &Vault, cursor: &str, limit: usize) -> Answer {
-    let place = |cursor: &str| {
-        let (generation, seq) = cursor.strip_prefix("v2.")?.split_once('.')?;
-        let (generation, seq): (u64, u64) = (generation.parse().ok()?, seq.parse().ok()?);
-        (generation == vault.generation && seq <= vault.seq).then_some(seq)
-    };
-    let from = place(cursor).unwrap_or(0);
+    let from = vault.place(cursor).unwrap_or(0);
     let waiting = vault.after(from);
     let mut size = 0;
     let page: Vec<&&Held> = waiting.iter()

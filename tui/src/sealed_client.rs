@@ -8,6 +8,9 @@
 //!
 //! An error says what happened and nothing of what was sent or came back.
 
+mod moving;
+
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +30,8 @@ use crate::sealed_replies::{
     is_kind, object, parse, read_item, read_key_reply, read_page, read_push_reply, read_vault, text, PushOutcome, RefusedAs, SealedPage, Vault,
     MIN_SEALED_BYTES,
 };
+
+pub use moving::{Committed, MoveCommit, MoveStart};
 
 // ---------------------------------------------------------------- Limits
 
@@ -649,12 +654,15 @@ fn read<T>(reply: Reply, read: impl FnOnce(&RawValue) -> Option<T>) -> Answered<
 
 /// Every part of an id is escaped, `/` and `%` too. An address drops `.` and `..` even then, so
 /// those can't be asked for.
-fn path_of(route: &str, id: &str, vault: &VaultRef) -> Answered<String> {
+fn path_part(id: &str) -> Answered<Cow<'_, str>> {
     if !is_item_id(id) || id == "." || id == ".." {
         return Err(SealedSyncError::CannotAsk);
     }
-    let (id, key_id) = (urlencoding::encode(id), urlencoding::encode(&vault.key_id));
-    Ok(format!("/api/v2/{route}/{id}?generation={}&keyId={key_id}", vault.generation))
+    Ok(urlencoding::encode(id))
+}
+
+fn path_of(route: &str, id: &str, vault: &VaultRef) -> Answered<String> {
+    Ok(format!("/api/v2/{route}/{}?generation={}&keyId={}", path_part(id)?, vault.generation, urlencoding::encode(&vault.key_id)))
 }
 
 // ---------------------------------------------------------------- What is sent
