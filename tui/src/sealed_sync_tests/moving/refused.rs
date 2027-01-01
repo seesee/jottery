@@ -267,7 +267,8 @@ fn once_a_reply_was_lost(server: &FakeServer, is_made: bool, mut then: impl FnMu
 
 #[test]
 fn nobody_is_told_that_nothing_came_of_a_commit_that_may_have_gone_through() {
-    let cases: [(&str, fn() -> Answer, StopReason); 7] = [
+    type Case = (&'static str, fn() -> Answer, StopReason);
+    let cases: [Case; 7] = [
         ("revoked", || Answer::refused(401), StopReason::Revoked),
         ("switched off", || Answer::coded(403, "sealed_sync_off"), StopReason::SwitchedOff),
         ("no room", || Answer::coded(507, "storage_quota_exceeded"), StopReason::OverQuota),
