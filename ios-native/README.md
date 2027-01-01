@@ -129,7 +129,13 @@ off, nothing comes of the answer: no screen shows anything new.
 | `Views/Account/` | The cards and dialogues. All their texts are in `Extensions/Strings+AccountSync.swift` |
 
 A move or a joining asks iOS for background time when the app is left. When that runs out it
-stops at a safe point, and goes on by itself once the app is open and unlocked.
+stops at a safe point, and goes on by itself once the app is open again. So does one that lost
+its connection meanwhile. If the app was locked or closed, it goes on at the next unlock with the
+password, and after Face ID a card offers that.
+
+The tests sync against a server of their own. Some live through random lives of two or three devices,
+of which CI runs more in a job of its own: [TESTING.md](../TESTING.md#sealed-sync) says how to run
+others.
 
 ## The web-view pages
 

@@ -156,7 +156,7 @@ vault with another key encrypts it again, as it does the content. Released clien
 
 Optional: `archivedAt`, `lockedAt`, `deletedAt`, `syncedAt`, `wordWrap`, `syntaxLanguage`,
 `showPreview`, `color`, `needsSync`, `extra`, and these, which a reader can ignore. All
-three clients write the first three, only web writes `binnedAt`, and web and iOS write `lackedToken`:
+three clients write them, but for `binnedAt`, which only web does:
 
 | Field | Meaning |
 |---|---|
@@ -298,8 +298,8 @@ you don't know as you would `sync` or `manual-sync`; don't refuse the version.
 ```
 
 Optional: `syncedAt`, `deletedAt`, `needsSync`, `extra`, and, from a device that has joined a
-sealed account, `contentHash`, `parentHash`, `hashChain` and `serverHash` as for a note. iOS and
-the TUI write `serverHash` whether or not anything is unsent. A backup from an older web client can
+sealed account, `contentHash`, `parentHash`, `hashChain`, `serverHash` and `lackedToken` as for a
+note. iOS and the TUI write `serverHash` whether or not anything is unsent. A backup from an older web client can
 hold `name` and `query` as plaintext. Web encrypts those once, after restoring.
 
 ### `settings`
@@ -337,8 +337,9 @@ the next unlock. A client that can't do this should leave the batch out, and the
 connects again.
 
 **The sync key of a sealed account is never in a backup**, in this batch or anywhere else,
-and neither is what a device knows about that account: its generation, key id and cursor, and
-what was sent, held back or couldn't be verified. A restored vault hasn't joined.
+and neither is what a device knows about that account: its generation, key id and cursor, how far
+a move of it has come and the key that is meant for it, and what was sent, held back or couldn't be
+verified. A restored vault hasn't joined.
 
 ## The summary
 
@@ -367,8 +368,8 @@ Unless the device has joined a sealed account, the version of what was replaced 
 it isn't sent (on iOS, unless a server later takes that very state), and isn't in later
 backups. If the backup has a version of the same state, that one takes its place.
 
-**Once a device has joined a sealed account**, which none can yet, iOS and the TUI replace the
-same notes as before. What a restored note then counts as:
+**Once a device has joined a sealed account**, which a server has to allow, iOS and the TUI replace
+the same notes as before. What a restored note then counts as:
 
 - A note that the vault lacks keeps the backup's token. If the backup says that nothing in it
   was unsent, a newer state or a deletion on the server wins. What it records as unsent stays
