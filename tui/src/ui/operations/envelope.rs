@@ -33,9 +33,11 @@ use crate::{
     vault,
 };
 
+use super::super::account::texts::{stop_text, Text};
 use super::super::app::App;
 use super::sync::{write_for, SyncCancelled, SyncLink};
-use crate::sealed_sync::lock::beside_others;
+use crate::crypto::sealed::SealedDataError;
+use crate::sealed_sync::{lock::beside_others, run::StopReason};
 
 /// How many times to read the key again after losing a race for it. Each loss means
 /// another device has just written, so a few rounds is plenty.
@@ -255,7 +257,7 @@ pub fn adopt_account_key(
 
 /// Whether the account is sealed, or is to be from the start, so that the first look at it after connecting
 /// joins it, or gives it its first key. Nothing is stored for that yet. An error if the notes password
-/// doesn't open the key that it has.
+/// doesn't open the key that it has, or none does.
 ///
 /// Whatever keeps the server from saying so, the old way is taken: a sealed account refuses that, and
 /// nothing is stored then either.
@@ -268,8 +270,13 @@ fn keeps_own_key(server: &ServerLink<'_>, notes_password: &str) -> Result<bool> 
         VaultState::Legacy => Ok(false),
         VaultState::Ready(key) => {
             let named = VaultRef { generation: vault.generation, key_id: key.key_id.clone() };
-            open_wrapped(&key.wrapped_key, notes_password, server.user_id, &named)
-                .map_err(|_| anyhow::anyhow!("{}", t!("envelope.unwrap_failed")))?;
+            open_wrapped(&key.wrapped_key, notes_password, server.user_id, &named).map_err(|error| match error {
+                SealedDataError::WrongPassword => anyhow::anyhow!("{}", t!("envelope.unwrap_failed")),
+                _ => {
+                    let Text { title, body } = stop_text(StopReason::UnreadableKey);
+                    anyhow::anyhow!("{title}. {body}")
+                }
+            })?;
             Ok(true)
         }
     }

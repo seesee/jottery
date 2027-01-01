@@ -397,6 +397,18 @@ fn a_device_that_connects_to_a_sealed_account_keeps_its_own_key_and_gets_in() {
     assert_eq!(device.text(&id(1)), "groceries");
 }
 
+/// No password opens that one, so none is called wrong
+#[test]
+fn a_device_that_connects_to_an_account_whose_key_is_damaged_is_told_what_is_the_matter() {
+    let world = NewWorld::new();
+    let device = Device::apart(world.server.another(&world.account.on_server));
+    world.server.vault(&world.account.on_server, |vault| vault.wrap("nonsense"));
+    let error = adopt(&device, &world.password).unwrap_err().to_string();
+    assert_ne!(error, rust_i18n::t!("envelope.unwrap_failed"));
+    assert!(error.contains(&*rust_i18n::t!("account_sync.stop.unreadable_key.title")), "{error}");
+    assert!(error.contains(&*rust_i18n::t!("account_sync.stop.unreadable_key.body")), "{error}");
+}
+
 /// With a wrapped key of version 1 it would be an account of version 1 from then on.
 #[test]
 fn a_device_that_connects_to_a_new_account_uploads_no_key_of_version_1() {
