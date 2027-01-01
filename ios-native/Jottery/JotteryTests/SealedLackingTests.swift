@@ -252,15 +252,17 @@ struct SealedLackingTests {
         #expect(try await device.synced().lostByServer.isEmpty)
 
         let other = try SealedDevice()
-        let id = try other.note("text")
+        let id = try other.note("before")
         try await other.synced()
-        other.server.vault(of: other.account) { $0.items = [:] }
-        try await Self.withoutPush(other) {
-            try other.write(SyncRepository.beginFullPull)
-            _ = try await other.syncing()
-        }
+        let before = try #require(other.server.held("note", id, in: other.account))
+        try other.edit(id, "after")
+        try await other.synced()
+        other.server.plant(before, in: other.account)
+        try await Self.withoutPush(other) { _ = try await other.syncing() }
+        #expect(try other.stored(id)?.isOnlyLacked == true)
         try other.accountMoves()
         try await Self.withoutPush(other) { _ = await other.service.join(password: SealedDevice.password) }
+        #expect(try other.stored(id)?.isOnlyLacked == true && !other.isComparing())
         let keys = try SyncKeys(syncKey: ChangeVault.otherSyncKey)
         let deletion = DeletionRecord(
             kind: "note", id: id, deletedAt: "2026-05-03T10:00:00.000Z", token: Self.gone, chain: try NoteRecord.encoded([Self.gone])

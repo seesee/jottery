@@ -1057,8 +1057,9 @@ struct ChangeSitesTests {
             ".delete(db", "arrived.save(db", "DeletionRecord.deleteOne(db", "deletion.save(db", "id).save(db", "id).save(db",
             "nil).insert(db", "pushed.update(db", "rebased.update(db",
         ],
+        // One notes what the account had and lost
         "SealedArrivals+Notes.swift": [
-            ".cancelDeletion(", "arrived.save(db", "held.update(db", "settled.update(db", "waiting.update(db",
+            ".cancelDeletion(", "UPDATE notes", "arrived.save(db", "held.update(db", "settled.update(db", "waiting.update(db",
         ],
         // Joining: what the account lacks is to go up, and what it has under the same token is settled
         "SealedArrivals+Joining.swift": [
@@ -1074,7 +1075,7 @@ struct ChangeSitesTests {
         ],
         // What a move brought is forgotten with the account
         "SyncRepository+Sealed.swift": [
-            "UPDATE notes", "UPDATE saved_searches", "heldAt).save(db", "noteId).save(db", "own.update(db", "replaced.save(db",
+            "UPDATE notes", "UPDATE notes", "UPDATE saved_searches", "heldAt).save(db", "noteId).save(db", "own.update(db", "replaced.save(db",
         ],
         // Other tables
         "EncryptionRepository.swift": ["metadata.save(db"],

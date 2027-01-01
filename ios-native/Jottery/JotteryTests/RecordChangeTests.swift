@@ -351,7 +351,7 @@ struct UnjoinedChangeTests {
         #expect(try vault.storedSearch(id) == [
             "id": id, "name": "new one", "query": "dog", "display_order": "3", "created_at": "new", "modified_at": "new",
             "synced_at": "-", "deleted": "0", "deleted_at": "-", "version": "1", "needs_sync": "1", "content_hash": "-",
-            "parent_hash": "-", "hash_chain": "-", "sync_hash": "-", "extra": "-", "is_brought": "0", "lacked_token": "-", "lost_token": "-",
+            "parent_hash": "-", "hash_chain": "-", "sync_hash": "-", "extra": "-", "is_brought": "0", "lacked_token": "-",
         ])
     }
 
