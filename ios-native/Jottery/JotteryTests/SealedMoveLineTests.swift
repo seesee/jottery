@@ -203,6 +203,16 @@ struct SealedMoveLineTests {
         #expect(await device.upgrades().said == "done: joined")
     }
 
+    @Test("Who gives the account another key hears if notes under the old one may still be on the server", arguments: [true, false])
+    func theServerIsAskedToFinishDeleting(answers: Bool) async throws {
+        let device = try SealedDevice.toReplace()
+        await device.losesTheReply { await device.replaces() }
+        let commits = device.count(\.isCommit)
+        if !answers { device.server.change { $0.before = { $0.isCommit ? Fake.refuse(500) : nil } } }
+        #expect(await device.replaces().said == (answers ? "done: joined" : "done: joined, old copies"))
+        #expect(device.count(\.isCommit) == commits + 1)
+    }
+
     @Test("A move that takes long isn't taken for abandoned") func theServerHearsOfItEveryTenMinutes() async throws {
         let device = try SealedDevice.toUpgrade()
         device.server.change {
@@ -322,7 +332,7 @@ struct SealedMoveLineTests {
         #expect(all.dropLast().allSatisfy { $0.cursor == "" } && all.last?.cursor != "")
     }
 
-    enum Damage: CaseIterable, Sendable { case isGone, otherMove, otherGeneration, unreadableKey, lacksRows, isOnlyNamed, lostByServer, otherRevision }
+    enum Damage: CaseIterable, Sendable { case isGone, otherMove, otherGeneration, unreadableKey, notItsKey, lacksRows, isOnlyNamed, lostByServer, otherRevision }
 
     @Test("A damaged record of a move costs no note", arguments: Damage.allCases) func aDamagedRecord(_ damage: Damage) async throws {
         let device = try SealedDevice.toUpgrade()
@@ -345,6 +355,7 @@ struct SealedMoveLineTests {
             }
         case .otherGeneration: try device.write { try $0.execute(sql: "UPDATE sealed_move SET generation = generation + 1") }
         case .unreadableKey: try device.write { try $0.execute(sql: "UPDATE sealed_move SET pending_key = 'x'") }
+        case .notItsKey: try device.write { try $0.execute(sql: "UPDATE sealed_move SET key_id = 'AAAAAAAAAAAAAAAAAAAAAA'") }
         case .lacksRows: try device.write { try $0.execute(sql: "DELETE FROM sealed_move_items WHERE id IN ('\(ID(1))', '\(ID(41))')") }
         case .isOnlyNamed:
             change { $0.items["note \(ID(1))"] = nil }
@@ -360,7 +371,7 @@ struct SealedMoveLineTests {
         #expect(await device.upgrades().said == "done: joined")
         let isSameKey = try await device.hasMoved(from: old).keys.keyId == keyId
         #expect(isSameKey == [.lacksRows, .isOnlyNamed, .lostByServer, .otherRevision].contains(damage))
-        #expect((device.count(\.isEnd) > ends) == [.isGone, .otherGeneration, .unreadableKey].contains(damage))
+        #expect((device.count(\.isEnd) > ends) == [.isGone, .otherGeneration, .unreadableKey, .notItsKey].contains(damage))
         #expect(device.count(\.isItems) == items + 1)
     }
 
