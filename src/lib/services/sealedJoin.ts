@@ -97,7 +97,7 @@ export const joinWithOwnKey = (turn: Turn = alone, watch?: JoinWatch): Promise<J
 /** For whoever shows how far it is */
 export interface JoinWatch {
   /** This device is in the account, so nothing more is needed of the person. All that is there is read after that */
-  onEntered?: () => void;
+  onEntered?: () => void | Promise<void>;
   onPage?: OnPage;
 }
 
@@ -136,7 +136,7 @@ async function tryToJoin(turn: Turn, enterIt: Entering, last: Last, watch?: Join
           // For the key before this one it was right
           if (refusal) return refusal.state === 'wrongPassword' && tries > 1 ? { ...refusal, state: 'needsPassword' } as const : refusal;
         }
-        watch?.onEntered?.();
+        await watch?.onEntered?.();
         const sync = await syncInTurn(asker.server, watch?.onPage);
         if (sync.stopped && Object.values(STOPS).includes(sync.stopped)) last.vault = null; // the account is another by now
         if (sync.stopped !== 'needsKey' || tries === MAX_TRIES) return await resultOf(sync);

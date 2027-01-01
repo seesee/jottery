@@ -275,7 +275,13 @@ function watched(): JoinWatch {
   let progress: { read: number; of: number } | undefined;
   const tell = () => { if (!keyManager.isLocked()) joinView.set({ step: 'joining', ...(progress && { progress }) }); };
   return {
-    onEntered: () => { progress = undefined; tell(); }, // again, if the account was given another key meanwhile
+    // Again, if the account was given another key meanwhile
+    onEntered: async () => {
+      progress = undefined;
+      // Known now, and the password can be changed before the end, or there is none
+      if ((await syncRepository.getSealedDevice())?.passwordChangedElsewhere) await rememberJoined({ passwordDiffers: true });
+      tell();
+    },
     onPage: (count, remaining) => {
       const read = (progress?.read ?? 0) + count;
       progress = { read, of: read + remaining };

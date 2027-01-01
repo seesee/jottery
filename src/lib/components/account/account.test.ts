@@ -9,18 +9,19 @@ vi.mock('../../utils/toast.svelte', () => ({ toast: { success: vi.fn(), error: v
 
 import enGB from '../../../locales/en-GB.json';
 import { oldWorld, openAccount, plantBad, quickPasswords, sealedWorld } from '../../../test/movingVault';
-import { oldVault, wrappedFor } from '../../../test/oldVault';
+import { oldVault, USER, wrappedFor } from '../../../test/oldVault';
 import { OTHER_KEY_ID, OTHER_PASSWORD, PASSWORD, THIRD_PASSWORD } from '../../../test/secrets';
 import { closeVault, ID, noteBody, sealed, token } from '../../../test/sealedVault';
 import { discardMove } from '../../services/sealedMoveRecord';
 import { forgetMove, moveView, whenIdle, type MoveView } from '../../services/accountMove';
 import { forgetScreens } from '../../services/accountScreens';
 import * as initService from '../../services/initService';
-import { unlock } from '../../services/initService';
+import { changePassword, unlock } from '../../services/initService';
 import { keyManager } from '../../services/keyManager';
 import { noteService } from '../../services/noteService';
-import { forgetAccount, lookAtAccount, setWait, joinView } from '../../services/syncAccount';
+import { forgetAccount, joinView, lookAtAccount, passwordCase, setWait } from '../../services/syncAccount';
 import * as syncAccount from '../../services/syncAccount';
+import { unwrapSyncKey } from '../../services/sealedFormat';
 import { syncRepository } from '../../services/syncRepository';
 import { syncService } from '../../services/syncService';
 import { isLocked, notes, settings, syncStopped } from '../../stores/appStore';
@@ -330,6 +331,28 @@ describe('a joining whose password was right can be hidden', () => {
     expect(await lookAtAccount(PASSWORD)).toEqual({ kind: 'none' });
     await syncService.syncNow();
     expect(await Promise.all([1, 2, 3, 4, 5].map(async index => (await noteService.getNote(ID(index)))?.content))).toEqual([1, 2, 3, 4, 5].map(index => `note ${index}`));
+    // Why, and not only that the password here doesn't open it
+    expect(get(passwordCase)).toBe('changedElsewhere');
+  });
+
+  it('and says from its start that the account has another password, so that nobody replaces that unawares', async () => {
+    const { vault, go } = await joining();
+    press('Hide');
+    expect(get(passwordCase)).toBe('changedElsewhere');
+    await changePassword(PASSWORD, THIRD_PASSWORD);
+    go();
+    await vi.waitFor(() => expect(textOf(banner())).toContain('Your notes are syncing again.'), { timeout: 3000 });
+    expect(get(passwordCase)).toBeUndefined();
+    await expect(unwrapSyncKey(vault.server.vaultOf(vault.account).wrappedKey, THIRD_PASSWORD, USER, 1)).resolves.toBeDefined();
+  });
+
+  it('and if the connection is lost, it still says why the two passwords differ', async () => {
+    const { go } = await joining(() => { throw new TypeError('lost'); });
+    press('Hide');
+    go();
+    await vi.waitFor(() => expect(textOf(banner())).not.toContain('Getting your synced notes'), { timeout: 3000 });
+    await lookAtAccount(PASSWORD);
+    expect(get(passwordCase)).toBe('changedElsewhere');
   });
 });
 
