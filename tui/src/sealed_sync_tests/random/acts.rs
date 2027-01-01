@@ -51,8 +51,8 @@ impl Household {
     pub fn act(self: &Rc<Self>, home: &Rc<Home>) {
         match self.throw(24) {
             0 => self.kill(home),
-            1 if self.throw(2) == 0 => self.lose(home),
-            2 | 3 => self.close_elsewhere(home),
+            1 if self.throw(2) == 0 => self.see_changes(|| self.lose(home)),
+            2 | 3 => self.see_changes(|| self.close_elsewhere(home)),
             _ => self.act_but_sync(home),
         }
     }
@@ -60,6 +60,10 @@ impl Household {
     /// What can be done during a sync too
     pub fn act_but_sync(self: &Rc<Self>, home: &Rc<Home>) {
         self.count("acts");
+        self.see_changes(|| self.act_here(home));
+    }
+
+    fn act_here(self: &Rc<Self>, home: &Rc<Home>) {
         if home.is_note_open() {
             return match self.throw(5) {
                 0..=2 => self.type_text(home),
@@ -263,9 +267,6 @@ impl Household {
         let Some(note) = self.pick(&self.listed(home, |note| !note.locked)) else { return };
         self.say(format!("{} {} {}", home.name, if note.deleted { "restores" } else { "bins" }, note.id));
         home.device.act(|vault| if note.deleted { vault.press(&note.id, 'r') } else { bin(vault, &note.id) });
-        if !home.has_joined() {
-            self.comebacks.borrow_mut().is_wanted(&note.id); // Its hash doesn't say so
-        }
     }
 
     fn delete_for_good(self: &Rc<Self>, home: &Rc<Home>) {
@@ -279,9 +280,7 @@ impl Household {
             let Some(note) = self.pick(&self.listed(home, |note| !note.locked)) else { return };
             home.device.act(|vault| bin(vault, &note.id));
         }
-        let binned = self.listed(home, |note| note.deleted);
-        self.comebacks.borrow_mut().are_deleted(home, &binned);
-        let binned: Vec<String> = binned.into_iter().map(|note| note.id).collect();
+        let binned: Vec<String> = self.listed(home, |note| note.deleted).into_iter().map(|note| note.id).collect();
         let is_emptied = self.throw(4) > 0;
         self.say(format!("{} {} {binned:?}", home.name, if is_emptied { "empties the bin of" } else { "has had for 30 days" }));
         self.see_what_goes(home, |vault| {
@@ -300,10 +299,11 @@ impl Household {
     fn import(self: &Rc<Self>, home: &Rc<Home>) {
         let known: Vec<String> = home.note_ids().into_iter().chain(self.comebacks.borrow().ever_gone.iter().cloned()).collect();
         let Some(id) = self.pick(&known) else { return };
-        let (_, text) = self.texts.borrow_mut().new_text();
+        let (number, text) = self.texts.borrow_mut().new_text();
         let strategy = [ImportStrategy::Replace, ImportStrategy::Replace, ImportStrategy::Newer, ImportStrategy::Merge][self.throw(4)];
         // Before all else that is dated here, or after it
         let modified = ["2021-01-02T00:00:00Z", "2099-01-02T00:00:00Z"][self.throw(2)];
+        self.texts.borrow_mut().is_dated(number, modified.parse().unwrap());
         let mut file = json!({ "content": text, "tags": ["File"], "pinned": self.throw(2) == 0, "modifiedAt": modified });
         let has_drawing = self.throw(3) == 0;
         if has_drawing {
@@ -371,7 +371,6 @@ impl Household {
         if let Some(saved) = self.pick(&backups).filter(|_| self.throw(2) == 0) {
             let before = home.texts();
             self.say(format!("{} restores a backup", home.name));
-            self.comebacks.borrow_mut().forget_deletions(home);
             self.count("backups restored");
             restore(home, &saved);
             notes::load_notes(&mut home.device.vault.borrow_mut().app).unwrap();

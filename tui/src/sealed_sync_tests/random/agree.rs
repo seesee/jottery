@@ -38,7 +38,7 @@ impl Household {
     pub fn check_agreement(self: &std::rc::Rc<Self>) {
         let sent = self.sent();
         let homes = self.homes();
-        let back: Vec<&String> = sent.notes.iter().filter(|(_, note)| self.comebacks.borrow().is_brought_back(note)).map(|(id, _)| id).collect();
+        let back: Vec<String> = self.comebacks.borrow().are_to_be_gone().iter().filter(|note| sent.notes.contains_key(*note)).cloned().collect();
         assert!(back.is_empty(), "deleted for good, and back: {back:?}");
         let mut lacking: Vec<&Rc<Home>> = Vec::new();
         for home in &homes {

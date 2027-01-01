@@ -658,12 +658,13 @@ fn two_thousand_notes_with_versions() {
             // Not with the interface, which reads the whole list each time
             let note = crate::models::Note { id: id(number), ..crate::models::Note::new(format!("text {number} {}", "word ".repeat(400))) };
             old.device.notes().create_as_given(&note, &old.device.key).unwrap();
-            old.mark(number, &["b", "a"]);
             for version in 1..=3 {
                 let of_then = crate::models::Note { version, content: format!("{version} {}", "word ".repeat(400)), ..note.clone() };
                 old.device.versions().create_version(&of_then, crate::sealed_sync_tests::device::long_ago(), crate::repository::VersionReason::Sync, &old.device.key).unwrap();
             }
         }
+        old.mark_up_to(2000, &["b", "a"]);
+        old.device.conn().execute("UPDATE note_versions SET created_at = ?1", [crate::sealed_sync_tests::device::long_ago().to_rfc3339()]).unwrap();
         old.device.conn().execute_batch("COMMIT").unwrap();
     }
     for (old, what) in devices.iter().zip(["sends all", "has all"]) {

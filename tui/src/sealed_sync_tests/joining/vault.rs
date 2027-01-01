@@ -85,6 +85,15 @@ fn set(device: &Device, table: &str, id: &str, columns: Value) {
     }
 }
 
+/// What the row of a note says that is in step with the old server, at the first of these hashes
+fn in_step(chain: &[&str]) -> Value {
+    let chain: Vec<String> = chain.iter().map(|name| token(name)).collect();
+    json!({
+        "created_at": LONG_AGO, "modified_at": LONG_AGO, "synced_at": LONG_AGO, "needs_sync": false, "content_hash": chain.first(),
+        "parent_hash": chain.get(1), "hash_chain": chain, "accepted_token": chain.first(),
+    })
+}
+
 impl Old {
     /// A note that is in step with the old server, at the first of these hashes
     pub fn note(&self, number: u32, chain: &[&str]) {
@@ -94,11 +103,14 @@ impl Old {
 
     /// Have it be in step as it is now
     pub fn mark(&self, number: u32, chain: &[&str]) {
-        let chain: Vec<String> = chain.iter().map(|name| token(name)).collect();
-        self.set_note(number, json!({
-            "created_at": LONG_AGO, "modified_at": LONG_AGO, "synced_at": LONG_AGO, "needs_sync": false, "content_hash": chain.first(),
-            "parent_hash": chain.get(1), "hash_chain": chain, "accepted_token": chain.first(),
-        }));
+        self.set_note(number, in_step(chain));
+    }
+
+    /// The same for a great many, without reading the list after each
+    pub fn mark_up_to(&self, last: u32, chain: &[&str]) {
+        for number in 1..=last {
+            set(&self.device, "notes", &id(number), in_step(chain));
+        }
     }
 
     /// One with an unsent edit, which the old server had at `base`

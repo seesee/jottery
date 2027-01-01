@@ -10,6 +10,8 @@ use rusqlite::params;
 use super::comebacks::ComeBacks;
 use super::texts::{numbers_in, FileGone, Gone, InHistory, Texts};
 use super::{Counts, Dice};
+use chrono::{DateTime, Utc};
+
 use crate::backup::BackupData;
 use crate::change_tests::vault::{Choice, Vault};
 use crate::crypto::sealed::generate_sync_key;
@@ -28,8 +30,8 @@ use crate::ui::state::AppState;
 
 /// The kind, id and revision of an item
 type Revision = (String, String, String);
-/// The note that it's of, and the texts in it
-type OpenedItem = (String, BTreeSet<u32>);
+/// The note that it's of, the texts in it, and when it was deleted
+type OpenedItem = (String, BTreeSet<u32>, Option<DateTime<Utc>>);
 
 pub struct Saved {
     pub data: BackupData,
@@ -46,9 +48,9 @@ pub struct Home {
     pub files_open: RefCell<BTreeSet<String>>,
     /// It's in the middle of a sync, so that what it does comes in between
     pub is_syncing: Cell<bool>,
-    /// Its versions' texts, which don't change but as it joins: what version 1 had under a name can be
-    /// another text on each device
-    read: RefCell<HashMap<String, BTreeSet<u32>>>,
+    /// Its versions' texts, by what is stored of them. A name isn't enough: what version 1 has under one
+    /// can go and be another text later, also as a device joins
+    read: RefCell<HashMap<Vec<u8>, BTreeSet<u32>>>,
     /// The files that it had as it joined. One that no note names any more stays if the server isn't
     /// known to have it, as it may be the only copy
     pub files_of_before: RefCell<BTreeSet<String>>,
@@ -60,7 +62,7 @@ struct There {
     texts: BTreeSet<u32>,
     in_history: BTreeSet<u32>,
     versions: BTreeSet<String>,
-    is_gone: bool,
+    gone_at: Option<DateTime<Utc>>,
 }
 
 pub struct Household {
@@ -120,13 +122,13 @@ impl Home {
     }
 
     pub fn histories(&self) -> BTreeMap<String, BTreeSet<u32>> {
-        let mut stmt = self.device.conn().prepare_cached("SELECT version_key, note_id FROM note_versions").unwrap();
-        let versions: Vec<(String, String)> = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().map(Result::unwrap).collect();
+        let mut stmt = self.device.conn().prepare_cached("SELECT version_key, note_id, CAST(content AS BLOB) FROM note_versions").unwrap();
+        let versions: Vec<(String, String, Vec<u8>)> = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap().map(Result::unwrap).collect();
         let mut read = self.read.borrow_mut();
         let mut texts: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
-        for (key, note) in versions {
-            let numbers = read.entry(key).or_insert_with_key(|key| {
-                numbers_in(&self.device.versions().get_version_with_key(key, &self.device.key).unwrap().unwrap().content)
+        for (key, note, stored) in versions {
+            let numbers = read.entry(stored).or_insert_with(|| {
+                numbers_in(&self.device.versions().get_version_with_key(&key, &self.device.key).unwrap().unwrap().content)
             });
             texts.entry(note).or_default().extend(numbers.iter());
         }
@@ -156,6 +158,19 @@ impl Home {
     pub fn note_ids(&self) -> Vec<String> {
         self.device.conn().prepare_cached("SELECT id FROM notes ORDER BY created_at, id").unwrap()
             .query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// What each note here is like, as far as its person can change it. A pin that is set and taken out
+    /// again is a change too
+    pub fn states(&self) -> BTreeMap<String, String> {
+        self.note_ids().into_iter().map(|id| {
+            let note = self.device.note(&id);
+            let files: Vec<&str> = note.attachments.iter().map(|file| file.id.as_str()).collect();
+            let state = format!(
+                "{:?} {:?}", (&note.content_hash, note.needs_sync), (&note.content, &note.tags, files, &note.color, note.syntax_name(), note.word_wrap, note.pinned, note.archived, note.locked, note.deleted, note.modified_at),
+            );
+            (id, state)
+        }).collect()
     }
 
     pub fn files(&self) -> BTreeSet<String> {
@@ -245,14 +260,15 @@ impl Household {
         let mut opened = self.opened.borrow_mut();
         for item in items.iter().filter(|item| item.kind != "search") {
             let name = (item.kind.clone(), item.id.clone(), item.rev.clone());
-            let (note, texts) = opened.entry(name).or_insert_with(|| match self.account.open(item).expect("everything there opens") {
-                Body::Note(note) => (note.id, numbers_in(&note.content)),
-                Body::Version(version) => (version.note_id, numbers_in(&version.content)),
-                _ => (item.id.clone(), BTreeSet::new()),
+            let (note, texts, gone_at) = opened.entry(name).or_insert_with(|| match self.account.open(item).expect("everything there opens") {
+                Body::Note(note) => (note.id, numbers_in(&note.content), None),
+                Body::Version(version) => (version.note_id, numbers_in(&version.content), None),
+                Body::Deletion(deletion) => (item.id.clone(), BTreeSet::new(), Some(deletion.deleted_at)),
+                _ => (item.id.clone(), BTreeSet::new(), None),
             });
             let of_note = there.entry(note.clone()).or_default();
             of_note.texts.extend(texts.iter());
-            of_note.is_gone |= item.gone;
+            of_note.gone_at = of_note.gone_at.or(*gone_at);
             if item.kind == "version" {
                 of_note.versions.insert(item.id.clone());
                 of_note.in_history.extend(texts.iter());
@@ -260,14 +276,17 @@ impl Household {
             }
         }
         let before = self.there.replace(there);
-        let was_gone = |note: &String| before.get(note).is_some_and(|before| before.is_gone);
-        let back = self.there.borrow().iter().filter(|(note, now)| !now.is_gone && was_gone(note)).map(|(note, _)| note.clone()).collect();
+        let was_gone = |note: &String| before.get(note).is_some_and(|before| before.gone_at.is_some());
+        let back = self.there.borrow().iter().filter(|(note, now)| now.gone_at.is_none() && was_gone(note)).map(|(note, _)| note.clone()).collect();
         self.came_back(home, &back);
-        for (note, _) in self.there.borrow().iter().filter(|(_, now)| now.is_gone) {
+        for (note, gone_at) in self.there.borrow().iter().filter_map(|(note, now)| Some((note, now.gone_at?))) {
             self.comebacks.borrow_mut().ever_gone.insert(note.clone());
-            if let Some(before) = before.get(note).filter(|before| !before.is_gone) {
-                self.texts.borrow_mut().allow(before.texts.iter().copied(), Gone::DeletedUnseen);
-                self.texts.borrow_mut().allow_in_history(before.in_history.iter().map(|text| (note.clone(), *text)), Gone::DeletedUnseen);
+            if let Some(before) = before.get(note).filter(|before| before.gone_at.is_none()) {
+                let mut all = self.texts.borrow_mut();
+                let is_before = |texts: &BTreeSet<u32>| texts.iter().copied().filter(|text| all.is_before(*text, gone_at)).collect::<Vec<_>>();
+                let (texts, in_history) = (is_before(&before.texts), is_before(&before.in_history));
+                all.allow(texts, Gone::DeletedUnseen);
+                all.allow_in_history(in_history.into_iter().map(|text| (note.clone(), text)), Gone::DeletedUnseen);
             }
         }
     }
@@ -415,10 +434,8 @@ impl Household {
             }
         });
         let was_syncing = home.is_syncing.replace(true);
+        let begun = self.comebacks.borrow_mut().now();
         let outcome = self.sync_or_join(home);
-        if self.master_key.is_some() {
-            home.read.borrow_mut().clear();
-        }
         home.is_syncing.set(was_syncing);
         Device::at_no_points();
         let may_stop = kind >= 5 || self.is_offline.get();
@@ -438,6 +455,9 @@ impl Household {
             return Some(outcome);
         }
         self.check_outcome(home, &outcome, may_stop);
+        if outcome.stopped.is_none() {
+            self.comebacks.borrow_mut().has_synced(home, begun);
+        }
 
         let after = home.texts();
         // Another device can have it in a note that waits in a conflict
@@ -478,8 +498,12 @@ impl Household {
             });
         }
         let Device { key, link, .. } = &home.device;
+        let begun = self.comebacks.borrow_mut().now();
         let synced = sync_vault(home.device.conn(), &CryptoService::new(), key, false, &|_| {}, link, std::time::Instant::now());
         self.account.server.behave();
+        if synced.is_ok() {
+            self.comebacks.borrow_mut().has_synced(home, begun);
+        }
         assert!(nth.is_some() || synced.is_ok(), "{:?}", synced.err());
         assert!(self.account.server.seen().iter().all(|seen| seen.path.starts_with("/api/v1/")), "it hasn't joined");
         assert!(home.device.conn().query_row("SELECT NOT EXISTS (SELECT 1 FROM sealed_sync)", [], |row| row.get::<_, bool>(0)).unwrap());
@@ -527,7 +551,8 @@ impl Household {
         let key = key_of(&self.account, &home.device);
         match joiner(&home.device, |joiner| join_with(joiner, &key, &mut |_, _| {})) {
             JoinResult::Joined { sync, .. } => *sync,
-            JoinResult::Stopped { stop, error, sync } => {
+            JoinResult::Stopped { stop, error, sync, is_in } => {
+                assert_eq!(is_in, home.has_joined());
                 self.count(if sync.is_some() { "joining stopped in the account" } else { "joining stopped before it" });
                 sync.map_or_else(|| SealedOutcome { stopped: Some(stop), error, ..Default::default() }, |sync| *sync)
             }
@@ -587,6 +612,9 @@ impl Household {
         let does_delete = self.throw(2) == 0;
         self.say(format!("{} {} the deletions that wait", home.name, if does_delete { "takes" } else { "refuses" }));
         self.count("held deletions answered");
+        if !does_delete {
+            self.comebacks.borrow_mut().is_wanted_by(home);
+        }
         home.device.act(|vault| {
             if does_delete { apply_held_deletions(&mut vault.app) } else { refuse_held_deletions(&mut vault.app) }.unwrap();
         });
@@ -599,7 +627,7 @@ impl Household {
             self.move_account();
         }
         for home in self.homes() {
-            self.close(&home);
+            self.see_changes(|| self.close(&home));
         }
         // Whoever has a question answers it, until there is none and nothing goes up any more
         for round in 0.. {
@@ -609,7 +637,7 @@ impl Household {
                 let outcome = self.sync(&home, false).unwrap();
                 is_done &= outcome.pushed == 0 && outcome.pulled == 0;
                 for note in home.conflicts() {
-                    self.settle(&home, &note);
+                    self.see_changes(|| self.settle(&home, &note));
                     is_done = false;
                 }
                 if home.device.notes().count_held_deletions().unwrap() > 0 {

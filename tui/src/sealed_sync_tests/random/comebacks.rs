@@ -7,11 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, Utc};
-
 use super::household::{Home, Household};
-use crate::models::Note;
-use crate::sealed_body::NoteBody;
 
 /// The name of a device, and a version
 type OnDevice = (String, String);
@@ -20,37 +16,70 @@ type OnDevice = (String, String);
 pub struct ComeBacks {
     /// Notes that were deleted for good at some time, wherever
     pub ever_gone: BTreeSet<String>,
-    /// All that a note had been, as far as the device knew that deleted it for good, and when. As
-    /// that it may not be back
-    deleted_as: BTreeMap<String, (BTreeSet<String>, DateTime<Utc>)>,
+    /// Counts what happens
+    time: usize,
+    /// When each note was last changed on each device
+    changed: BTreeMap<String, BTreeMap<String, usize>>,
+    /// When the last whole sync of each device began and ended
+    synced: BTreeMap<String, (usize, usize)>,
+    deleted: BTreeSet<String>,
     lacked: BTreeSet<OnDevice>,
+    /// Those that came while the note was gone there
+    waited: BTreeSet<OnDevice>,
     alone: BTreeSet<OnDevice>,
 }
 
 impl ComeBacks {
-    pub fn are_deleted(&mut self, home: &Home, notes: &[Note]) {
+    /// Somebody did something with these notes here, or brought them back.
+    fn are_changed(&mut self, home: &Home, notes: impl IntoIterator<Item = String>) {
+        self.time += 1;
         for note in notes {
-            let chain = note.hash_chain.iter().flatten().chain(&note.content_hash).cloned().collect();
-            self.deleted_as.insert(note.id.clone(), (chain, home.device.clock.get().max(Utc::now())));
+            self.deleted.remove(&note);
+            self.changed.entry(note).or_default().insert(home.name.clone(), self.time);
         }
     }
 
-    /// The user wants it all the same.
-    pub fn is_wanted(&mut self, note: &str) {
-        self.deleted_as.remove(note);
+    /// When a sync that begins now begins. Whatever is done from now on is later.
+    pub fn now(&mut self) -> usize {
+        self.time += 1;
+        self.time
     }
 
-    /// The deletions that only this device knows of go with it, or a backup brings their notes back.
+    /// A sync went well, and this device has all that there is.
+    pub fn has_synced(&mut self, home: &Home, begun: usize) {
+        let ended = self.now();
+        self.synced.insert(home.name.clone(), (begun, ended));
+    }
+
+    /// Somebody deletes a note for good who has heard of every change to it. Else one of those may
+    /// beat the deletion.
+    pub fn is_deleted(&mut self, home: &Home, note: &str) {
+        let heard = self.synced.get(&home.name).map_or(0, |(begun, _)| *begun);
+        let knows_all = self.changed.get(note).into_iter().flatten().filter(|(name, _)| **name != home.name).all(|(name, changed)| {
+            self.synced.get(name).is_some_and(|(begun, ended)| changed <= begun && *ended <= heard)
+        });
+        if knows_all {
+            self.deleted.insert(note.to_string());
+        }
+    }
+
+    /// The user of this device refuses the deletions that wait for a yes.
+    pub fn is_wanted_by(&mut self, home: &Home) {
+        let held: Vec<String> = home.device.conn().prepare("SELECT id FROM held_deletions").unwrap()
+            .query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
+        self.are_changed(home, held);
+    }
+
+    /// The deletions that only this device knows of go with it.
     pub fn forget_deletions(&mut self, home: &Home) {
         let waiting: BTreeSet<String> = home.device.conn().prepare("SELECT id FROM note_deletions WHERE synced = 0").unwrap()
             .query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
-        self.deleted_as.retain(|note, _| !waiting.contains(note));
+        self.deleted.retain(|note| !waiting.contains(note));
     }
 
-    /// Whether a note that the server has is one that somebody deleted for good, and that nobody has
-    /// changed since, nor taken out of the bin
-    pub fn is_brought_back(&self, note: &NoteBody) -> bool {
-        self.deleted_as.get(&note.id).is_some_and(|(chain, at)| !note.deleted && chain.contains(&note.content_hash) && note.modified_at <= *at)
+    /// Those that somebody deleted knowing all of them, and that nobody has touched since
+    pub fn are_to_be_gone(&self) -> &BTreeSet<String> {
+        &self.deleted
     }
 
     pub fn may_lack(&self, home: &Home, version: &str) -> bool {
@@ -63,12 +92,38 @@ impl ComeBacks {
 }
 
 impl Household {
+    /// Do something, and see which notes it changes, and which it deletes for good.
+    pub fn see_changes<T>(&self, act: impl FnOnce() -> T) -> T {
+        let before: BTreeMap<String, BTreeMap<String, String>> = self.homes().iter().map(|home| (home.name.clone(), home.states())).collect();
+        let in_conflict: BTreeSet<OnDevice> = self.homes().iter()
+            .flat_map(|home| home.conflicts().into_iter().map(|note| (home.name.clone(), note))).collect();
+        let result = act();
+        let mut comebacks = self.comebacks.borrow_mut();
+        // One that takes another's place has what its backup has
+        for home in self.homes() {
+            let (before, after) = (before.get(&home.name).cloned().unwrap_or_default(), home.states());
+            comebacks.are_changed(&home, after.iter().filter(|(note, state)| before.get(*note) != Some(*state)).map(|(note, _)| note.clone()));
+            // The other side of a conflict is no part of what its deletion names, so that stays.
+            // Until it joins, a device tells nobody that the days of a note are over that came in the bin
+            let is_told = |note: &str| !in_conflict.contains(&(home.name.clone(), note.to_string())) && home.count_of(&format!("note_deletions WHERE id = '{note}'")) > 0;
+            for note in before.keys().filter(|note| !after.contains_key(*note) && is_told(note)) {
+                comebacks.is_deleted(&home, note);
+            }
+        }
+        result
+    }
+
     /// This device has just brought these notes back to the server.
     pub fn came_back(&self, home: &Home, notes: &BTreeSet<String>) {
         let mut comebacks = self.comebacks.borrow_mut();
         for note in notes {
-            let sent = home.versions_of(note);
+            // What had come before, and waits or waited here for the note, doesn't go up either
+            let (there, here) = (self.versions_there(note), home.versions_of(note));
+            let of_home = |version: &String| (home.name.clone(), version.clone());
+            let (waited, sent): (BTreeSet<String>, BTreeSet<String>) = here.into_iter()
+                .partition(|version| !there.contains(version) && comebacks.waited.contains(&of_home(version)));
             comebacks.alone.retain(|(_, version)| !sent.contains(version));
+            comebacks.alone.extend(waited.into_iter().chain(home.waiting_versions_of(note)).map(|version| of_home(&version)));
             for other in self.homes().iter().filter(|other| other.name != home.name) {
                 let theirs = other.versions_of(note).into_iter().chain(other.waiting_versions_of(note));
                 comebacks.alone.extend(theirs.filter(|version| !sent.contains(version)).map(|version| (other.name.clone(), version)));
@@ -82,6 +137,7 @@ impl Household {
         let homes = self.homes();
         for note in comebacks.ever_gone.clone() {
             let here = home.versions_of(&note);
+            comebacks.waited.extend(home.waiting_versions_of(&note).into_iter().map(|version| (home.name.clone(), version)));
             comebacks.lacked.retain(|(name, version)| *name != home.name || !here.contains(version));
             if home.device.find(&note).is_some_and(|note| !note.deleted_elsewhere) {
                 continue;

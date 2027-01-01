@@ -5,6 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use chrono::{DateTime, Utc};
+
 use super::Counts;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +45,8 @@ pub type InHistory = (String, u32);
 #[derive(Default)]
 pub struct Texts {
     typed: BTreeSet<u32>,
+    /// When, or what an imported note says
+    typed_at: BTreeMap<u32, DateTime<Utc>>,
     gone: BTreeMap<u32, Gone>,
     files_gone: BTreeMap<String, FileGone>,
     /// Every text that was in a note's history once
@@ -61,7 +65,17 @@ impl Texts {
     pub fn new_text(&mut self) -> (u32, String) {
         let number = self.typed.len() as u32 + 1;
         self.typed.insert(number);
+        self.typed_at.insert(number, Utc::now());
         (number, format!("Text \u{ab}{number}\u{bb}"))
+    }
+
+    pub fn is_dated(&mut self, number: u32, at: DateTime<Utc>) {
+        self.typed_at.insert(number, at);
+    }
+
+    /// Whether a deletion made then can explain that a text has gone, which whoever made it never saw
+    pub fn is_before(&self, number: u32, deleted_at: DateTime<Utc>) -> bool {
+        self.typed_at[&number] <= deleted_at
     }
 
     pub fn allow(&mut self, texts: impl IntoIterator<Item = u32>, gone: Gone) {
