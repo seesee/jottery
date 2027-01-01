@@ -776,7 +776,8 @@ impl App {
     }
 
     /// Have no copy of the program remove files while a note is open here, or its text waits for an
-    /// unlock. Only a device that has joined a sealed account does, or joins one.
+    /// unlock. Only a device that has joined a sealed account does, or joins one. Any that is connected
+    /// takes part, as another copy can hear before this one that the account has a key, or upgrade it.
     fn hold_files_of_open_note(&mut self) {
         if self.editing_note_id.is_none() && self.kept_text.is_none() {
             self.note_lock = None;

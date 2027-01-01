@@ -20,7 +20,7 @@ use crate::api::SessionClient;
 use crate::change_tests::vault::token;
 use crate::repository::account_answers::{AccountAnswers, Answer};
 use crate::db::Database;
-use crate::sealed_sync::lock::while_a_note_is_open;
+use crate::sealed_sync::lock::{while_a_note_is_open, LOCK_SUFFIX, NOTE_LOCK_SUFFIX};
 use crate::test_support::{database_password, made_up, text_of};
 use crate::sealed_account::Need;
 use crate::sealed_move::MovePurpose;
@@ -915,6 +915,25 @@ fn with_a_server_that_does_not_offer_it_nothing_is_new() {
     for table in ["account_answers", "sealed_sync WHERE sync_key IS NOT NULL", "pending_key"] {
         assert_eq!(world.device.count(table), 0, "{table}");
     }
+
+    // Beside the vault are the files that keep two copies of the program apart, and nothing is in them. An
+    // open note has one too: what the server offers can change while it's open, and another copy hear of it first
+    person.app(|app| {
+        app.editing_note_id = Some(id(1));
+        app.remember_open_note();
+    });
+    let path = world.device.vault.borrow().path();
+    let name = path.file_name().unwrap().to_str().unwrap();
+    let mut beside = Vec::new();
+    for entry in std::fs::read_dir(path.parent().unwrap()).unwrap() {
+        let entry = entry.unwrap();
+        if let Some(suffix) = entry.file_name().to_str().unwrap().strip_prefix(name).filter(|suffix| !suffix.is_empty()) {
+            beside.push((suffix.to_string(), entry.metadata().unwrap().len()));
+        }
+    }
+    beside.retain(|(suffix, _)| !["-wal", "-shm", "-journal"].contains(&suffix.as_str()));
+    beside.sort();
+    assert_eq!(beside, [(NOTE_LOCK_SUFFIX.to_string(), 0), (LOCK_SUFFIX.to_string(), 0)]);
 }
 
 /// Let the next request of this kind wait until the sender is dropped. The receiver hears of it
