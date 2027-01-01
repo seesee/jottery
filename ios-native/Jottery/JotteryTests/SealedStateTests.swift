@@ -853,7 +853,7 @@ struct SealedStateTests {
         let items = try batches(of: backup(state), key: key(state))
 
         #expect(Set(items.keys) == ["notes", "versions", "saved_searches"])
-        let new: Set = ["extra", "onlyBinned", "deletedElsewhere", "deletionHeld", "serverHash", "sent"]
+        let new: Set = ["extra", "onlyBinned", "deletedElsewhere", "deletionHeld", "serverHash", "sent", "lackedToken"]
         for item in items.values.joined() { #expect(new.isDisjoint(with: item.keys)) }
         let search = try #require(items["saved_searches"]?.first)
         #expect(Set(["contentHash", "parentHash", "hashChain"]).isDisjoint(with: search.keys))

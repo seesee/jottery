@@ -876,6 +876,7 @@ struct NoteRepository: Sendable {
                 let wasUnsent = unsent.contains(record.id) && record.syncedAt != nil
                 record.needsSync = hasSynced || wasUnsent
                 record.onlyBinned = record.onlyBinned && wasUnsent
+                if !record.onlyBinned, !record.isOnlyLacked { record.lackedToken = nil }
                 let existing = try NoteRecord.fetchOne(db, key: record.id)
                 if let existing, !Date.isLater(record.modifiedAt, than: existing.modifiedAt) {
                     keptNewer += 1

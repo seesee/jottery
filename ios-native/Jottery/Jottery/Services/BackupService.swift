@@ -151,6 +151,8 @@ enum BackupService {
         let deletionHeld: Bool?
         /// `NoteRecord.syncHash`
         let serverHash: String?
+        /// Or the note would be an edit once it's put back, and outlive a deletion.
+        let lackedToken: String?
         let extra: String?
 
         init(record: NoteRecord) {
@@ -176,10 +178,11 @@ enum BackupService {
             contentHash = record.contentHash
             parentHash = record.parentHash
             hashChain = record.hashChain.flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }
-            needsSync = record.needsSync && !record.isOnlyLacked
+            needsSync = record.needsSync
             onlyBinned = record.onlyBinned ? true : nil
             deletionHeld = record.deletedElsewhere ? true : nil
             serverHash = record.syncHash
+            lackedToken = record.markedLackedToken
             extra = record.extra
         }
 
@@ -213,6 +216,7 @@ enum BackupService {
             onlyBinned = container.decodeIfReadable(Bool.self, forKey: .onlyBinned)
             deletionHeld = container.decodeIfReadable(Bool.self, forKey: .deletionHeld)
             serverHash = container.decodeIfReadable(String.self, forKey: .serverHash)
+            lackedToken = container.decodeIfReadable(String.self, forKey: .lackedToken)
             extra = container.decodeIfReadable(String.self, forKey: .extra)
         }
     }
@@ -302,6 +306,7 @@ enum BackupService {
         let parentHash: String?
         let hashChain: [String]?
         let serverHash: String?
+        let lackedToken: String?
         let extra: String?
 
         init(record: SavedSearchRepository.SavedSearchRecord) {
@@ -315,8 +320,9 @@ enum BackupService {
             deleted = record.deleted
             deletedAt = record.deletedAt
             version = record.version
-            needsSync = record.needsSync && !record.isOnlyLacked
+            needsSync = record.needsSync
             serverHash = record.syncHash
+            lackedToken = record.markedLackedToken
             contentHash = record.contentHash
             parentHash = record.parentHash
             hashChain = record.hashChain.flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }
@@ -340,6 +346,7 @@ enum BackupService {
             parentHash = container.decodeIfReadable(String.self, forKey: .parentHash)
             hashChain = container.decodeIfReadable([String].self, forKey: .hashChain)
             serverHash = container.decodeIfReadable(String.self, forKey: .serverHash)
+            lackedToken = container.decodeIfReadable(String.self, forKey: .lackedToken)
             extra = container.decodeIfReadable(String.self, forKey: .extra)
         }
     }
@@ -779,6 +786,7 @@ enum BackupService {
         record.onlyBinned = note.onlyBinned ?? false
         record.deletedElsewhere = note.deletionHeld ?? false
         record.syncHash = acceptedHash(note.serverHash, own: note.contentHash, needsSync: note.needsSync)
+        record.lackedToken = note.lackedToken
         record.extra = reEncryptedExtra(note.extra, from: backupKey, to: currentKey)
         return record
     }
@@ -824,7 +832,8 @@ enum BackupService {
             parentHash: search.parentHash,
             hashChain: hashChain,
             syncHash: acceptedHash(search.serverHash, own: search.contentHash, needsSync: search.needsSync),
-            extra: reEncryptedExtra(search.extra, from: backupKey, to: currentKey)
+            extra: reEncryptedExtra(search.extra, from: backupKey, to: currentKey),
+            lackedToken: search.lackedToken
         )
     }
 

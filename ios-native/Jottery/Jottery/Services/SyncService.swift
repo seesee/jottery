@@ -220,7 +220,6 @@ actor SyncService {
                 guard try joiner.hasUser() else { return .stopped(.unknownUser, isIn: isIn(), sync: nil) }
                 let standing = try await vault.readSituation()
                 if standing.situation != .current || !joiner.canReadKey() {
-                    await surroundings.saveUnsavedText()
                     do {
                         switch try await joiner.enter(by: means, standing) {
                         case nil: break

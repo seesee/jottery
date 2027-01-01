@@ -59,6 +59,9 @@ extension ChainedRecord {
     /// rules of a pull it's an item in step. A note in a conflict is changed all the same.
     var isOnlyLacked: Bool { lackedToken != nil && lackedToken == contentHash }
 
+    /// For a backup, which isn't to have a mark that says nothing any more.
+    var markedLackedToken: String? { needsSync && (isOnlyLacked || (self as? NoteRecord)?.onlyBinned == true) ? lackedToken : nil }
+
     /// Have it go up as it is, as the account lacks that. `hasChange`: something else is unsent than that, and
     /// `isBinning`, no more than that the note was put in the bin, which a deletion may take along too.
     mutating func isLacked(as token: String, over accepted: String?, hasChange: Bool, isBinning: Bool = false) {

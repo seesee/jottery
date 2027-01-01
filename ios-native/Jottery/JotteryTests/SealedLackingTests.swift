@@ -222,19 +222,55 @@ struct SealedLackingTests {
 
     // MARK: - In a backup
 
-    /// It's no change there either, and a backup says nothing else of it.
-    @Test func aBackupDoesNotCallItUnsent() async throws {
-        let (device, search, _) = try await Self.lacking()
-        func says(_ id: String) throws -> [String: Any] {
-            let record = try device.stored(id).map { try JSONEncoder().encode(BackupService.BackupNote(record: $0)) }
-            let data = try #require(record)
-            return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    /// A backup says so too, or it would be an edit once it's put back. `joined`: before that, or after.
+    @Test(arguments: [false, true], [false, true])
+    func aBackupKnowsWhatIsOnlyLacked(isTouched: Bool, joined: Bool) async throws {
+        let (device, search, token) = try await Self.lacking()
+        if isTouched {
+            try device.edit(Self.first, "typed")
+            try Self.rename(search, "renamed", on: device)
         }
-        #expect(try says(Self.first)["needsSync"] as? Bool == false)
-        #expect(try Set(says(Self.first).keys).isDisjoint(with: ["lackedToken", "lacked_token", "onlyBinned"]))
-        let stored = try #require(try device.storedSearch(search))
-        #expect(BackupService.BackupSavedSearch(record: stored).needsSync == false)
-        try device.edit(Self.first, "typed")
-        #expect(try says(Self.first)["needsSync"] as? Bool == true)
+        let url = FileManager.default.temporaryDirectory.appending(path: "lacking-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try BackupService.writeBackup(
+            to: url, noteRepo: device.notes, attachmentRepo: device.files, savedSearchRepo: device.searches,
+            encryptionRepo: EncryptionRepository(db: device.db), key: SealedDevice.key
+        )
+        let fresh = try device.anotherBefore()
+        if joined { try await fresh.joins() }
+        let result = try BackupService.restoreBackup(
+            from: url, password: SealedDevice.password, noteRepo: fresh.notes, versionRepo: fresh.versions, attachmentRepo: fresh.files,
+            savedSearchRepo: fresh.searches, currentKey: SealedDevice.key
+        )
+        #expect(result.notes == 2 && result.skipped == 0)
+
+        try device.plantDeletion(Self.first, chain: [Self.gone, Self.one])
+        try device.plantDeletion(search, kind: "search", chain: [Self.gone, token])
+        if joined { try await fresh.synced() } else { try await fresh.joins() }
+        #expect(try device.textOnServer(Self.first) == (isTouched ? "typed" : "deleted"))
+        #expect(try fresh.searchName(search) == (isTouched ? "renamed" : nil))
+        #expect(try device.textOnServer(Self.second) == "two")
+    }
+
+    /// A backup of a vault in which nothing is lacked is as it was.
+    @Test func aBackupSaysNothingOfWhatIsInStep() async throws {
+        let (device, _, _) = try await Self.lacking()
+        func fields(_ id: String) throws -> Set<String> {
+            let data = try JSONEncoder().encode(BackupService.BackupNote(record: try #require(try device.stored(id))))
+            return Set(try #require(JSONSerialization.jsonObject(with: data) as? [String: Any]).keys)
+        }
+        #expect(try fields(Self.first).contains("lackedToken"))
+        try await device.synced()
+        #expect(try !fields(Self.first).contains("lackedToken"))
+    }
+
+    /// Nor is it so any more with the account's side of a conflict.
+    @Test func theOtherSideOfAConflictIsNotLacked() async throws {
+        let (device, _, _) = try await Self.lacking()
+        try device.sync.leave()
+        try device.oldConflict(Self.first, with: "theirs")
+        #expect(try device.stored(Self.first)?.lackedToken == Self.one)
+        _ = try await device.service.resolveConflict(noteId: Self.first, strategy: .keepServer)
+        #expect(try device.text(Self.first) == "theirs" && device.stored(Self.first)?.lackedToken == nil)
     }
 }
