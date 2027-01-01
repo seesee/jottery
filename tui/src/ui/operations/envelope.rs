@@ -165,6 +165,9 @@ fn remember_server_key(conn: &Connection, seen: Option<String>, stale: bool) -> 
 
 /// What is stored as seen for a server key that turned out not to be this device's. It's no
 /// fingerprint, so what this device may owe later is never owed to that one.
+///
+/// Releases up to 1.6.2 stored its fingerprint, which looks like any other. So that key can still
+/// be replaced if the password is changed before this release's first check has reached the server.
 const ANOTHER_KEY: &str = "another key";
 
 /// The envelope that the vault has now. Each change of password makes a new one, so this tells
@@ -280,6 +283,16 @@ fn may_replace_unreadable(metadata: &SyncMetadata, fingerprint: Option<&str>) ->
     }
 }
 
+/// What to tell about a blob that the password can't open and that mustn't be replaced. If it was
+/// known to hold another key, changing the password here to match wouldn't help.
+fn why_left_alone(metadata: &SyncMetadata) -> String {
+    if metadata.server_key_seen.as_deref() == Some(ANOTHER_KEY) {
+        t!("envelope.diverged").to_string()
+    } else {
+        t!("envelope.password_changed_elsewhere").to_string()
+    }
+}
+
 /// Repair the server's wrapped key if the notes password can't open it, and upload any
 /// re-wrap a failed password change left owing.
 ///
@@ -366,9 +379,9 @@ pub(crate) fn check_server_key(
                 KeyWrite::Repair { updated_at: found.updated_at.as_deref() }
             }
             ServerKey::Unreadable => {
-                let seen = if lost_a_race { found.fingerprint } else { metadata.server_key_seen };
+                let seen = if lost_a_race { found.fingerprint } else { metadata.server_key_seen.clone() };
                 let is_settled = settle(seen, false)?;
-                return Ok(is_settled.then(|| t!("envelope.password_changed_elsewhere").to_string()));
+                return Ok(is_settled.then(|| why_left_alone(&metadata)));
             }
         };
 
@@ -438,7 +451,7 @@ fn rewrap_on_server(
                     return Ok(Rewrap::Done);
                 }
                 if lost_a_race || !may_replace_unreadable(&owed.before, found.fingerprint.as_deref()) {
-                    return Ok(Rewrap::Refused(t!("envelope.password_changed_elsewhere").to_string()));
+                    return Ok(Rewrap::Refused(why_left_alone(&owed.before)));
                 }
                 KeyWrite::Repair { updated_at: found.updated_at.as_deref() }
             }
@@ -1212,7 +1225,14 @@ mod tests {
         repair_server_key(&mut app, &new_password).unwrap();
 
         assert_eq!(server.put_count(), 0);
-        assert!(app.error.is_some());
+        // Changing the password here to match wouldn't help
+        assert!(app.error == Some(t!("envelope.diverged").to_string()), "after a check");
+
+        // Nor can the next change open it with either password
+        app.error = None;
+        change_password(&mut app, &new_password, &random_password(), &this_device).unwrap();
+        assert_eq!(server.put_count(), 0);
+        assert!(app.error == Some(t!("envelope.diverged").to_string()), "after a change");
     }
 
     /// The way out of the warning above: set this device to the password the other

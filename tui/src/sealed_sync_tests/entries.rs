@@ -8,7 +8,7 @@ use super::server::Answer;
 use crate::change_tests::vault::token;
 use crate::crypto::CryptoService;
 use crate::repository::sync::SyncRepository;
-use crate::ui::operations::{envelope, sync};
+use crate::ui::operations::{auth::verify_password, envelope, sync};
 
 /// Set the app up for the server of its account, as connecting it does.
 pub fn connect(device: &Device) {
@@ -261,16 +261,25 @@ fn what_a_sync_left_to_do_goes_with_a_next_one_at_once() {
     });
 }
 
+/// The passwords are the vault's own, each in its time: a check with any other asks for nothing,
+/// whatever the account is.
 #[test]
 fn the_wrapped_key_of_version_1_is_left_alone() {
     let (account, device) = new();
     device.sync();
+    let [old, new] = [(); 2].map(|()| uuid::Uuid::new_v4().to_string());
+    crate::vault::store_local_envelope(device.conn(), &CryptoService::new(), &old, &device.key).unwrap();
     let lines = asks(&account, &device, |app| {
         SyncRepository::new(app.db.as_ref().unwrap().connection()).record_sealed_pull(chrono::Utc::now()).unwrap();
-        envelope::repair_server_key(app, "password").unwrap();
         let key = app.key.unwrap();
-        envelope::change_password(app, "password", "another password", &key).unwrap();
-        assert_eq!(app.error.as_deref(), Some(rust_i18n::t!("envelope.server_update_pending").as_ref()));
+        assert!(verify_password(app, &old).unwrap());
+        // This server has no such route, so a check that asked fails. What it asked for tells more
+        let _ = envelope::repair_server_key(app, &old);
+        envelope::change_password(app, &old, &new, &key).unwrap();
+        assert!(app.error.as_deref() == Some(rust_i18n::t!("envelope.server_update_pending").as_ref()));
+        assert!(verify_password(app, &new).unwrap());
+        // Now with a mark that version 1's copy is owed a new wrapping
+        let _ = envelope::repair_server_key(app, &new);
     });
     assert!(lines.is_empty(), "{lines:?}");
 }
