@@ -97,14 +97,6 @@ export async function loadSealedProblems(): Promise<void> {
   sealedProblems.update(({ more }) => ({ unverified, heldBack, ...(more !== undefined && { more }) }));
 }
 
-const REJECTED_KINDS: Record<UnverifiedItem['kind'], RejectedRecordKind> = {
-  note: 'note', version: 'version', search: 'savedSearch', file: 'attachment',
-};
-
-/** Unverified items as the interface has words for: those that the server sent and that weren't saved */
-export const unverifiedRecords = derived(sealedProblems, ({ unverified }): RejectedRemoteRecord[] =>
-  unverified.map(({ kind, id, reason }) => ({ kind: REJECTED_KINDS[kind], id: isUuid(id) ? id : null, reason })));
-
 /**
  * Records the sync server sent that failed validation and were dropped. The id
  * is kept only if it is a real UUID, and the reason never quotes the value, so

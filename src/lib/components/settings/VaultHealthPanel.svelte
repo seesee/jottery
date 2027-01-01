@@ -4,14 +4,15 @@
     undecryptableNotes,
     serverMissingAttachments,
     rejectedRemoteRecords,
-    unverifiedRecords,
     loadSealedProblems,
     scanMissingAttachments,
     repairAttachment,
     deleteUndecryptableNote,
     type MissingAttachment,
   } from '../../services/vaultHealthService';
+  import { sealedHealth } from '../../services/sealedHealth';
   import ConfirmModal from '../ConfirmModal.svelte';
+  import SealedHealthSections from './SealedHealthSections.svelte';
   import { toast } from '../../utils/toast.svelte';
   import type { RepairResult } from '../../services/vaultHealthService';
 
@@ -79,8 +80,9 @@
     return `${bytes} B`;
   }
 
-  $: rejected = [...$rejectedRemoteRecords, ...$unverifiedRecords];
-  $: healthy = scanned && !scanning && $undecryptableNotes.length === 0 && missing.length === 0 && $serverMissingAttachments.length === 0 && rejected.length === 0;
+  $: rejected = $rejectedRemoteRecords;
+  $: isInStep = $sealedHealth.unverified.length + $sealedHealth.held.length + $sealedHealth.lost.length + $sealedHealth.more === 0;
+  $: healthy = scanned && !scanning && $undecryptableNotes.length === 0 && missing.length === 0 && $serverMissingAttachments.length === 0 && rejected.length === 0 && isInStep;
 
   rescan();
 </script>
@@ -176,6 +178,8 @@
       </ul>
     </div>
   {/if}
+
+  <SealedHealthSections {onOpenNote} />
 
   {#if rejected.length > 0}
     <div class="mb-4" data-testid="vault-health-rejected">
