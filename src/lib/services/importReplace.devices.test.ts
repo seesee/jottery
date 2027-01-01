@@ -65,8 +65,10 @@ class FakeServer {
   private takes({ id, contentHash, parentHash, hashChain, modifiedAt }: SyncNote): boolean {
     const held = this.notes.get(id);
     if (!held) return true;
-    if (!parentHash) return Date.parse(modifiedAt) >= Date.parse(held.modifiedAt);
-    return [parentHash, contentHash, ...(hashChain ?? [])].includes(held.contentHash);
+    const isSameTime = Date.parse(modifiedAt) === Date.parse(held.modifiedAt);
+    if (!contentHash || !held.contentHash) return isSameTime || Date.parse(modifiedAt) > Date.parse(held.modifiedAt);
+    if ([parentHash, contentHash, ...(hashChain ?? [])].includes(held.contentHash)) return true;
+    return !parentHash && isSameTime && ![held.parentHash, ...(held.hashChain ?? [])].includes(contentHash);
   }
 }
 
@@ -151,6 +153,17 @@ describe.each([
     } as unknown as ExportData, 'replace');
     expect(result.errors).toEqual([]);
   }
+  /** Today's import starts the note's hashes anew, so that server can't tell what it replaces and asks */
+  async function syncImport(...others: Name[]) {
+    await sync('here');
+    expect(await getConflicts()).toHaveLength(isJoined ? 0 : 1);
+    if (!isJoined) {
+      later();
+      await resolveKeepMine(NOTE);
+      await sync('here');
+    }
+    await sync(...others);
+  }
   /** A note that both have, edited before or as it was made */
   async function made(isEdited: boolean) {
     await noteService.createNote('made', [], { id: NOTE });
@@ -216,7 +229,6 @@ describe.each([
     await made(true);
     await bring('imported', true);
     await sync('here');
-    // Only today's server goes by the date
     expect(await getConflicts()).toHaveLength(isJoined ? 0 : 1);
     if (!isJoined) await resolveKeepMine(NOTE);
     await type('typed');
@@ -233,7 +245,7 @@ describe.each([
     it('and another device types over first', async () => {
       await made(isEdited);
       await bring();
-      await sync('here', 'there');
+      await syncImport('there');
       await type('theirs');
       await sync('there', 'here');
       await type('typed');
@@ -249,7 +261,7 @@ describe.each([
     it('and another device pins', async () => {
       await made(isEdited);
       await bring();
-      await sync('here', 'there');
+      await syncImport('there');
       await noteService.togglePin(NOTE);
       await sync('there', 'here');
       await type('typed');
@@ -264,11 +276,13 @@ describe.each([
     it('and that is typed over here first', async () => {
       await made(isEdited);
       await bring();
-      await sync('here', 'there', 'here');
+      await syncImport('there', 'here');
       await type('typed');
       await sync('here', 'there');
 
-      expect(await history('here')).toEqual(isEdited ? ['typed', 'imported', 'edited', 'made'] : ['typed', 'imported', 'made']);
+      const replaced = isEdited ? ['edited', 'made'] : ['made'];
+      // Keeping the import over the server's side puts that side into the history as well
+      expect(await history('here')).toEqual(['typed', ...(isJoined ? [] : [replaced[0]]), 'imported', ...replaced]);
       if (isSent) expect(await history('there')).toEqual(expect.arrayContaining(['imported', 'typed']));
     });
   });
@@ -297,7 +311,7 @@ describe.each([
     await bring('second');
     await use('there');
     await type('theirs');
-    await sync('here', 'there');
+    await syncImport('there');
     expect(await getConflicts()).toHaveLength(1);
     later();
     await resolveKeepMine(NOTE);
