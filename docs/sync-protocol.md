@@ -210,6 +210,8 @@ The note's hashes say what to do. When the client has a local edit pending:
 
 With no local edit pending, take the pulled note unless the first row applies.
 
+In neither case does a copy whose text or tags this device can't decrypt take the place of one that it can. Keep the local note, tell the user, and take the next copy that can be read.
+
 ### Moving a client to the cursor
 
 Keep maintaining `lastSyncAt` from `syncedAt`, and add a stored `cursor`, initially empty.

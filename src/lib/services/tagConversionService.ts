@@ -44,6 +44,16 @@ export async function decryptTags(tags: string[] | undefined, key: CryptoKey): P
   return decrypted;
 }
 
+/** Whether all of them decrypt. `decryptTags` leaves out the ones that don't */
+export async function areTagsReadable(tags: string[] | undefined, key: CryptoKey): Promise<boolean> {
+  try {
+    for (const tag of tags ?? []) await decryptJSON(JSON.parse(tag), key);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Convert tags from storage format (single encrypted blob) to sync format (individually encrypted tags)
  *

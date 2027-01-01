@@ -15,7 +15,7 @@ import {
   forHistory, keepImported, keepReplaced, NOTE_CHANGE_STORES, prepareChange, prepareReplacing, readAgain, recordChange, recordNew, recordNewOver, recordVersion,
 } from './recordChange';
 import { cryptoService, encryptStringArray, decryptStringArray } from './crypto';
-import { recordDecryptFailure, repairAttachment } from './vaultHealthService';
+import { forgetRejectedRemoteRecord, recordDecryptFailure, repairAttachment } from './vaultHealthService';
 import { keyManager } from './keyManager';
 import {
   ApplicationLockedError,
@@ -946,6 +946,7 @@ class NoteService {
     // With its versions, which can't be reached once the note has gone, and which would
     // keep its attachments in use for good
     if (!await noteRepository.permanentDelete(id, { isPurge })) return false;
+    forgetRejectedRemoteRecord('note', id);
 
     await deleteUnreferencedAttachments([...[...(note ? [note] : []), ...versions].flatMap(attachmentIdsOf), ...theirs.map(file => file.id)]);
     return true;

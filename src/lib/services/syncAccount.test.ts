@@ -24,6 +24,7 @@ import * as syncLock from './syncLock';
 import { alone } from './syncLock';
 import { syncRepository } from './syncRepository';
 import { syncService } from './syncService';
+import { recordRejectedRemoteRecord, rejectedRemoteRecords } from './vaultHealthService';
 import { accountSeen, onUnlocked } from './unlockFollowUp';
 
 beforeEach(() => {
@@ -223,8 +224,10 @@ describe('another device has upgraded the account', () => {
   it('the password that unlocked this device is tried first, and is enough', async () => {
     await upgradedElsewhere();
     const reloads = get(vaultReloads);
+    recordRejectedRemoteRecord('note', ID(1), 'unreadable');
     expect(await lookAtAccount(PASSWORD)).toEqual({ kind: 'none' });
     expect(await syncRepository.isJoined()).toBe(true);
+    expect(get(rejectedRemoteRecords)).toEqual([]); // it was about what version 1's server had
     expect(get(vaultReloads)).toBe(reloads + 1);
     expect(get(canReplaceKey)).toBe(false); // known from the next look on
   });

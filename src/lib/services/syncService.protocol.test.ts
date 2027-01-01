@@ -34,6 +34,7 @@ import { keyManager } from './keyManager';
 import { getDB, STORES } from './db';
 import { cryptoService } from './crypto';
 import { decryptTags } from './tagConversionService';
+import { outOfStep, rejectedRemoteRecords, resetVaultHealth } from './vaultHealthService';
 import { openInTab } from '../../test/editorTab';
 import { initTestDB, cleanupTestDB, createTestNote } from '../../test/db-utils';
 import { OTHER_SERVER, SERVER as ENDPOINT } from '../../test/secrets';
@@ -1146,6 +1147,85 @@ describe('sync protocol', () => {
 
       const { getDB, STORES } = await import('./db');
       expect((await getDB().getAll(STORES.DELETIONS)).map(row => row.id)).toEqual([ID(1)]);
+    });
+  });
+
+  describe('a copy of a note that this device can\'t read', () => {
+    const UNREADABLE = '{"ciphertext":"AAAA","iv":"AAAAAAAAAAAAAAAA"}';
+    const textOf = async (id: string) => (await noteService.getNote(id))?.content;
+    const refused = () => get(rejectedRemoteRecords).map(({ kind, id, reason }) => [kind, id, reason]);
+    beforeEach(resetVaultHealth);
+    afterEach(resetVaultHealth);
+
+    /** A note with a tag, as both have it */
+    async function inStep(): Promise<string> {
+      serve(() => ({ notes: [], nextCursor: 'c0' }), request => ({ accepted: request.notes.map(({ id }) => ({ id, syncedAt: NOW })) }) as PushResponse);
+      const { id } = await noteService.createNote('the good text', ['tag']);
+      await syncService.syncNow();
+      expect((await noteRepository.getById(id))!.needsSync).toBe(false);
+      return id;
+    }
+    const copyOf = (id: string, over: Record<string, unknown>) => remoteNote(1, { id, ...over });
+
+    it.each([
+      ['text', { content: UNREADABLE }],
+      ['text, and in the bin', { content: UNREADABLE, deleted: true, deletedAt: LATER }],
+      ['tags', { tags: [UNREADABLE] }],
+    ])('doesn\'t replace the good one, and is told of: its %s', async (_what, over) => {
+      const id = await inStep();
+      const bad = await copyOf(id, over);
+      serve(() => ({ notes: [bad], nextCursor: 'c1' }));
+      for (const isFull of [false, true]) {
+        expect(await syncService.syncNow(isFull)).toMatchObject({ success: true });
+        expect(await noteService.getNote(id)).toMatchObject({ content: 'the good text', tags: ['tag'], deleted: false });
+        expect(refused()).toEqual([['note', id, 'unreadable']]);
+        expect(get(outOfStep)).toBe(1);
+      }
+
+      // One that can be read again is taken, and there is nothing to tell any more
+      const good = await copyOf(id, { content: await encrypted('a later text'), tags: [await encrypted('"new"')], contentHash: HASH('d'), hashChain: [HASH('d'), HASH('b')], parentHash: HASH('b') });
+      serve(() => ({ notes: [good], nextCursor: 'c2' }));
+      await syncService.syncNow();
+      expect(await noteService.getNote(id)).toMatchObject({ content: 'a later text', tags: ['new'] });
+      expect(refused()).toEqual([]);
+      expect(get(outOfStep)).toBe(0);
+    });
+
+    it('is no longer told of once the server has the one that this device kept', async () => {
+      const id = await inStep();
+      const { contentHash, hashChain, parentHash } = (await noteRepository.getById(id))!;
+      const copies = [await copyOf(id, { content: UNREADABLE }), await copyOf(id, { content: await encrypted('the good text'), tags: [await encrypted('"tag"')], contentHash, hashChain, parentHash })];
+      for (const [index, copy] of copies.entries()) {
+        serve(() => ({ notes: [copy], nextCursor: `c${index + 1}` }));
+        await syncService.syncNow();
+        expect(refused()).toHaveLength(1 - index);
+      }
+      expect(await textOf(id)).toBe('the good text');
+    });
+
+    it('is no longer told of once the server has this device\'s, or the note is gone', async () => {
+      const ids = [await inStep(), await inStep(), await inStep()];
+      const bad = await Promise.all(ids.map(id => copyOf(id, { content: UNREADABLE })));
+      serve(() => ({ notes: bad, nextCursor: 'c1' }));
+      await syncService.syncNow();
+      expect(refused()).toHaveLength(3);
+
+      await noteService.updateNote(ids[0], { content: 'written since' });
+      await noteService.permanentlyDeleteNote(ids[1]);
+      serve(() => ({ nextCursor: 'c2', deletions: [{ id: ids[2], deletedAt: LATER }] }), request => ({ accepted: request.notes.map(({ id }) => ({ id, syncedAt: NOW })) }) as PushResponse);
+      await syncService.syncNow();
+      expect(await textOf(ids[0])).toBe('written since');
+      expect(refused()).toEqual([]);
+    });
+
+    it('is taken if the one here can\'t be read either', async () => {
+      const id = await inStep();
+      await noteRepository.amend(id, note => { note.content = UNREADABLE; });
+      const bad = await copyOf(id, { content: '{"ciphertext":"BBBB","iv":"AAAAAAAAAAAAAAAA"}' });
+      serve(() => ({ notes: [bad], nextCursor: 'c1' }));
+      await syncService.syncNow();
+      expect((await noteRepository.getById(id))!.content).toBe(bad.content);
+      expect(refused()).toEqual([]);
     });
   });
 

@@ -3,7 +3,7 @@
  * referenced by notes but missing from local storage. Only plaintext metadata
  * is ever stored here — never note content.
  */
-import { derived, writable } from 'svelte/store';
+import { derived, get, writable } from 'svelte/store';
 import type { HeldBackItem, Note, UnverifiedItem } from '../types';
 import { noteRepository } from './noteRepository';
 import { attachmentRepository } from './attachmentRepository';
@@ -82,14 +82,6 @@ export function reportLostNotes(noteIds: string[]): void {
   if (noteIds.length > 0) lostNotes.update(known => [...new Set([...known, ...noteIds])]);
 }
 
-/** How many things aren't in step, each once however many lists it is in */
-export const outOfStep = derived([sealedProblems, serverMissingAttachments, lostNotes], ([{ unverified, heldBack, more = 0 }, missing, lost]) => {
-  const names = new Set([...unverified, ...heldBack].map(({ kind, id }) => `${kind} ${id}`));
-  for (const { attachmentIds } of missing) for (const id of attachmentIds) names.add(`file ${id}`);
-  for (const id of lost) names.add(`note ${id}`);
-  return names.size + more;
-});
-
 /** Nothing for a device that hasn't joined, as it has no such records */
 export async function loadSealedProblems(): Promise<void> {
   const unverified = await syncRepository.getUnverified();
@@ -124,6 +116,23 @@ export function recordRejectedRemoteRecord(kind: RejectedRecordKind, id: unknown
     return [...entries, { kind, id: safeId, reason }];
   });
 }
+
+/** The server has a good one again, or this device's, or the record is gone */
+export function forgetRejectedRemoteRecord(kind: RejectedRecordKind, id: string): void {
+  if (isRejectedRemoteRecord(kind, id)) rejectedRemoteRecords.update(entries => entries.filter(e => e.kind !== kind || e.id !== id));
+}
+
+export const isRejectedRemoteRecord = (kind: RejectedRecordKind, id: string): boolean =>
+  get(rejectedRemoteRecords).some(e => e.kind === kind && e.id === id);
+
+/** How many things aren't in step, each once however many lists it is in */
+export const outOfStep = derived([sealedProblems, serverMissingAttachments, lostNotes, rejectedRemoteRecords], ([{ unverified, heldBack, more = 0 }, missing, lost, rejected]) => {
+  const names = new Set([...unverified, ...heldBack].map(({ kind, id }) => `${kind} ${id}`));
+  for (const { attachmentIds } of missing) for (const id of attachmentIds) names.add(`file ${id}`);
+  for (const id of lost) names.add(`note ${id}`);
+  rejected.forEach(({ kind, id }, index) => names.add(`${kind === 'attachment' ? 'file' : kind} ${id ?? index}`));
+  return names.size + more;
+});
 
 export function recordDecryptFailure(note: Note, error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);

@@ -26,7 +26,7 @@ import { isKeyedByNumber, keepReplacedIn, versionRepository } from './versionRep
 import { savedSearchRepository } from './savedSearchRepository';
 import { cryptoService, findCommonAncestor } from './crypto';
 import { compareTimestamps } from '../utils/timestamps';
-import { storageToSync, syncToStorage } from './tagConversionService';
+import { areTagsReadable, storageToSync, syncToStorage } from './tagConversionService';
 import { noteService } from './noteService';
 import { deleteUnreferencedAttachments } from './storageCleanupService';
 import { serverCopyForHistory, storeConflict } from './conflictService';
@@ -35,7 +35,7 @@ import { searchService } from './searchService';
 import { arrivedAttachments, notes, remoteNoteUpdate, settings, isSyncRefreshing, isSyncing as isSyncingStore, syncProgress, syncsEnded, syncStopped, inboxItems } from '../stores/appStore';
 import { flushBeforeSync } from '../utils/pendingSave';
 import { toast } from '../utils/toast.svelte';
-import { recordRejectedRemoteRecord, reportLostNotes, reportServerMissingAttachments, sealedProblems, serverMissingAttachments } from './vaultHealthService';
+import { forgetRejectedRemoteRecord, isRejectedRemoteRecord, recordRejectedRemoteRecord, reportLostNotes, reportServerMissingAttachments, sealedProblems, serverMissingAttachments } from './vaultHealthService';
 import {
   isTimestamp,
   isUuid,
@@ -963,6 +963,7 @@ class SyncService {
         }
         return { syncedAt, serverVersion, uploadedAttachmentIds, pendingAttachmentIds, ...(isAnotherConflict ? {} : settled) };
       });
+      forgetRejectedRemoteRecord('note', item.id);
     }
   }
 
@@ -1550,6 +1551,10 @@ class SyncService {
       return true;
     }
 
+    if (isRejectedRemoteRecord('note', remoteNote.id) && !await this.isWorseThanOurs(remoteNote, localNote, masterKey)) {
+      forgetRejectedRemoteRecord('note', remoteNote.id);
+    }
+
     // What a re-delivered note means comes from the hashes, as set out under "Applying
     // a pulled note" in docs/sync-protocol.md. A refused push clears needsSync, so a
     // conflict waiting to be resolved counts as an edit: the note here is the only
@@ -1631,6 +1636,12 @@ class SyncService {
       return false;
     }
 
+    if (isFastForward && await this.isWorseThanOurs(remoteNote, localNote, masterKey)) {
+      // Under another key, or damaged. It would take the place of the only good copy, and say nothing
+      recordRejectedRemoteRecord('note', remoteNote.id, 'unreadable');
+      return false;
+    }
+
     if (isFastForward && firstRead && this.binStateChanged(firstRead, localNote)) {
       // Binned or restored during this pull. The hash doesn't cover that, so the pulled
       // note seems to include it. Take the rest, and send this device's bin state.
@@ -1664,6 +1675,22 @@ class SyncService {
     }
 
     return false; // Local is newer or equal
+  }
+
+  /** Whether this device can't read the text or the tags of a pulled note, and can read its own */
+  private async isWorseThanOurs(theirs: SyncNote, ours: Note, key: CryptoKey): Promise<boolean> {
+    const isTextGood = await this.canRead(theirs.content, key);
+    if (isTextGood && await areTagsReadable(theirs.tags, key)) return false;
+    return await this.canRead(ours.content, key) && (!isTextGood || await areTagsReadable(ours.tags, key));
+  }
+
+  private async canRead(text: string, key: CryptoKey): Promise<boolean> {
+    try {
+      await cryptoService.decryptText(JSON.parse(text), key);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** Whether a note went into or came out of the bin between two reads, with its hash the same */
@@ -1772,6 +1799,7 @@ class SyncService {
         recordRejectedRemoteRecord('savedSearch', remoteSearch.id, 'unreadable');
         continue;
       }
+      forgetRejectedRemoteRecord('savedSearch', remoteSearch.id);
 
       if (!localSearch || remoteSearch.modifiedAt > localSearch.modifiedAt) {
         await savedSearchRepository.putStored({
@@ -1889,6 +1917,7 @@ class SyncService {
       if (attachmentIds.length > 0) await deleteUnreferencedAttachments(attachmentIds);
       if (deleted) {
         console.log(`[SyncService] Hard deleted note ${deletion.id} (from server)`);
+        forgetRejectedRemoteRecord('note', deletion.id);
         changed++;
       }
     }

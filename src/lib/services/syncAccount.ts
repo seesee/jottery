@@ -26,6 +26,7 @@ import { getServerStatus } from './syncClient';
 import { syncRepository } from './syncRepository';
 import { syncService } from './syncService';
 import { shownName } from './syncTexts';
+import { rejectedRemoteRecords } from './vaultHealthService';
 
 // ---------------------------------------------------------------- What is shown
 
@@ -237,6 +238,7 @@ async function shown(result: JoinResult): Promise<JoinResult> {
 
 /** This device is in the account now, whoever brought it there */
 export async function rememberJoined({ passwordDiffers }: Pick<Extract<JoinResult, { state: 'joined' }>, 'passwordDiffers'>): Promise<void> {
+  rejectedRemoteRecords.set([]); // what version 1's server sent is nothing to the account now
   await remember(before => ({ ...before, passwordCase: passwordDiffers ? 'changedElsewhere' : undefined }));
   await showCase();
 }
