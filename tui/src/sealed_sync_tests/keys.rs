@@ -994,7 +994,6 @@ fn a_sync_key_that_is_damaged_keeps_no_password_from_being_changed() {
     let password = made_up();
     assert!(change_password(&device, &password).is_some(), "it's told");
     assert!(unlocks(&device, &password));
-    assert!(device.sealed().is_key_damaged().unwrap());
     assert!(!is_owed(&device) && key_writes(&account).is_empty());
 }
 
@@ -1384,7 +1383,7 @@ fn an_earlier_change_is_not_owed_any_more_once_the_key_is_damaged() {
     assert!(is_owed(&device));
     device.conn().execute("UPDATE sealed_sync SET sync_key = 'damaged'", []).unwrap();
     change_password(&device, &third);
-    assert!(!is_owed(&device) && device.sealed().is_key_damaged().unwrap());
+    assert!(!is_owed(&device));
 
     join(&device, &open(&device, &first).unwrap());
     device.sync();

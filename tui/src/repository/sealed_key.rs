@@ -343,13 +343,6 @@ impl SealedSyncRepository<'_> {
         Ok(())
     }
 
-    /// Whether the server's wrapped key still opens only with a password from before, as this
-    /// device's copy of the key is damaged. Joining anew mends that.
-    #[allow(dead_code)] // For that repair
-    pub fn is_key_damaged(&self) -> Result<bool> {
-        Ok(self.conn.query_row("SELECT EXISTS (SELECT 1 FROM sealed_sync WHERE key_damaged = 1)", [], |row| row.get(0))?)
-    }
-
     // ------------------------------------------------------------ A key that is to be
 
     /// Store a key before anything is sent under it, in place of any before it. The record of what
