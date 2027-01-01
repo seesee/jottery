@@ -1461,8 +1461,10 @@ final class Household: @unchecked Sendable {
         texts.goesUnderVersionOne(there: try everyText())
     }
 
-    /// Version 1's server has these, whether or not its answer arrives.
+    /// Version 1's server has these, whether or not its answer arrives. Once the account has moved, it takes nothing more, and
+    /// what is there then is no device's word that version 1 had it.
     private func notesWhatIsTaken() throws {
+        guard server.vault(of: account).old != nil else { return }
         for case .note(let note) in try onServer().values { texts.isTaken(marks(note.content)) }
     }
 
