@@ -10,7 +10,7 @@
  * (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
  */
 
-import { extendChain, repairChain, type ChainItem, type Revision } from './chain';
+import { extendChain, repairChain, storedTokens, type ChainItem, type Revision } from './chain';
 import { decidePull, type LocalItem } from './pullRules';
 import { isBodyDate, isToken, legacyDate } from './sealedBody';
 import type { Vault } from './sealedClient';
@@ -89,7 +89,7 @@ export async function prepareToJoin(item: UnsentItem, newToken: string, keys: Sy
   return extendChain({
     contentHash: realToken(item.contentHash) ?? await tokenBeforeJoining(item, keys),
     parentHash: realToken(item.parentHash),
-    hashChain: item.hashChain?.filter(isToken),
+    hashChain: storedTokens(item.hashChain).filter(isToken),
     acceptedToken: realToken(item.acceptedToken),
   }, newToken);
 }

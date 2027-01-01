@@ -4,6 +4,7 @@
  */
 
 import type { Attachment, Note, NoteSyncMetadata, NoteVersion, SavedSearch, SealedKind, UnverifiedItem } from '../types';
+import { filesIn } from '../utils/storedAttachments';
 import { getDB, STORES } from './db';
 import { changeAnyway, ownTokenOf, revise } from './recordChange';
 import { fetchFile } from './sealedFiles';
@@ -36,7 +37,7 @@ async function attachmentsByNote(): Promise<{ noteId: string; attachment: Attach
   const notes: Note[] = await db.getAll(STORES.NOTES);
   const versions: NoteVersion[] = await db.getAll(STORES.NOTE_VERSIONS);
   const states = await db.getAll(STORES.SYNC_METADATA) as NoteSyncMetadata[];
-  const of = (noteId: string, attachments: unknown) => ((attachments ?? []) as Attachment[]).map(attachment => ({ noteId, attachment }));
+  const of = (noteId: string, attachments: unknown) => filesIn(attachments).map(attachment => ({ noteId, attachment }));
   return [
     ...notes.flatMap(note => of(note.id, note.attachments)),
     ...versions.flatMap(version => of(version.noteId, version.attachments)),

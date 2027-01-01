@@ -5,6 +5,7 @@
  */
 
 import type { Attachment, DeletionRecord, Note, NoteSyncMetadata, NoteVersion } from '../types';
+import { filesIn } from '../utils/storedAttachments';
 import { STORES } from './db';
 import { readIn, type ReadTransaction, type SealedRun } from './sealedRun';
 import { isOnlyHere } from './sealedVersions';
@@ -73,7 +74,7 @@ export async function countLive(run: SealedRun): Promise<number> {
 export type Files = Map<string, string>;
 
 const addTo = (files: Files, attachments: Attachment[] | undefined) => {
-  for (const { id, data } of attachments ?? []) files.set(id, data ?? id);
+  for (const { id, data } of filesIn(attachments)) files.set(id, data ?? id);
 };
 
 /** The files of notes that the server has or is to have, and all the notes whose versions go up */
@@ -162,7 +163,7 @@ export async function filesToSend(run: SealedRun, named?: Named): Promise<Files>
 
 /** The files that a note names, or the other side of the conflict that it waits in, which the person may keep */
 export const filesOf = ({ note, state }: Partial<NoteWithState>): Attachment[] =>
-  note ? [...note.attachments ?? [], ...(isInConflict(state) && state?.conflictData?.serverAttachments as Attachment[] | undefined) || []] : [];
+  note ? [...filesIn(note.attachments), ...filesIn(isInConflict(state) && state?.conflictData?.serverAttachments)] : [];
 
 export interface LackingFile {
   id: string;
@@ -191,7 +192,7 @@ export async function lackingFiles(run: SealedRun): Promise<LackingFile[]> {
 export async function namedAmong(run: SealedRun, ids: string[]): Promise<Set<string>> {
   const wanted = new Set(ids);
   const found = new Set<string>();
-  const look = (attachments: Attachment[] | undefined) => attachments?.forEach(({ id }) => { if (wanted.has(id)) found.add(id); });
+  const look = (attachments: Attachment[] | undefined) => filesIn(attachments).forEach(({ id }) => { if (wanted.has(id)) found.add(id); });
   if (wanted.size === 0) return found;
   for await (const part of notesInParts(run)) part.forEach(held => look(filesOf(held)));
   if (found.size === wanted.size) return found;

@@ -6,6 +6,7 @@ import type { IDBPObjectStore, IDBPTransaction, StoreNames } from 'idb';
 import type {
   Note, SyncMetadata, NoteSyncMetadata, SealedDevice, SealedKind, SeenAccount, SentKind, MoveRecord, UnverifiedItem, HeldBackItem,
 } from '../types';
+import { storedTokens } from './chain';
 import { getDB, readTogether, STORES, writeTogether, type JotteryDB } from './db';
 import { cryptoService } from './crypto';
 import { requireMasterKey } from './keyManager';
@@ -68,10 +69,10 @@ export function acceptedTokenOf(
     return (needsPush(item) ? item.serverHash : item.contentHash) ?? null;
   }
 
-  const { serverContentHash, serverHashChain = [], ancestorHash, serverAcceptedHash } = syncState?.conflictData ?? {};
+  const { serverContentHash, serverHashChain, ancestorHash, serverAcceptedHash } = syncState?.conflictData ?? {};
   // The other side isn't a server's, so what it knows proves nothing
   if (serverAcceptedHash !== undefined) return serverAcceptedHash;
-  if (item.serverHash && [serverContentHash, ...serverHashChain].includes(item.serverHash)) {
+  if (item.serverHash && [serverContentHash, ...storedTokens(serverHashChain)].includes(item.serverHash)) {
     return item.serverHash;
   }
   // The server's present hash would say that the note was built on it, and so that the

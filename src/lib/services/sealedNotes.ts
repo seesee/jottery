@@ -6,6 +6,7 @@
 
 import { MASS_DELETION_MINIMUM, MASS_DELETION_SHARE } from '../constants';
 import type { ConflictData, Note, NoteSyncMetadata, NoteVersion } from '../types';
+import { filesIn } from '../utils/storedAttachments';
 import { asServerSide, conflictState, serverCopyForHistory } from './conflictService';
 import { STORES, getDB } from './db';
 import { MAX_HASH_CHAIN_LENGTH } from './crypto';
@@ -303,7 +304,7 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
         return {
           write: async tx => {
             const versions = await tx.objectStore(STORES.NOTE_VERSIONS).index('noteId').getAll(id);
-            files = [note, ...versions].flatMap(({ attachments }) => (attachments ?? []).map(({ id: fileId }: { id: string }) => fileId));
+            files = [note, ...versions].flatMap(({ attachments }) => filesIn(attachments).map(({ id: fileId }) => fileId));
             await deleteVersionsIn(tx, id);
             await removeNote(tx, id);
             await tx.objectStore(STORES.DELETIONS).put(deletionFrom({ kind: 'note', id }, body));

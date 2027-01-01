@@ -27,6 +27,10 @@ export interface Revision {
   hashChain: string[];
 }
 
+/** A chain as it is stored, without what is no token in it. An old or damaged row can hold anything there, and one that is no list is none */
+export const storedTokens = (chain: unknown): string[] =>
+  Array.isArray(chain) ? chain.filter((entry): entry is string => typeof entry === 'string' && entry !== '') : [];
+
 /** An empty token is none */
 const token = (value: string | null | undefined): string | null => value || null;
 
@@ -41,7 +45,7 @@ function cut(chain: string[], accepted: string | null): string[] {
 export function repairChain(item: ChainItem): string[] {
   const own = token(item.contentHash);
   const accepted = token(item.acceptedToken);
-  const rest = (item.hashChain ?? []).filter(entry => entry && entry !== own);
+  const rest = storedTokens(item.hashChain).filter(entry => entry !== own);
   const lacking = [accepted, token(item.parentHash)].filter(entry => entry && !rest.includes(entry));
   const first = [own, ...lacking].filter(entry => entry !== null);
   return cut([...new Set(first), ...rest], accepted);

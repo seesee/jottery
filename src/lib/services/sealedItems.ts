@@ -10,6 +10,7 @@
 import { AppError } from '../errors';
 import type { Attachment, DeletionRecord, Note, NoteVersion, SavedSearch, SealedItem, SealedKind } from '../types';
 import { asTimestampString, toIsoTimestamp } from '../utils/timestamps';
+import { filesIn } from '../utils/storedAttachments';
 import { repairChain } from './chain';
 import { cryptoService, decryptExtra, decryptJSON, encryptExtra, encryptStringArray } from './crypto';
 import { requireMasterKey } from './keyManager';
@@ -258,7 +259,8 @@ export async function bodyOfDeletion(deletion: DeletionRecord, keys: SyncKeys): 
 // ---------------------------------------------------------------- From a body to what is stored
 
 /** What a note and a version both have, encrypted. A file and its thumbnail stay where this device keeps them */
-async function storedContents(body: NoteBody | VersionBody, key: CryptoKey, held: Attachment[] = []) {
+async function storedContents(body: NoteBody | VersionBody, key: CryptoKey, heldAttachments?: Attachment[]) {
+  const held = filesIn(heldAttachments);
   return {
     content: await encrypt(body.content, key),
     tags: await encryptTags(body.tags, key),

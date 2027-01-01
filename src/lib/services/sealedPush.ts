@@ -10,6 +10,7 @@
 import { SYNC_PUSH_MAX_BYTES } from '../constants';
 import type { DeletionRecord, HeldBackItem, Note, NoteVersion, SavedSearch, SealedItem, SealedKind, UnverifiedItem } from '../types';
 import { flushBeforeSync } from '../utils/pendingSave';
+import { storedTokens } from './chain';
 import { STORES } from './db';
 import { applyNote, deletionsToHold } from './sealedNotes';
 import { prepareChange } from './recordChange';
@@ -367,7 +368,7 @@ async function deletionAccepted(run: SealedRun, kind: 'note' | 'search', id: str
         await clearRecordsIn(tx, kind, id);
         if (item) {
           // An import brought it back meanwhile, on top of the deletion
-          if (!needsPush(item) || !item.hashChain?.includes(token)) return;
+          if (!needsPush(item) || !storedTokens(item.hashChain).includes(token)) return;
           if (kind === 'note') await putNote(tx, { ...item as Note, serverHash: token });
           else await putSearch(tx, { ...item as SavedSearch, serverHash: token });
         } else if (isSame) {

@@ -21,7 +21,7 @@ import { cryptoService } from './crypto';
 import { getDB, STORES } from './db';
 import { requireMasterKey } from './keyManager';
 import { noteService } from './noteService';
-import { legacyDate } from './sealedBody';
+import { isToken, legacyDate } from './sealedBody';
 import { deriveSyncKeys, legacyToken } from './sealedFormat';
 import { join } from './sealedJoin';
 import { savedSearchRepository } from './savedSearchRepository';
@@ -594,6 +594,80 @@ describe('files and versions', () => {
     const old = async (number: number, name: string) => ({ ...await oldNote(1), content: await encrypt('as it was'), versionKey: `${ID(1)}:${number}`, noteId: ID(1), version: number, contentHash: hash(name), syncedAt: EARLIER, reason: 'sync' }) as unknown as NoteVersion;
     await joined({ notes: [await oldNote(1)], versions: [await old(1, 'older'), await old(2, 'later')] });
     expect(pushes(vault)).toEqual([[`version ${ID(1)}:2`]]);
+  });
+});
+
+describe('a damaged row', () => {
+  const chains: [string, unknown][] = [['a text', 'abc'], ['an object', {}], ['a list with holes', [null, 3, hash('note 1')]]];
+  const lists: [string, unknown][] = [['a hole', [null]], ['a hole beside a file', [null, { id: ID(41), filename: 'x', mimeType: 'text/plain', size: 5, data: ID(41) }]], ['a text', 'abc'], ['an object', {}]];
+  const unsent = { needsSync: true, serverHash: hash('note 1') };
+
+  /** Whatever is damaged of note 1 and search 5, the rest goes up, now and later */
+  async function restGoesOn(over: Record<string, unknown>, isNewerThere: boolean): Promise<void> {
+    const searchOver = 'attachments' in over ? {} : over;
+    if (isNewerThere) {
+      const file = { id: ID(41), filename: 'a.txt', mimeType: 'text/plain', size: 5, extra: {} };
+      await there(1, [token('newer'), hash('note 1')], { attachments: [file] });
+      plant(await sealed(vault.keys, searchBody({ id: ID(5), name: 'theirs 5', hashChain: [token('newer'), hash('search 5')] })));
+    }
+    await joined({
+      notes: [{ ...await oldNote(1), ...over } as Note, await oldNote(2), await oldNote(3, { needsSync: true })],
+      searches: [{ ...await oldSearch(5, { contentHash: hash('search 5') }), ...searchOver } as SavedSearch, await oldSearch(6)],
+    });
+    expect([await theirText(2), await theirText(3), (await serverBody<'search'>(vault, 'search', ID(6)))?.name]).toEqual(['text 2', 'text 3', 'search 6']);
+    await noteService.updateNote(ID(2), { content: 'typed' });
+    expect((await syncSealed(vault.account)).stopped).toBeUndefined();
+    expect(await theirText(2)).toBe('typed');
+  }
+
+  describe.each(chains)('whose chain is %s', (_, hashChain) => {
+    it.each([['clean', {}], ['unsent', unsent]])('counts as without one: %s', async (_state, marks) => {
+      await restGoesOn({ hashChain, ...marks }, false);
+      expect([await theirText(1), (await serverBody<'search'>(vault, 'search', ID(5)))!.name]).toEqual(['text 1', 'search 5']);
+      expect((await serverBody(vault, 'note', ID(1)))!.hashChain.every(entry => isToken(entry))).toBe(true);
+    });
+    it.each([['clean', {}, 'theirs 1'], ['unsent', unsent, 'text 1']])('so what the account has of it counts: %s', async (_state, marks, text) => {
+      await restGoesOn({ hashChain, ...marks }, true);
+      expect(await textOf(1)).toBe(text);
+      expect(await isWaiting(1)).toBe(text === 'text 1');
+    });
+  });
+
+  describe.each(lists)('whose list of files is %s', (_, attachments) => {
+    it.each([['clean', {}], ['unsent', unsent]])('is held back, and named: %s', async (_state, marks) => {
+      await restGoesOn({ attachments, ...marks }, false);
+      expect(vault.server.held(vault.account, 'note', ID(1))).toBeUndefined();
+      expect(await syncRepository.getHeldBack()).toEqual([expect.objectContaining({ kind: 'note', id: ID(1) })]);
+      expect(await textOf(1)).toBe('text 1');
+    });
+    it.each([['clean', {}, 'theirs 1'], ['unsent', unsent, 'text 1']])('stops nothing that the account has of it: %s', async (_state, marks, text) => {
+      await restGoesOn({ attachments, ...marks }, true);
+      expect(await textOf(1)).toBe(text);
+    });
+    it('goes into the history if the account has another', async () => {
+      await there(1, [token('another')]);
+      const version = { ...await oldNote(1), versionKey: `${ID(1)}:1`, noteId: ID(1), contentHash: hash('older'), syncedAt: EARLIER, reason: 'sync' } as unknown as NoteVersion;
+      await joined({ notes: [{ ...await oldNote(1), attachments } as Note, await oldNote(2)], versions: [version] });
+      expect(await textOf(1)).toBe('theirs 1');
+      expect(await historyOf(1)).toContain('text 1');
+      expect(await theirText(2)).toBe('text 2');
+    });
+    it('goes with a deletion', async () => {
+      await goneThere(1, [token('gone'), hash('note 1')]);
+      await joined({ notes: [{ ...await oldNote(1), attachments } as Note, await oldNote(2)] });
+      expect(await note(1)).toBeUndefined();
+      expect(await theirText(2)).toBe('text 2');
+    });
+    it('of an old version, or of the other side of a conflict, stops nothing either', async () => {
+      const version = { ...await oldNote(1), content: await encrypt('as it was'), versionKey: `${ID(1)}:1`, noteId: ID(1), contentHash: hash('older'), syncedAt: EARLIER, reason: 'sync', attachments } as unknown as NoteVersion;
+      await there(7, [token('newer'), hash('base')]);
+      await joined({
+        notes: [await oldNote(1), await oldNote(2), await oldNote(4, { attachments: [{ id: ID(41), filename: await encrypt('a.txt'), mimeType: 'text/plain', size: 5, data: ID(41) }] }), await oldNote(6, inConflict), await oldNote(7, inConflict)],
+        versions: [version], states: [await oldConflict(6, { serverAttachments: attachments as never }), await oldConflict(7, { serverAttachments: attachments as never })],
+      });
+      expect([await theirText(1), await theirText(2), await theirText(6)]).toEqual(['text 1', 'text 2', 'text 6']);
+      expect(await isWaiting(7)).toBe(true);
+    });
   });
 });
 
