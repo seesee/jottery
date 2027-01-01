@@ -172,6 +172,11 @@ export async function moveIn(tx: MoveTransaction): Promise<MoveRecord | undefine
 /** Start another move, or a first key: what was known of the one before goes */
 export async function startMoveIn(tx: MoveTransaction, record: MoveRecord): Promise<void> {
   await tx.objectStore(STORES.SEALED_MOVE).clear();
+  await putMoveIn(tx, record);
+}
+
+/** Change what is known of the move that is under way */
+export async function putMoveIn(tx: MoveTransaction, record: MoveRecord): Promise<void> {
   await tx.objectStore(STORES.SEALED_MOVE).put(record, MOVE_KEY);
 }
 

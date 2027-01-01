@@ -126,6 +126,8 @@ export interface MoveRecord {
   generation: number;
   keyId: string;
   purpose: 'firstKey' | 'upgrade' | 'replaceKey';
+  /** Hashes of this key as it was wrapped for the server, like a joined device's. Each is stored before that is sent */
+  ownKeys?: string[];
   /** The server's name for the move. A first key needs none */
   moveId?: string;
   /** Opaque position in the copy that is moved */

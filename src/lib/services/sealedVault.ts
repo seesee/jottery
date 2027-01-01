@@ -22,7 +22,7 @@ import { deriveSyncKeys, generateSyncKey, SealedDataError, unwrapSyncKey, wrapSy
 import { situation as situationOf, type Situation } from './sealedJoinRules';
 import { SyncStopped, type StopReason } from './sealedRun';
 import {
-  connectedIn, deviceIn, moveIn, putDeviceIn, seeIn, startMoveIn, storedKeyOf, syncRepository, type Connection,
+  connectedIn, deviceIn, moveIn, putDeviceIn, putMoveIn, seeIn, startMoveIn, storedKeyOf, syncRepository, type Connection,
 } from './syncRepository';
 
 // ---------------------------------------------------------------- The account that is asked about
@@ -135,26 +135,41 @@ export async function checkVault(run: Asker): Promise<void> {
   if (situation !== 'current') throw new SyncStopped(STOPS[situation]);
 }
 
-/** Whether a vault's key opens with a password. It takes as long as an unlock */
-async function opensWith(wrappedKey: string, password: string, userId: string, generation: number): Promise<boolean> {
+/** Whether a password opens a wrapped key, and what is in it is the key of that name. It takes as long as an unlock */
+async function opensWith(
+  { wrappedKey, generation, keyId }: { wrappedKey: string; generation: number; keyId: string }, password: string, userId: string
+): Promise<boolean> {
   try {
-    await unwrapSyncKey(wrappedKey, password, userId, generation);
-    return true;
+    const syncKey = await unwrapSyncKey(wrappedKey, password, userId, generation);
+    return (await deriveSyncKeys(syncKey)).keyId === keyId;
   } catch (error) {
     if (error instanceof SealedDataError) return false;
     throw error;
   }
 }
 
+/** A hash will do to know a key again, and can't be opened with a password that somebody has given up */
+const hashOf = async (wrappedKey: string): Promise<string> =>
+  arrayBufferToBase64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(wrappedKey)));
+
+/** So many changes of the password can be made before the server answers the first */
+const MAX_OWN_KEYS = 20;
+
+const withOwnKey = (ownKeys: string[] | undefined, hash: string): string[] => [...ownKeys ?? [], hash].slice(-MAX_OWN_KEYS);
+
 /** So often something else may be written in between before the server is taken to make no sense */
 const MAX_TRIES = 5;
 
 // ---------------------------------------------------------------- The first key
 
-/** With the key, for this device to join with; or, if the account isn't empty, what it is */
+/**
+ * With the key, for this device to join with; or, if the account isn't empty, what it is.
+ * `needsPassword`: it has the key that this device made, but another device has joined with it
+ * and given it another password, which this one has to be told to join
+ */
 export type FirstKey =
   | { isStored: true; syncKey: Uint8Array; generation: number; keyId: string; keyUpdatedAt: string }
-  | { isStored: false; situation: Situation };
+  | { isStored: false; situation: Situation; needsPassword?: true };
 
 /**
  * Give an empty account its first key. If this is done again after it was stopped anywhere, it
@@ -172,11 +187,11 @@ export async function putFirstKey(password: string): Promise<FirstKey> {
 
   const { generation: emptied } = found.vault;
   const generation = found.highestGeneration > emptied ? found.highestGeneration + 1 : Math.max(emptied, 1);
-  const { syncKey, record: { keyId } } = await pendingFirstKey(asker, generation);
-  const wrappedKey = await wrapSyncKey(syncKey, password, userId, generation);
+  const made = await pendingFirstKey(asker, generation);
+  const { syncKey, record: { keyId } } = made;
   let keyUpdatedAt: string;
   try {
-    ({ keyUpdatedAt } = await putVaultKey(asker.server, { generation, keyId, wrappedKey }, { replace: false }));
+    keyUpdatedAt = await sendFirstKey({ ...asker, userId }, password, made, { replace: false });
   } catch (error) {
     if (!(error instanceof SealedSyncError)) throw error;
     // Whatever the answer was, or if there was none, the vault says whether it is there
@@ -188,22 +203,40 @@ export async function putFirstKey(password: string): Promise<FirstKey> {
   return { isStored: true, syncKey, generation, keyId, keyUpdatedAt };
 }
 
+/** Wrap it and send it. What is sent is known as this device's before that, as the reply can be lost */
+async function sendFirstKey(
+  asker: Asker & { userId: string }, password: string, { syncKey, record }: PendingKey, condition: KeyCondition
+): Promise<string> {
+  const { generation, keyId, wrappedPendingKey } = record;
+  const wrappedKey = await wrapSyncKey(syncKey, password, asker.userId, generation);
+  const hash = await hashOf(wrappedKey);
+  await storeFor(asker, async tx => {
+    const now = await moveIn(tx);
+    if (now?.wrappedPendingKey !== wrappedPendingKey) throw new SealedSyncError('key_changed'); // by another tab
+    await putMoveIn(tx, { ...now, ownKeys: withOwnKey(now.ownKeys, hash) });
+  });
+  return (await putVaultKey(asker.server, { generation, keyId, wrappedKey }, condition)).keyUpdatedAt;
+}
+
 /**
  * The first key that this device made, if the vault has it by now. It was sent under the password
- * of then, so the server is given it under this one if it doesn't open with that.
+ * of then, so the server is given it under this one if it doesn't open with that. But only in
+ * place of what this device sent: anything else is from a device that has joined with it, and
+ * that one's password counts.
  */
 async function own(asker: Asker & { userId: string }, password: string, found: AccountSituation): Promise<FirstKey> {
   const { userId } = asker;
   for (let tries = 1, now = found; ; tries++) {
     const made = now.situation === 'committed' ? await syncRepository.openMove() : null;
     if (made?.record.purpose !== 'firstKey' || now.vault?.state !== 'ready') return { isStored: false, situation: now.situation };
-    const { syncKey, record: { generation, keyId } } = made;
+    const { syncKey, record: { generation, keyId, ownKeys } } = made;
+    const { wrappedKey } = now.vault;
     let { keyUpdatedAt } = now.vault;
 
-    if (!await opensWith(now.vault.wrappedKey, password, userId, generation)) {
-      const wrappedKey = await wrapSyncKey(syncKey, password, userId, generation);
+    if (!await opensWith({ wrappedKey, generation, keyId }, password, userId)) {
+      if (!ownKeys?.includes(await hashOf(wrappedKey))) return { isStored: false, situation: now.situation, needsPassword: true };
       try {
-        ({ keyUpdatedAt } = await putVaultKey(asker.server, { generation, keyId, wrappedKey }, { ifUpdatedAt: keyUpdatedAt }));
+        keyUpdatedAt = await sendFirstKey(asker, password, made, { ifUpdatedAt: keyUpdatedAt });
       } catch (error) {
         if (!(error instanceof SealedSyncError) || tries === MAX_TRIES) throw error;
         now = await readSituation(asker);
@@ -215,8 +248,13 @@ async function own(asker: Asker & { userId: string }, password: string, found: A
   }
 }
 
+interface PendingKey {
+  record: MoveRecord;
+  syncKey: Uint8Array;
+}
+
 /** The key to send, once it is stored here: one from before, if it was for this generation, as that may still arrive */
-async function pendingFirstKey(asker: Asker, generation: number): Promise<{ record: MoveRecord; syncKey: Uint8Array }> {
+async function pendingFirstKey(asker: Asker, generation: number): Promise<PendingKey> {
   const fits = (record: MoveRecord) => record.purpose === 'firstKey' && record.generation === generation;
   const before = await syncRepository.getMove();
   const held = await syncRepository.openMove().catch((error: unknown) => {
@@ -274,19 +312,12 @@ export async function wrapForServer(password: string, replaces?: KeyCondition): 
 
 type OweTransaction = Pick<IDBPTransaction<JotteryDB, ['sealed_sync'], 'readwrite'>, 'objectStore'>;
 
-/** A hash will do to know a key again, and can't be opened with a password that somebody has given up */
-const hashOf = async (wrappedKey: string): Promise<string> =>
-  arrayBufferToBase64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(wrappedKey)));
-
-/** So many changes of the password can be made before the server answers the first */
-const MAX_OWN_KEYS = 20;
-
 function owing(device: SealedDevice, wrappedKey: string, hash: string, replaces?: KeyCondition): SealedDevice {
   // One that is owed already goes by what was there before it. What was seen since may be another device's
   const seen = (device.owedKey ?? device).keyUpdatedAt;
   const time = replaces ? ('ifUpdatedAt' in replaces ? replaces.ifUpdatedAt : undefined) : seen;
   const owedKey: OwedKey = { wrappedKey, ...(time !== undefined && { keyUpdatedAt: time }) };
-  return { ...device, owedKey, ownKeys: [...device.ownKeys ?? [], hash].slice(-MAX_OWN_KEYS) };
+  return { ...device, owedKey, ownKeys: withOwnKey(device.ownKeys, hash) };
 }
 
 const withoutOwed = ({ owedKey: _owed, ...device }: SealedDevice): SealedDevice => device;
@@ -347,8 +378,10 @@ export async function sendOwedKey(from?: Asker, password?: string): Promise<KeyS
     const hash = await hashOf(written);
     const isSame = written === wrappedKey || (password !== undefined && userId !== undefined && !ownKeys?.includes(hash)
       // Both, as what is owed may be for a later password by now
-      && await opensWith(written, password, userId, generation) && await opensWith(wrappedKey, password, userId, generation));
-    if (refusal.reason === 'vault_changed' && !isSame) throw refusal; // but it hasn't
+      && await opensWith({ wrappedKey: written, generation, keyId }, password, userId)
+      && await opensWith({ wrappedKey, generation, keyId }, password, userId));
+    // But it hasn't. This is no reason for the notes to wait
+    if (refusal.reason === 'vault_changed' && !isSame) throw new SealedSyncError('unexpected');
     await changeDevice(asker, device => {
       if (isSame || device.ownKeys?.includes(hash)) return inStep(device, vault.keyUpdatedAt, owedKey, isSame);
       return device.owedKey?.wrappedKey === wrappedKey ? { ...withoutOwed(device), passwordChangedElsewhere: true } : device;
@@ -382,20 +415,37 @@ export async function rewrapSyncKey(password: string, condition: { ifUpdatedAt: 
 /**
  * Find out whether the server's key opens with this vault's password, which only whoever has it
  * at hand can, such as an unlock. What is owed is sent first. The answer is remembered.
+ *
+ * A server that was put back to an older key of this device's own is given it under this password
+ * again. If the password was changed since in another tab, this says nothing about the one of now.
  * @throws As `sendOwedKey`, and SyncStopped if the account isn't the one that this device has joined
  */
 export async function checkServerPassword(password: string): Promise<KeyStanding> {
   const { userId, ...asker } = await ownConnection();
   if (asker.joining === undefined || !userId) throw new SyncStopped('left');
+  const { device: { ownKeys: known = [] } } = await heldBy(asker);
   await sendOwedKey(asker, password);
   const { situation, vault } = await readSituation(asker);
   if (situation !== 'current') throw new SyncStopped(STOPS[situation]);
   if (vault?.state !== 'ready') throw new SyncStopped('unreadableReply');
-  const opens = await opensWith(vault.wrappedKey, password, userId, vault.generation);
+  const hash = await hashOf(vault.wrappedKey);
+  const opens = await opensWith(vault, password, userId);
+  const isStill = (device: SealedDevice) => device.owedKey === undefined && device.keyUpdatedAt === vault.keyUpdatedAt;
+
+  if (!opens && known.slice(0, -1).includes(hash)) {
+    const owe = await wrapForServer(password, { ifUpdatedAt: vault.keyUpdatedAt });
+    await storeFor(asker, async tx => {
+      const device = await deviceIn(tx);
+      // A change of the password since is of a later one than this
+      if (device && isStill(device) && device.ownKeys?.at(-1) === known.at(-1)) await owe(tx);
+    });
+    return sendOwedKey(asker, password);
+  }
+
   const { passwordChangedElsewhere } = await changeDevice(asker, device => {
-    const isLater = device.owedKey !== undefined || device.keyUpdatedAt !== vault.keyUpdatedAt; // than what was looked at
-    if (isLater || opens !== !!device.passwordChangedElsewhere) return device;
-    return opens ? withoutMark(device) : { ...device, passwordChangedElsewhere: true };
+    const isOurs = opens || device.ownKeys?.at(-1) === hash; // the newest, so this password is an older one
+    if (!isStill(device) || isOurs !== !!device.passwordChangedElsewhere) return device;
+    return isOurs ? withoutMark(device) : { ...device, passwordChangedElsewhere: true };
   });
   return passwordChangedElsewhere ? 'changedElsewhere' : 'inStep';
 }

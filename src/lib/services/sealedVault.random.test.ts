@@ -1,0 +1,153 @@
+/**
+ * Changes of the password in random orders: with requests and replies that are lost, the app
+ * stopped, other devices, a server that is put back, and two or three things at once. In the end
+ * the server's key opens with the password that this device was given last, unless another device
+ * wrote it, and then a look with the password says so.
+ *
+ * More orders: `SEEDS=5000 FROM=1 npx vitest run sealedVault.random`. One that fails names its seed.
+ */
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+import type { FakeRequest } from '../../test/fakeSealedServer';
+import { closeVault, joinedVault, type JoinedVault } from '../../test/sealedVault';
+import { KEY_ID, SYNC_KEY } from '../../test/secrets';
+import { STORES, writeTogether } from './db';
+import type * as Format from './sealedFormat';
+import { checkServerPassword, readSituation, sendOwedKey, wrapForServer } from './sealedVault';
+import { syncRepository } from './syncRepository';
+
+interface Wrapped { password: string; n: number }
+
+// Wrapping takes half a second by design. Here it is cheap, and says what it opens with
+vi.mock('./sealedFormat', async original => {
+  const real = await original<typeof Format>();
+  let n = 0;
+  return {
+    ...real,
+    wrapSyncKey: async (_key: Uint8Array, password: string) => JSON.stringify({ password, n: ++n }),
+    unwrapSyncKey: async (text: string, password: string) => {
+      if ((JSON.parse(text) as Wrapped).password !== password) throw new real.SealedDataError('wrongPassword', 'no');
+      return SYNC_KEY;
+    },
+  };
+});
+
+const SEEDS = Number(process.env.SEEDS ?? 150);
+const FROM = Number(process.env.FROM ?? 1);
+
+let vault: JoinedVault;
+beforeEach(async () => { vault = await joinedVault(); });
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await closeVault();
+});
+
+/** mulberry32 */
+function randomFrom(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state + 0x6D2B79F5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
+  };
+}
+
+async function play(seed: number, { isAtOnce, knowsTime }: { isAtOnce: boolean; knowsTime: boolean }): Promise<void> {
+  const random = randomFrom(seed);
+  const pick = (count: number) => Math.floor(random() * count);
+  const { server, account } = vault;
+  const theirs = () => server.vaultOf(account);
+  const passwordThere = () => (JSON.parse(theirs().wrappedKey) as Wrapped).password;
+  const log: string[] = [];
+  let count = 0;
+  let password = 'at first';
+  let isOfAnother = true;
+  /** To a key that this device had sent before its newest. A sync can't tell without the password */
+  let isPutBack = false;
+  /** What this device has had there, for a server that is put back */
+  const before: { wrappedKey: string; keyUpdatedAt: string }[] = [];
+  const put = (wrappedKey: string, keyUpdatedAt: string) => Object.assign(theirs(), { wrappedKey, keyUpdatedAt });
+  const moment = async () => { for (let n = isAtOnce ? pick(12) : 0; n > 0; n--) await new Promise(resolve => setImmediate(resolve)); };
+
+  server.before = server.after = undefined;
+  Object.assign(theirs(), { state: 'ready', generation: 1, keyId: KEY_ID });
+  put(JSON.stringify({ password, n: 0 }), `start ${seed}`);
+  await syncRepository.join(SYNC_KEY, 1, KEY_ID, knowsTime ? theirs().keyUpdatedAt : undefined);
+
+  const isPut = ({ method }: FakeRequest) => method === 'PUT';
+  server.before = async request => {
+    await moment();
+    const chance = random();
+    if (chance < 0.12) { log.push(`unsent ${request.method}`); throw new TypeError('offline'); }
+    if (chance < 0.15 && isPut(request)) { log.push('vault_changed'); return new Response('{"code":"vault_changed"}', { status: 409 }); }
+    return undefined;
+  };
+  server.after = async request => {
+    const { wrappedKey, keyUpdatedAt } = theirs();
+    if (isPut(request) && (request.body as { wrappedKey: string }).wrappedKey === wrappedKey) {
+      isOfAnother = isPutBack = false;
+      before.push({ wrappedKey, keyUpdatedAt });
+      log.push(`has ${passwordThere()}`);
+    }
+    await moment();
+    if (random() < 0.12) { log.push(`unheard ${request.method}`); throw new TypeError('lost'); }
+    return undefined;
+  };
+
+  const steps: Record<string, () => Promise<unknown>> = {
+    change: async () => {
+      const next = `mine ${++count}`;
+      for (let isStored = false; !isStored;) {
+        const owe = await wrapForServer(next);
+        isStored = await writeTogether([STORES.ENCRYPTION, STORES.SEALED_SYNC], async tx => {
+          const isOwed = await owe(tx);
+          if (isOwed) password = next;
+          return isOwed;
+        });
+      }
+      return random() < 0.2 ? 'and the app stops' : sendOwedKey(undefined, next);
+    },
+    elsewhere: async () => {
+      const next = random() < 0.4 ? password : `theirs ${++count}`;
+      isOfAnother = true;
+      isPutBack = false;
+      put(JSON.stringify({ password: next, n: -++count }), `elsewhere ${count}`);
+      return next;
+    },
+    putBack: async () => {
+      if (before.length === 0) return undefined;
+      const { wrappedKey, keyUpdatedAt } = before[pick(before.length)];
+      isOfAnother = false;
+      isPutBack = true;
+      put(wrappedKey, keyUpdatedAt);
+      return passwordThere();
+    },
+    sync: async () => { await readSituation(); return sendOwedKey(); },
+    check: () => checkServerPassword(password),
+  };
+  const names = ['change', 'change', 'elsewhere', 'putBack', 'sync', 'sync', 'check'];
+  const step = async () => {
+    const name = names[pick(names.length)];
+    log.push(name);
+    log.push(`${name}: ${await steps[name]().catch((error: { reason?: string }) => error.reason ?? error)}`);
+  };
+  for (let n = 0; n < 7; n++) await Promise.all(Array.from({ length: isAtOnce ? 2 + pick(2) : 1 }, step));
+
+  server.before = server.after = undefined;
+  await readSituation();
+  const standing = await sendOwedKey();
+  const story = `seed ${seed}: ${log.join(' | ')}`;
+  if (!isOfAnother && !isPutBack) expect({ standing, opens: passwordThere() === password }, story).toEqual({ standing: 'inStep', opens: true });
+  // Whoever has the password at hand finds out in any case, and puts right what is this device's own
+  const answer = await checkServerPassword(password);
+  const opens = passwordThere() === password;
+  expect(answer, story).toBe(opens ? 'inStep' : 'changedElsewhere');
+  if (!isOfAnother) expect(opens, story).toBe(true);
+}
+
+it.each([
+  { isAtOnce: false, knowsTime: true }, { isAtOnce: false, knowsTime: false }, { isAtOnce: true, knowsTime: true }, { isAtOnce: true, knowsTime: false },
+])('the server\'s key opens with the last password, or that is known: %j', async how => {
+  for (let seed = FROM; seed < FROM + SEEDS; seed++) await play(seed, how);
+}, 600_000);

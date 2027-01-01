@@ -257,12 +257,12 @@ describe('a first key', () => {
   });
   const opensWith = (password: string) => unwrapSyncKey(theirs().wrappedKey, password, OTHER_USER, theirs().generation);
   /** The server takes the key, and the app is closed before it hears */
-  const sentUnheard = async () => {
+  const sentUnheard = async (password = PASSWORD) => {
     vault.server.after = async request => {
       if (isKeyPut(request)) vault.server.before = async () => lost();
       return isKeyPut(request) ? lost() : undefined;
     };
-    expect(await reasonOf(putFirstKey(PASSWORD))).toBe('offline');
+    expect(await reasonOf(putFirstKey(password))).toBe('offline');
     vault.server.after = vault.server.before = undefined;
     closeDB();
     await initDB();
@@ -319,7 +319,9 @@ describe('a first key', () => {
     };
     const made = await putFirstKey(PASSWORD);
     expect(held).toMatchObject({ purpose: 'firstKey', generation: 1, keyId: (made as { keyId: string }).keyId });
-    expect(Object.keys(held as object).sort()).toEqual(['generation', 'keyId', 'purpose', 'wrappedPendingKey']);
+    expect(Object.keys(held as object).sort()).toEqual(['generation', 'keyId', 'ownKeys', 'purpose', 'wrappedPendingKey']);
+    // What was sent is known again by its hash, and nothing can be opened with that
+    expect(JSON.stringify(held)).not.toContain((JSON.parse(theirs().wrappedKey) as { ciphertext: string }).ciphertext);
   });
 
   it('whose reply is lost is found in the vault', async () => {
@@ -359,15 +361,52 @@ describe('a first key', () => {
     expect(await opensWith(OTHER_PASSWORD)).toEqual(made.syncKey);
   });
 
-  it.each<[string, () => unknown]>([
-    ['its reply is lost too', () => { vault.server.after = async request => { if (isKeyPut(request)) { vault.server.after = undefined; lost(); } return undefined; }; }],
-    ['something else was written just before', () => { vault.server.before = async request => { if (isKeyPut(request)) { anotherPassword(); vault.server.before = undefined; } return undefined; }; }],
-  ])('that is found there later opens with the password of now, even if %s', async (_what, arrange) => {
+  it('that is found there later opens with the password of now, even if its reply is lost too', async () => {
     await sentUnheard();
-    arrange();
+    vault.server.after = async request => { if (isKeyPut(request)) { vault.server.after = undefined; lost(); } return undefined; };
     const made = await putFirstKey(OTHER_PASSWORD);
     expect(made).toMatchObject({ isStored: true, keyUpdatedAt: theirs().keyUpdatedAt });
     expect(await opensWith(OTHER_PASSWORD)).toEqual((made as { syncKey: Uint8Array }).syncKey);
+  });
+
+  it('that was wrapped again unheard too is still this device\'s, for a third password', async () => {
+    await sentUnheard();
+    await sentUnheard(OTHER_PASSWORD);
+    await opensWith(OTHER_PASSWORD);
+    const made = await putFirstKey(THIRD_PASSWORD);
+    expect(made).toMatchObject({ isStored: true });
+    expect(await opensWith(THIRD_PASSWORD)).toEqual((made as { syncKey: Uint8Array }).syncKey);
+  });
+
+  /** One that opened it with the first password, joined, and was given another since */
+  const changedElsewhere = async () => {
+    const syncKey = await opensWith(PASSWORD);
+    Object.assign(theirs(), { wrappedKey: await wrapSyncKey(syncKey, THIRD_PASSWORD, OTHER_USER, 1), keyUpdatedAt: 'later' });
+  };
+
+  it('that another device has joined with and changed the password of is left as that, and this one needs it', async () => {
+    await sentUnheard();
+    await changedElsewhere();
+    for (const password of [PASSWORD, OTHER_PASSWORD]) {
+      expect(await putFirstKey(password)).toEqual({ isStored: false, situation: 'committed', needsPassword: true });
+    }
+    expect(keyPuts()).toEqual([]);
+    const made = await putFirstKey(THIRD_PASSWORD);
+    expect(made).toMatchObject({ isStored: true, keyUpdatedAt: 'later' });
+    expect(await opensWith(THIRD_PASSWORD)).toEqual((made as { syncKey: Uint8Array }).syncKey);
+  });
+
+  it('is left to another device\'s password too if that came just before this one\'s', async () => {
+    await sentUnheard();
+    vault.server.before = async request => { if (isKeyPut(request)) { vault.server.before = undefined; await changedElsewhere(); } return undefined; };
+    expect(await putFirstKey(OTHER_PASSWORD)).toEqual({ isStored: false, situation: 'committed', needsPassword: true });
+    await opensWith(THIRD_PASSWORD);
+  });
+
+  it('isn\'t there if the text under its name holds another', async () => {
+    await sentUnheard();
+    theirs().wrappedKey = await wrapSyncKey(OTHER_SYNC_KEY, PASSWORD, OTHER_USER, 1);
+    expect(await putFirstKey(PASSWORD)).toEqual({ isStored: false, situation: 'committed', needsPassword: true });
   });
 
   it('that is found there later, and can\'t be given the password of now, isn\'t called stored', async () => {
@@ -679,6 +718,60 @@ describe('a change of the password, once joined', () => {
     await isInStep();
   });
 
+  it('that a server refuses for its vault, and has the same one, holds up nothing else', async () => {
+    vault.server.before = async request => isKeyPut(request) ? new Response('{"code":"vault_changed"}', { status: 409 }) : undefined;
+    await changePassword(PASSWORD, OTHER_PASSWORD);
+    for (let n = 0; n < 2; n++) {
+      await noteService.createNote('a note');
+      expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'unreadableReply', hasPulled: true, pushed: 1 });
+      expect((await device()).owedKey).toBeDefined();
+    }
+  });
+
+  /** The server has an older key of this device's own again */
+  const putBack = async () => {
+    await changePassword(PASSWORD, OTHER_PASSWORD);
+    const { wrappedKey, keyUpdatedAt } = theirs();
+    await changePassword(OTHER_PASSWORD, THIRD_PASSWORD);
+    return () => Object.assign(theirs(), { wrappedKey, keyUpdatedAt });
+  };
+
+  it('is sent again by a look with the password, if the server was put back to one from before it', async () => {
+    (await putBack())();
+    vault.server.requests = [];
+    expect(await checkServerPassword(THIRD_PASSWORD)).toBe('inStep');
+    expect(keyPuts()).toHaveLength(1);
+    await opensWith(THIRD_PASSWORD);
+    await isInStep();
+  });
+
+  it('isn\'t undone by a look with the password from before, at a server that was put back', async () => {
+    const put = await putBack();
+    put();
+    vault.server.after = async ({ path }) => {
+      if (path !== '/api/v2/vault') return undefined;
+      vault.server.after = undefined;
+      offline();
+      await changePassword(THIRD_PASSWORD, PASSWORD);
+      online();
+      return undefined;
+    };
+    await checkServerPassword(THIRD_PASSWORD);
+    await opensWith(PASSWORD);
+    await isInStep();
+  });
+
+  it('is still sent by a sync if the server was put back while it was owed', async () => {
+    const put = await putBack();
+    offline();
+    await changePassword(THIRD_PASSWORD, PASSWORD);
+    online();
+    put();
+    expect(await syncSealed(vault.account)).not.toHaveProperty('stopped');
+    await opensWith(PASSWORD);
+    await isInStep();
+  });
+
   it('is still owed to a server that was put back for a while', async () => {
     const before = { ...theirs() };
     Object.assign(theirs(), { state: 'legacy', generation: 0 });
@@ -810,6 +903,25 @@ describe('the server\'s key held against the vault\'s password', () => {
     await opening(OTHER_PASSWORD);
     expect(await checkServerPassword(PASSWORD)).toBe('changedElsewhere');
     expect(await isTold()).toBe(true);
+    expect(await checkServerPassword(PASSWORD)).toBe('changedElsewhere');
+  });
+
+  it('isn\'t called another device\'s because of a password that another tab has changed, before or meanwhile', async () => {
+    await opening(PASSWORD);
+    await readSituation();
+    vault.server.before = async ({ path }) => {
+      vault.server.before = undefined;
+      if (path === '/api/v2/vault') await changePassword(PASSWORD, OTHER_PASSWORD);
+      return undefined;
+    };
+    expect(await checkServerPassword(PASSWORD)).toBe('inStep');
+    expect(await checkServerPassword(PASSWORD)).toBe('inStep');
+    expect(await isTold()).toBe(false);
+    expect(await unwrapSyncKey(theirs().wrappedKey, OTHER_PASSWORD, USER, 1)).toEqual(SYNC_KEY);
+  });
+
+  it('is another device\'s if it opens, but holds another key', async () => {
+    Object.assign(theirs(), { wrappedKey: await wrapSyncKey(OTHER_SYNC_KEY, PASSWORD, USER, 1), keyUpdatedAt: 'later' });
     expect(await checkServerPassword(PASSWORD)).toBe('changedElsewhere');
   });
 
