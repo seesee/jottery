@@ -11,7 +11,7 @@ import { rewriteAttachmentReferences } from '../utils/attachmentMarkdown';
 import { getNoteTitle } from '../utils/noteTitle';
 import type { MoveTrouble, SealedItem, SealedKind } from '../types';
 import { cryptoService, decryptJSON } from './crypto';
-import { isUuid, type Body, type NoteBody, type VersionBody } from './sealedBody';
+import { isToken, isUuid, type Body, type NoteBody, type VersionBody } from './sealedBody';
 import {
   getBlob, getItem, getOldBlob, pullItems, pullOldPage, SealedSyncError, type SealedServer, type VaultRef,
 } from './sealedClient';
@@ -76,6 +76,8 @@ export interface ItemCopy {
   files: { from: string; to: string }[];
   /** For a version whose key names its number: one that says nothing of that */
   otherKey?: string;
+  /** Of a version: it had no hash, so the one in `body` was made under the key of this move */
+  lacksHash?: true;
 }
 
 export interface SourcePage {
@@ -464,7 +466,7 @@ export function legacySource(server: SealedServer, { oldKeys, knownFiles }: OldA
         const versionKey = /^\d{1,15}$/.test(number) ? `${to}:${number}` : otherKey;
         return { converted: await convertVersion({ ...opened, noteId: to, versionKey }, newKeys), files };
       });
-      return made && { ...made, otherKey };
+      return made && { ...made, otherKey, ...(!isToken(typeof fields.contentHash === 'string' ? fields.contentHash : '') && { lacksHash: true as const }) };
     };
     return {
       kind: 'version', id, noteId, isGone: false, files: filesOf(fields),

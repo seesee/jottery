@@ -7,7 +7,7 @@
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { agreeing, oldNote, oldWorld, openAccount, plantBad, plantMuch, plantOld, quickPasswords, rowsLeft, sealedWorld, type OldWorld } from '../../test/movingVault';
+import { agreeing, oldNote, oldVersion, oldWorld, openAccount, plantBad, plantMuch, plantOld, quickPasswords, rowsLeft, sealedWorld, wrappedOld, type OldWorld } from '../../test/movingVault';
 import { connect, oldNote as localNote, setPassword } from '../../test/oldVault';
 import { actAt, closeAt, points, reset, worthActingAt, type Point } from '../../test/points';
 import { closeVault, ID, noteBody, pushes, sealed, synced, type JoinedVault } from '../../test/sealedVault';
@@ -51,6 +51,8 @@ const arranged: Record<MovePurpose, () => Promise<JoinedVault>> = {
     await plantMuch(world);
     await plantBad(world);
     await getDB().put(STORES.NOTES, await localNote(7, { text: 'only here', needsSync: true }));
+    // Its token is made under the key of the move, which is another one on the device that takes over
+    await plantOld(world, { versions: [await oldVersion('my-note', 2, { contentHash: undefined })] });
     return world;
   },
   async replaceKey() {

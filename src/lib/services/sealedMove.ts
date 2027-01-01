@@ -1098,7 +1098,12 @@ async function keepCopy(run: Moving, source: SourceItem, versions: SourceItem[])
       .flatMap(({ name: of, copy: made }) => made ? [{ name: of, copy: made }] : []);
     const made = await noteFrom(body, held);
     const note = isBehind ? madeOver(held, made) : { ...made, needsSync: true };
-    const kept = await Promise.all(history.map(async version => ({ ...version, row: await versionFrom(version.copy.body as VersionBody) })));
+    const kept = await Promise.all(history.map(async version => {
+      const row = await versionFrom(version.copy.body as VersionBody);
+      // A device that takes the move over would make another under its own key, and the history would have the version twice.
+      // Without one, each makes the same once the account has its key
+      return { ...version, row: version.copy.lacksHash ? { ...row, contentHash: undefined } : row };
+    }));
     const files = new Map([copy, ...history.map(version => version.copy)].flatMap(each => each.files.map(({ from, to }) => [to, from])));
     const fetched: string[] = [];
     for (const [to, from] of files) if (await keepFile(run, from, to)) fetched.push(to);
@@ -1139,7 +1144,7 @@ async function keepVersion(tx: Pick<IDBPTransaction<JotteryDB, ['note_versions']
   const timeOf = ({ createdAt }: NoteVersion) => Date.parse(asTimestampString(createdAt));
   const held = await store.get(version.versionKey);
   if (!held) await store.put(version);
-  else if (held.contentHash !== version.contentHash && timeOf(held) !== timeOf(version) && !await store.getKey(otherKey)) await store.put({ ...version, versionKey: otherKey });
+  else if ((!version.contentHash || held.contentHash !== version.contentHash) && timeOf(held) !== timeOf(version) && !await store.getKey(otherKey)) await store.put({ ...version, versionKey: otherKey });
 }
 
 /** @returns Whether this vault has it now. The server can have lost it */
