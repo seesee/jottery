@@ -21,8 +21,9 @@ use rusqlite::Connection;
 
 pub use files::STORAGE_QUOTA;
 #[allow(unused_imports)] // Until the interface joins
-pub use join::{join, join_with, join_with_own_key, Joiner, JoinResult};
+pub use join::{in_turn, join, join_with, join_with_own_key, Joiner, JoinResult};
 pub use lock::{LOCK_SUFFIX, NOTE_LOCK_SUFFIX};
+pub use pull::items_at_most;
 use run::{stop_for, Run, SealedOutcome, Start, StopReason};
 #[cfg(test)]
 use run::SyncStopped;
@@ -49,7 +50,7 @@ fn enter(conn: &Connection, key: &AccountKey, local_key: &[u8; 32]) -> Result<()
     // The password may have been changed since the key opened
     let is_own_password = match &key.opened {
         OpenedWith::Own(envelope) => Envelope::now(conn)? == *envelope,
-        OpenedWith::Another => false,
+        OpenedWith::Another | OpenedWith::Unknown => false,
     };
     sealed.settle_password(&VaultRef { generation: key.generation, key_id: key.key_id.clone() }, is_own_password)
 }

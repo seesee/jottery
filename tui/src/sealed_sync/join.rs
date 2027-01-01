@@ -16,7 +16,8 @@ use chrono::{DateTime, Duration, Utc};
 use rusqlite::Connection;
 
 use super::run::{stop_for, Run, SealedOutcome, Start, StopReason, SyncStopped};
-use super::{enter, lock, notes, sync_alone};
+use super::lock::{self, SyncLock};
+use super::{enter, notes, sync_alone};
 use crate::crypto::sealed::{SealedDataError, SyncKeys};
 use crate::repository::joining::OldDeletionRow;
 use crate::repository::sealed::{ItemKind, SealedSyncRepository};
@@ -77,33 +78,54 @@ type OnPage<'p> = &'p mut dyn FnMut(usize, u64);
 /// the account's key is wrapped with. It needn't be this vault's.
 #[allow(dead_code)] // Until the interface joins
 pub fn join(joiner: &Joiner<'_>, password: Option<&str>, on_page: OnPage<'_>) -> JoinResult {
-    until_joined(joiner, on_page, |account, reading| enter_with_password(account, reading, password))
+    alone(joiner, |turn| in_turn::join(turn, joiner, password, on_page))
 }
 
 /// Join with a key that this device has just given the account. If the password has been changed since
 /// it was wrapped, the server is owed it under the new one.
 #[allow(dead_code)] // The same
 pub fn join_with(joiner: &Joiner<'_>, key: &AccountKey, on_page: OnPage<'_>) -> JoinResult {
-    until_joined(joiner, on_page, |account, reading| {
-        let Some(vault) = ready(reading) else {
-            return Ok(ControlFlow::Break(stopped_by(reading.situation)));
-        };
-        if vault != (key.generation, key.key_id.as_str()) {
-            return Ok(ControlFlow::Break(JoinResult::stopped_beside(StopReason::Moving, account.has_own_key(reading)?)));
-        }
-        begin(account, key)
-    })
+    alone(joiner, |turn| in_turn::join_with(turn, joiner, key, on_page))
 }
 
 /// Join with the key that this device made for the account, where the server has it under a password
 /// that nobody here knows. This vault keeps its own.
 #[allow(dead_code)] // The same
 pub fn join_with_own_key(joiner: &Joiner<'_>, on_page: OnPage<'_>) -> JoinResult {
-    until_joined(joiner, on_page, |account, reading| match account.own_key(reading)? {
-        Some(key) => begin(account, &key),
-        None if reading.situation == Situation::Committed => Ok(ControlFlow::Break(JoinResult::NeedsPassword { has_own_key: false, is_in: false })),
-        None => Ok(ControlFlow::Break(stopped_by(reading.situation))),
-    })
+    alone(joiner, |turn| in_turn::join_with_own_key(turn, joiner, on_page))
+}
+
+fn alone(joiner: &Joiner<'_>, join: impl FnOnce(&SyncLock) -> JoinResult) -> JoinResult {
+    lock::alone(joiner.conn).map_or(JoinResult::SyncIsRunning, |turn| join(&turn))
+}
+
+/// The same three for who has the lock of a sync already, as a move has
+pub mod in_turn {
+    use super::*;
+
+    pub fn join(_turn: &SyncLock, joiner: &Joiner<'_>, password: Option<&str>, on_page: OnPage<'_>) -> JoinResult {
+        until_joined(joiner, on_page, |account, reading| enter_with_password(account, reading, password))
+    }
+
+    pub fn join_with(_turn: &SyncLock, joiner: &Joiner<'_>, key: &AccountKey, on_page: OnPage<'_>) -> JoinResult {
+        until_joined(joiner, on_page, |account, reading| {
+            let Some(vault) = ready(reading) else {
+                return Ok(ControlFlow::Break(stopped_by(reading.situation)));
+            };
+            if vault != (key.generation, key.key_id.as_str()) {
+                return Ok(ControlFlow::Break(JoinResult::stopped_beside(StopReason::Moving, account.has_own_key(reading)?)));
+            }
+            begin(account, key)
+        })
+    }
+
+    pub fn join_with_own_key(_turn: &SyncLock, joiner: &Joiner<'_>, on_page: OnPage<'_>) -> JoinResult {
+        until_joined(joiner, on_page, |account, reading| match account.own_key(reading)? {
+            Some(key) => begin(account, &key),
+            None if reading.situation == Situation::Committed => Ok(ControlFlow::Break(JoinResult::NeedsPassword { has_own_key: false, is_in: false })),
+            None => Ok(ControlFlow::Break(stopped_by(reading.situation))),
+        })
+    }
 }
 
 // ---------------------------------------------------------------- Getting in
@@ -112,9 +134,6 @@ pub fn join_with_own_key(joiner: &Joiner<'_>, on_page: OnPage<'_>) -> JoinResult
 type Entered = Result<ControlFlow<JoinResult>>;
 
 fn until_joined(joiner: &Joiner<'_>, on_page: OnPage<'_>, enter_it: impl FnMut(&AccountVault<'_>, &Reading) -> Entered) -> JoinResult {
-    let Some(_alone) = lock::alone(joiner.conn) else {
-        return JoinResult::SyncIsRunning;
-    };
     let mut last = None;
     let result = try_joining(joiner, on_page, enter_it, &mut last).unwrap_or_else(|error| {
         let stop = stop_for(&error);

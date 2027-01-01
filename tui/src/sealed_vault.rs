@@ -24,7 +24,7 @@ use crate::sealed_sync::run::{pass, Point, StopReason, SyncStopped};
 use crate::ui::operations::sync::{credentials, SyncCancelled, SyncLink};
 
 /// The highest that every client can hold, and that a server takes
-const MAX_GENERATION: u64 = (1 << 53) - 1;
+pub const MAX_GENERATION: u64 = (1 << 53) - 1;
 
 /// How many times to send a key that is owed, if it changes meanwhile
 const KEY_WRITE_ATTEMPTS: usize = 3;
@@ -35,7 +35,7 @@ const WRAP_ATTEMPTS: usize = 3;
 // ---------------------------------------------------------------- What comes of it
 
 /// What the server said of the vault, and what that is to this device
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Reading {
     pub situation: Situation,
     /// None from a server without version 2
@@ -56,7 +56,7 @@ impl Envelope {
     }
 
     /// The one that `password` opens. None if it isn't this vault's password.
-    fn opened_by(conn: &Connection, password: &str, local_key: &[u8; 32]) -> Result<Option<Self>> {
+    pub fn opened_by(conn: &Connection, password: &str, local_key: &[u8; 32]) -> Result<Option<Self>> {
         if EncryptionRepository::new(conn).get()?.is_none() {
             return Ok(None);
         }
@@ -76,8 +76,10 @@ pub struct PasswordChanged;
 pub enum OpenedWith {
     /// This vault's, for as long as this is what unlocks it
     Own(Envelope),
-    /// Another one, which may be none that is known here
+    /// Another one, which opened it
     Another,
+    /// None that is known here
+    Unknown,
 }
 
 /// An account's key, for `sealed_sync::join`
@@ -161,7 +163,7 @@ pub fn reason_to_stop(situation: Situation) -> Option<StopReason> {
 // ---------------------------------------------------------------- The wrapped key
 
 /// Open a wrapped key, which has to hold the key that the vault names.
-fn open_wrapped(wrapped_key: &str, password: &str, user_id: &str, vault: &VaultRef) -> Result<Zeroizing<[u8; 32]>, SealedDataError> {
+pub fn open_wrapped(wrapped_key: &str, password: &str, user_id: &str, vault: &VaultRef) -> Result<Zeroizing<[u8; 32]>, SealedDataError> {
     let sync_key = unwrap_sync_key(wrapped_key, password, user_id, vault.generation)?;
     if SyncKeys::derive(&sync_key).key_id() != vault.key_id {
         return Err(SealedDataError::Unreadable);
@@ -270,10 +272,11 @@ pub fn owe_key(
 }
 
 /// A key wrapped with this vault's password, for sending it as often as that takes
-struct Wrapping {
-    vault: VaultRef,
-    wrapped_key: String,
-    envelope: Envelope,
+#[derive(Clone)]
+pub struct Wrapping {
+    pub vault: VaultRef,
+    pub wrapped_key: String,
+    pub envelope: Envelope,
 }
 
 // ---------------------------------------------------------------- The account
@@ -319,7 +322,7 @@ impl<'a> AccountVault<'a> {
         Ok(())
     }
 
-    fn read<T>(&self, read: impl FnOnce() -> Result<T>) -> Result<T> {
+    pub fn read<T>(&self, read: impl FnOnce() -> Result<T>) -> Result<T> {
         pass(Point::BeforeReading);
         if self.link.is_cancelled() {
             return Err(SyncCancelled.into());
@@ -327,6 +330,12 @@ impl<'a> AccountVault<'a> {
         let _transaction = Transaction::new_unchecked(self.conn, TransactionBehavior::Deferred).context("The vault can't be read")?;
         self.require_connection()?;
         read()
+    }
+
+    /// Nothing more is asked once syncing is switched off, or this device has left the account.
+    pub fn require_sync_on(&self) -> Result<()> {
+        let is_on = self.read(|| Ok(SyncRepository::new(self.conn).get_metadata()?.is_some_and(|metadata| metadata.sync_enabled)))?;
+        if is_on { Ok(()) } else { Err(SyncStopped::from(StopReason::Left).into()) }
     }
 
     pub fn store<T>(&self, store: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -341,7 +350,7 @@ impl<'a> AccountVault<'a> {
         stored
     }
 
-    fn user_id(&self) -> Result<String> {
+    pub fn user_id(&self) -> Result<String> {
         self.sealed().user_id()?.context("This device doesn't know which account it's connected to")
     }
 
@@ -482,7 +491,7 @@ impl<'a> AccountVault<'a> {
                 if matches!(&reading.vault, Some(vault) if vault.state == VaultState::Empty) {
                     return Err(error.into());
                 }
-                self.own_key_wrapped_once(reading, password, Some(made))
+                self.own_key_wrapped_once(reading, password, &mut Some(made))
             }
         }
     }
@@ -544,14 +553,14 @@ impl<'a> AccountVault<'a> {
     /// say that the password opens it. What this device wrapped with a password that has been changed
     /// since is wrapped anew. What another device wrapped is left alone: that one changed the
     /// password, and the vault's is needed.
-    #[allow(dead_code)] // The same, and for a move whose last reply was lost
     pub fn own_key_or_not(&self, reading: Reading, password: &str) -> Result<FirstKey> {
-        self.own_key_wrapped_once(reading, password, None)
+        self.own_key_wrapped_once(reading, password, &mut None)
     }
 
-    /// `made` is what this call has wrapped already. However often it's sent, it's one text: each
-    /// that is made takes the place of an earlier one among those that the device knows again.
-    fn own_key_wrapped_once(&self, mut reading: Reading, password: &str, mut made: Option<Wrapping>) -> Result<FirstKey> {
+    /// `made` is what the caller has wrapped already, and is given back with what this wraps. However
+    /// often that is sent, it's one text: each that is made takes the place of an earlier one among
+    /// those that the device knows again.
+    pub fn own_key_wrapped_once(&self, mut reading: Reading, password: &str, made: &mut Option<Wrapping>) -> Result<FirstKey> {
         let sealed = self.sealed();
         for _ in 0..KEY_WRITE_ATTEMPTS {
             let (Situation::Committed, Some(Vault { state: VaultState::Ready(key), generation, .. })) = (reading.situation, &reading.vault) else {
@@ -578,12 +587,13 @@ impl<'a> AccountVault<'a> {
                 None => {
                     // Another copy of the program may have changed the password, and wrapped the key with it
                     let Some(envelope) = Envelope::opened_by(self.conn, password, self.local_key)? else {
-                        return Ok(own_key(at, OpenedWith::Another));
+                        return Ok(own_key(at, OpenedWith::Unknown));
                     };
                     let wrapped_key = wrap_sync_key(&pending.sync_key, password, &user_id, vault.generation)?;
                     Wrapping { vault: vault.clone(), wrapped_key, envelope }
                 }
             };
+            *made = Some(wrapping.clone());
             let is_current = self.store(|| {
                 let is_current = Envelope::now(self.conn)? == wrapping.envelope;
                 if is_current {
@@ -594,7 +604,7 @@ impl<'a> AccountVault<'a> {
                 Ok(is_current)
             })?;
             if !is_current {
-                return Ok(own_key(at, OpenedWith::Another));
+                return Ok(own_key(at, OpenedWith::Unknown));
             }
             match self.client.put_key(&vault, &wrapping.wrapped_key, KeyCondition::Unchanged(&at)) {
                 Ok(at) => {
@@ -604,7 +614,6 @@ impl<'a> AccountVault<'a> {
                 Err(SealedSyncError::KeyChanged | SealedSyncError::VaultChanged) => reading = self.read_situation()?,
                 Err(error) => return Err(error.into()),
             }
-            made = Some(wrapping);
         }
         Err(SealedSyncError::KeyChanged.into())
     }
@@ -624,7 +633,7 @@ impl<'a> AccountVault<'a> {
             if !sealed.is_own_wrapping(&key.wrapped_key)? {
                 sealed.drop_owed_to(&vault)?;
             }
-            Ok(if sealed.is_last_wrapping(&vault, &key.wrapped_key)? { OpenedWith::Own(Envelope::now(self.conn)?) } else { OpenedWith::Another })
+            Ok(if sealed.is_last_wrapping(&vault, &key.wrapped_key)? { OpenedWith::Own(Envelope::now(self.conn)?) } else { OpenedWith::Unknown })
         })?;
         Ok(Some(AccountKey::of(pending.sync_key, *generation, Some(key.updated_at.clone()), opened)))
     }

@@ -429,6 +429,12 @@ impl SyncLink {
         self.cancelled.load(Ordering::SeqCst)
     }
 
+    /// The same, which the user's stop doesn't end: for a request of which it has to be known whether
+    /// it went through
+    pub(crate) fn that_is_not_stopped(&self) -> Self {
+        Self { gate: self.gate.clone(), refused_uploads: self.refused_uploads.clone(), ..Default::default() }
+    }
+
     pub(crate) fn refused_uploads(&self) -> MutexGuard<'_, Refusals> {
         self.refused_uploads.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }

@@ -31,8 +31,8 @@ const DAYS_BETWEEN_FULL_PULLS: i64 = 30;
 
 /// A server says at first how much is left. It may get more meanwhile, but a pull ends, whatever
 /// it says later.
-fn items_at_most(remaining: u64) -> u64 {
-    2 * remaining + 10_000
+pub fn items_at_most(remaining: u64) -> u64 {
+    remaining.saturating_mul(2).saturating_add(10_000)
 }
 
 /// Where a pull goes on from
