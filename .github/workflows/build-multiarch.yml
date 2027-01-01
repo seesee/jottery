@@ -131,6 +131,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: tui
+          save-if: ${{ github.ref == 'refs/heads/main' }}  # See rust-caches.yml
 
       - name: Build Linux TUI (all arches)
         run: |
@@ -173,6 +174,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: tui
+          save-if: ${{ github.ref == 'refs/heads/main' }}  # See rust-caches.yml
 
       - name: Install Rust targets
         working-directory: tui
@@ -216,6 +218,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: tui
+          save-if: ${{ github.ref == 'refs/heads/main' }}  # See rust-caches.yml
 
       # The same features as the Windows job in tui-tests.yml: change both together
       - name: Build Windows TUI
