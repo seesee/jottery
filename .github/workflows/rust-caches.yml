@@ -1,0 +1,31 @@
+name: Rust Caches
+
+# Compiled dependencies that every pull request starts from. Only runs on main
+# save them: a cache that a pull request saves is of no use to any other, and a
+# few of them, at some 2 GB each, pushed everything else out of the 10 GB that
+# GitHub keeps for a repository.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tui/Cargo.toml'
+      - 'tui/Cargo.lock'
+      - 'tui/rust-toolchain.toml'
+      - 'server/Cargo.toml'
+      - 'server/Cargo.lock'
+      - 'server/rust-toolchain.toml'
+      - '.github/workflows/tui-tests.yml'
+      - '.github/workflows/server-tests.yml'
+      - '.github/workflows/rust-caches.yml'
+  schedule:
+    - cron: '23 4 * * 1,4'  # GitHub deletes a cache that nothing used for a week
+  workflow_dispatch:  # Manual trigger
+
+permissions:
+  contents: read
+
+jobs:
+  tui:
+    uses: ./.github/workflows/tui-tests.yml
+  server:
+    uses: ./.github/workflows/server-tests.yml

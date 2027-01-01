@@ -57,8 +57,23 @@ jobs:
           persist-credentials: false
 
       # Package.resolved holds the package versions the app was tested with,
-      # so resolution must not move them.
-      #
+      # so resolution must not move them. Tried again because GitHub sometimes
+      # breaks off a download, and five jobs each make three.
+      - name: Fetch the packages
+        working-directory: ios-native/Jottery
+        run: |
+          for attempt in 1 2 3; do
+            xcodebuild -resolvePackageDependencies \
+              -project Jottery.xcodeproj \
+              -scheme Jottery \
+              -disableAutomaticPackageResolution && exit 0
+            echo "::warning::Fetching the packages failed (attempt $attempt of 3)"
+            # What a broken download left behind makes the next one fail too
+            rm -rf ~/Library/Caches/org.swift.swiftpm/repositories
+            sleep 15
+          done
+          exit 1
+
       # One test at a time. In parallel, some 70 tests each open a web page at
       # once, and the runner then takes a minute or two to launch WebKit's
       # processes: its GPU process is declared unresponsive, every page is
@@ -109,6 +124,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # As in the tests above
+      - name: Fetch the packages
+        working-directory: ios-native/Jottery
+        run: |
+          for attempt in 1 2 3; do
+            xcodebuild -resolvePackageDependencies \
+              -project Jottery.xcodeproj \
+              -scheme Jottery \
+              -disableAutomaticPackageResolution && exit 0
+            echo "::warning::Fetching the packages failed (attempt $attempt of 3)"
+            # What a broken download left behind makes the next one fail too
+            rm -rf ~/Library/Caches/org.swift.swiftpm/repositories
+            sleep 15
+          done
+          exit 1
 
       - name: Build the Release configuration
         working-directory: ios-native/Jottery
