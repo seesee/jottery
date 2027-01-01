@@ -492,3 +492,54 @@ fn a_change_of_password_that_came_second_asks_for_the_first_one_before_the_key_i
     assert_eq!(assert_done(&world.device, &world.ask_with(&others).by(&world.device)), (0, true));
     assert!(opens(&world.moved(), &others));
 }
+
+/// An account from before sealed sync whose server lacked a change of password, and refuses it from then on.
+/// `seen`: this vault knows what the server has
+fn owing_an_old_server(seen: bool, status: u16) -> (OldWorld, String) {
+    let (world, new) = (OldWorld::new(), made_up());
+    world.there("note", &id(1), "groceries", json!({}));
+    world.sync(&world.device);
+    if seen {
+        world.device.act(|vault| envelope::repair_server_key(&mut vault.app, &world.password).unwrap());
+    }
+    world.server.before(|seen| seen.path.ends_with("wrapped-key").then(|| Answer::refused(503)));
+    world.device.act(|vault| change_password_of(&mut vault.app, &new));
+    world.server.before(move |seen| (seen.path.ends_with("wrapped-key") && seen.method == "PUT").then(|| Answer::refused(status)));
+    let metadata = SyncRepository::new(world.device.conn()).get_metadata().unwrap().unwrap();
+    assert_eq!((metadata.server_key_seen.is_some(), metadata.server_key_stale), (seen, true));
+    (world, new)
+}
+
+/// Once servers stop taking anything of version 1, neither password would upgrade the account.
+#[test]
+fn an_account_is_upgraded_with_the_new_password_though_its_server_never_takes_that_change() {
+    for (seen, status) in [(true, 426), (true, 500), (true, 400), (false, 426)] {
+        let (world, new) = owing_an_old_server(seen, status);
+        // The one that was given up opens the account's key still, and stays refused
+        assert!(matches!(world.ask().by(&world.device).result, MoveResult::WrongPassword), "{status}");
+        assert_nothing_done(&world.server, &world.device);
+        assert_eq!(assert_done(&world.device, &Ask::upgrade(&new).by(&world.device)), (0, false), "{status}");
+        let account = world.account();
+        assert!(opens(&account, &new) && !opens(&account, &world.password), "{status}");
+        assert_eq!(texts_of(&account), set(["note groceries"]));
+        unlock(&world.device, &new);
+        assert!(!world.device.sealed().has_other_password().unwrap(), "{status}");
+    }
+}
+
+/// Then the account's password isn't this vault's to give, and its key may be another one.
+#[test]
+fn what_another_device_did_to_the_key_since_an_owed_change_is_not_undone_by_an_upgrade() {
+    let (world, new) = owing_an_old_server(true, 426);
+    let others = made_up();
+    world.wrap(&others);
+    assert!(matches!(Ask::upgrade(&new).by(&world.device).result, MoveResult::NeedsPassword));
+    assert_nothing_done(&world.server, &world.device);
+    assert_eq!(assert_done(&world.device, &Ask::upgrade(&others).by(&world.device)), (0, true));
+
+    // This vault has never opened the account's, and its own key opens nothing there
+    let (world, new) = owing_an_old_server(false, 426);
+    world.there("note", &id(1), "", json!({ "content": encrypted("groceries", &[9; 32]), "tags": [] }));
+    assert_eq!(stop_of(&Ask::upgrade(&new).by(&world.device)), (MoveStop::ForeignKey, false));
+    assert_nothing_done(&world.server, &world.device);
+}

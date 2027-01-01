@@ -315,6 +315,14 @@ struct Present {
     key_updated_at: Option<String>,
     /// Of an account from before sealed sync
     master_key: Option<Zeroizing<[u8; 32]>>,
+    /// That isn't only this vault's own, taken for the account's: the password opened it there, or this vault has before
+    is_proven: bool,
+}
+
+/// A wrapped key that a change of this vault's password is to replace
+struct Owed {
+    /// It's the very one that this vault last knew, so its own key is in it. Otherwise it has seen none
+    is_known: bool,
 }
 
 struct Run<'a, 'e> {
@@ -536,11 +544,17 @@ impl<'a, 'e> Run<'a, 'e> {
         }
     }
 
-    /// Whether this is the text that a change of this vault's password is to replace
-    fn is_still_owed(&self, old_key: &str) -> Result<bool> {
-        let metadata = SyncRepository::new(self.joiner.conn).get_metadata()?;
+    /// Whether a change of this vault's password is to replace this text
+    fn owed_for(&self, old_key: &str) -> Result<Option<Owed>> {
+        let Some(metadata) = SyncRepository::new(self.joiner.conn).get_metadata()?.filter(|metadata| metadata.server_key_stale) else {
+            return Ok(None);
+        };
         let hash = CryptoService::new().hash(old_key);
-        Ok(metadata.is_some_and(|metadata| metadata.server_key_stale && may_replace_unreadable(&metadata, Some(&hash))))
+        Ok(may_replace_unreadable(&metadata, Some(&hash)).then(|| Owed { is_known: metadata.server_key_seen.is_some() }))
+    }
+
+    fn has_synced(&self) -> Result<bool> {
+        Ok(SyncRepository::new(self.joiner.conn).get_metadata()?.is_some_and(|metadata| metadata.last_sync_at.is_some()))
     }
 
     fn is_vaults_password(&self, password: &str) -> Result<bool> {
@@ -574,7 +588,7 @@ impl<'a, 'e> Run<'a, 'e> {
                     Err(_) => return Err(SyncStopped::from(StopReason::UnreadableKey).into()),
                 }
             }
-            self.present = Some(Present { wrapped_key: Some(key.wrapped_key.clone()), key_updated_at: Some(key.updated_at.clone()), master_key: None });
+            self.present = Some(Present { wrapped_key: Some(key.wrapped_key.clone()), key_updated_at: Some(key.updated_at.clone()), master_key: None, is_proven: true });
             return Ok(());
         }
 
@@ -583,10 +597,11 @@ impl<'a, 'e> Run<'a, 'e> {
             if !self.is_vaults_password(self.request.password)? {
                 return Err(End::said(MoveResult::WrongPassword));
             }
-            if SyncRepository::new(self.joiner.conn).get_metadata()?.is_none_or(|metadata| metadata.last_sync_at.is_none()) {
+            if !self.has_synced()? {
                 return Err(End::stopped(MoveStop::NoKey));
             }
-            self.present = Some(Present { wrapped_key: None, key_updated_at: None, master_key: Some(Zeroizing::new(*self.joiner.key)) });
+            let master_key = Some(Zeroizing::new(*self.joiner.key));
+            self.present = Some(Present { wrapped_key: None, key_updated_at: None, master_key, is_proven: false });
             return Ok(());
         };
         if let Some(present) = self.present.as_mut().filter(|present| present.wrapped_key.as_ref() == Some(&found.blob)) {
@@ -601,14 +616,19 @@ impl<'a, 'e> Run<'a, 'e> {
         };
         let crypto = CryptoService::new();
         let wrapping_key = Zeroizing::new(crypto.derive_wrapping_key(self.request.password, &self.user_id)?);
-        let Ok(master_key) = crypto.unwrap_master_key(&wrapping_key, &wrapped) else {
-            return Err(self.refuse_password());
+        let opened = crypto.unwrap_master_key(&wrapping_key, &wrapped).ok().map(Zeroizing::new);
+        let (master_key, is_proven) = match (opened, self.owed_for(&found.blob)?) {
+            (Some(key), None) => (key, true),
+            (None, None) => return Err(self.refuse_password()),
+            // What the vault had before opens it, or something else was typed. The account would stay under that
+            // for good, though its user has changed it
+            (_, Some(_)) if !self.is_vaults_password(self.request.password)? => return Err(End::said(MoveResult::WrongPassword)),
+            (Some(key), Some(_)) => (key, true),
+            // The server doesn't take the change, and may never do so again. It's this vault's key that is wrapped there
+            (None, Some(Owed { is_known })) if is_known || self.has_synced()? => (Zeroizing::new(*self.joiner.key), is_known),
+            (None, Some(_)) => return Err(End::stopped(MoveStop::NoKey)),
         };
-        // What the vault had before. The account would stay under it for good, though its user has changed it
-        if self.is_still_owed(&found.blob)? && !self.is_vaults_password(self.request.password)? {
-            return Err(End::said(MoveResult::WrongPassword));
-        }
-        self.present = Some(Present { wrapped_key: Some(found.blob), key_updated_at: found.updated_at, master_key: Some(Zeroizing::new(master_key)) });
+        self.present = Some(Present { wrapped_key: Some(found.blob), key_updated_at: found.updated_at, master_key: Some(master_key), is_proven });
         Ok(())
     }
 
@@ -736,9 +756,8 @@ impl<'a, 'e> Run<'a, 'e> {
     /// Steps 1 to 3: a move of this device's, the key that belongs to it, and how far it has come
     fn begin(&mut self, vault: &Vault, take_over: bool) -> Ended<(Pending, String)> {
         let purpose = self.request.purpose;
-        // Where the password opened the account's key, it's the right one, whatever became of the notes
-        let has_own_key_only = self.present.as_ref().is_some_and(|present| present.master_key.is_some() && present.wrapped_key.is_none());
-        if has_own_key_only && self.record()?.is_none() {
+        // Where it's known to be the account's key, it's the right one, whatever became of the notes
+        if self.present.as_ref().is_some_and(|present| !present.is_proven) && self.record()?.is_none() {
             let source = self.source_of(vault, Rc::new(SyncKeys::derive(&generate_sync_key())))?;
             if !self.opens_anything(&source)? {
                 return Err(End::stopped(MoveStop::ForeignKey));
