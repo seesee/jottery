@@ -732,6 +732,26 @@ describe('a sealed account', () => {
     await openAccount(world.server, world.account);
   });
 
+  it('is given a new key with the changed password, though another window tells the server of that as the account is read', async () => {
+    world.server.before = async () => { throw new TypeError('offline'); };
+    await changePassword(PASSWORD, OTHER_PASSWORD);
+    expect(await syncRepository.getSealedDevice()).toHaveProperty('owedKey');
+    world.server.before = undefined;
+    let sent: unknown;
+    world.server.after = async ({ method, path }) => {
+      if (method !== 'GET' || path !== '/api/v2/vault') return undefined;
+      // The answer holds the old text already
+      world.server.after = undefined;
+      sent = await sealedVault.sendOwedKey();
+      return undefined;
+    };
+
+    expect(await replaceKey({ password: OTHER_PASSWORD })).toMatchObject(done);
+
+    expect(sent).toBe('inStep');
+    await openAccount(world.server, world.account, OTHER_PASSWORD);
+  });
+
   it('is given the changed password after a lost commit, in one text, however often that is sent', async () => {
     await loseReply(world, replaceKey);
     await setPassword(THIRD_PASSWORD);
