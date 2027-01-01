@@ -47,9 +47,9 @@ pub struct Joiner<'a> {
 /// What came of joining. `has_own_key`: this device made the account's key itself, and can join with
 /// it without a password (`join_with_own_key`), also if what the server has of it can't be read. `is_in`:
 /// this device is in the account all the same, maybe by a key that it has had since, and the next sync goes
-/// on with what is left. Else nothing has changed.
+/// on with what is left. Else nothing has changed. `is_in_now`: it's in with the key that the account has now,
+/// as far as this has heard, so no password is needed for what is left.
 #[derive(Debug)]
-#[allow(dead_code)] // Until the interface joins
 pub enum JoinResult {
     /// It's in the account, and everything from before is compared. `sync` says what was done for
     /// it. `has_other_password`: the account has another password than this vault, which keeps its own
@@ -59,7 +59,7 @@ pub enum JoinResult {
     WrongPassword { has_own_key: bool, is_in: bool },
     SyncIsRunning,
     /// `sync` is the last that ran
-    Stopped { stop: SyncStopped, error: Option<anyhow::Error>, sync: Option<Box<SealedOutcome>>, has_own_key: bool, is_in: bool },
+    Stopped { stop: SyncStopped, error: Option<anyhow::Error>, sync: Option<Box<SealedOutcome>>, has_own_key: bool, is_in: bool, is_in_now: bool },
 }
 
 impl JoinResult {
@@ -68,7 +68,7 @@ impl JoinResult {
     }
 
     fn stopped_beside(reason: StopReason, has_own_key: bool) -> Self {
-        Self::Stopped { stop: reason.into(), error: None, sync: None, has_own_key, is_in: false }
+        Self::Stopped { stop: reason.into(), error: None, sync: None, has_own_key, is_in: false, is_in_now: false }
     }
 }
 
@@ -77,21 +77,18 @@ type OnPage<'p> = &'p mut dyn FnMut(usize, u64);
 
 /// Join the account that this device is connected to, or go on with that. `password` is the one that
 /// the account's key is wrapped with. It needn't be this vault's.
-#[allow(dead_code)] // Until the interface joins
 pub fn join(joiner: &Joiner<'_>, password: Option<&str>, on_page: OnPage<'_>) -> JoinResult {
     alone(joiner, |turn| in_turn::join(turn, joiner, password, on_page))
 }
 
 /// Join with a key that this device has just given the account. If the password has been changed since
 /// it was wrapped, the server is owed it under the new one.
-#[allow(dead_code)] // The same
 pub fn join_with(joiner: &Joiner<'_>, key: &AccountKey, on_page: OnPage<'_>) -> JoinResult {
     alone(joiner, |turn| in_turn::join_with(turn, joiner, key, on_page))
 }
 
 /// Join with the key that this device made for the account, where the server has it under a password
 /// that nobody here knows. This vault keeps its own.
-#[allow(dead_code)] // The same
 pub fn join_with_own_key(joiner: &Joiner<'_>, on_page: OnPage<'_>) -> JoinResult {
     alone(joiner, |turn| in_turn::join_with_own_key(turn, joiner, on_page))
 }
@@ -138,14 +135,16 @@ fn until_joined(joiner: &Joiner<'_>, on_page: OnPage<'_>, enter_it: impl FnMut(&
     let mut last = None;
     let result = try_joining(joiner, on_page, enter_it, &mut last).unwrap_or_else(|error| {
         let stop = stop_for(&error);
-        JoinResult::Stopped { stop, error: Some(error), sync: None, has_own_key: false, is_in: false }
+        JoinResult::Stopped { stop, error: Some(error), sync: None, has_own_key: false, is_in: false, is_in_now: false }
     });
     // It may be in by a key that the account had until just now, or before this was called
     let is_in = SealedSyncRepository::new(joiner.conn).is_joined().unwrap_or(last.is_some());
     match result {
         JoinResult::NeedsPassword { has_own_key, .. } => JoinResult::NeedsPassword { has_own_key, is_in },
         JoinResult::WrongPassword { has_own_key, .. } => JoinResult::WrongPassword { has_own_key, is_in },
-        JoinResult::Stopped { stop, error, sync, has_own_key, .. } => JoinResult::Stopped { stop, error, sync: sync.or(last), has_own_key, is_in },
+        JoinResult::Stopped { stop, error, sync, has_own_key, is_in_now, .. } => {
+            JoinResult::Stopped { stop, error, sync: sync.or(last), has_own_key, is_in, is_in_now: is_in && is_in_now }
+        }
         result @ (JoinResult::Joined { .. } | JoinResult::SyncIsRunning) => result,
     }
 }
@@ -195,7 +194,10 @@ fn result_of(sealed: &SealedSyncRepository<'_>, sync: SealedOutcome) -> Result<J
         return Ok(JoinResult::Joined { has_other_password: sealed.has_other_password()?, sync: Box::new(sync) });
     }
     let stop = sync.stopped.unwrap_or(StopReason::Left.into());
-    Ok(JoinResult::Stopped { stop, error: None, sync: Some(Box::new(sync)), has_own_key: false, is_in: false })
+    // The sync had the vault before it did anything else, or it would have said that the account is another
+    let is_another = [StopReason::NeedsKey, StopReason::NeedsUpgrade, StopReason::ServerEmpty, StopReason::NewAccount, StopReason::LowerGeneration, StopReason::Moving];
+    let is_in_now = !is_another.contains(&stop.reason);
+    Ok(JoinResult::Stopped { stop, error: None, sync: Some(Box::new(sync)), has_own_key: false, is_in: false, is_in_now })
 }
 
 fn stopped_by(situation: Situation) -> JoinResult {

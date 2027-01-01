@@ -630,6 +630,8 @@ impl Run<'_> {
             413 => SyncRefused::TooLarge(format!("{} {}: {}", path, status, char_prefix(&body, 200))).into(),
             507 => SyncRefused::QuotaExceeded(t!("sync.quota_exceeded").to_string()).into(),
             401 => anyhow::anyhow!("{}", t!("sync.key_refused")),
+            // Another device has upgraded the account, or this version is too old for the server
+            426 => super::sealed::refused_old_sync(),
             _ => anyhow::anyhow!("{} {}: {}", path, status, char_prefix(&body, 200)),
         })
     }

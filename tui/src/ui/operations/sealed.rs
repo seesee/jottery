@@ -159,6 +159,11 @@ pub(super) fn another_is_syncing() -> Error {
     error_for(StopReason::AlreadySyncing.into(), None)
 }
 
+/// A sync of version 1 that the server takes no more from this account.
+pub(super) fn refused_old_sync() -> Error {
+    error_for(StopReason::UpdateRequired.into(), None)
+}
+
 /// Whether a sync ended because another one has the vault, which may not send what was changed
 /// last.
 pub(super) fn is_another_syncing(error: &Error) -> bool {

@@ -1,6 +1,7 @@
 //! Repository pattern for database access
 //! Provides clean abstraction over database operations
 
+pub mod account_answers;
 mod change;
 pub mod joining;
 pub mod note;

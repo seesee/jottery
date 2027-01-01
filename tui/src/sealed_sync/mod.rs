@@ -20,7 +20,6 @@ use anyhow::Result;
 use rusqlite::Connection;
 
 pub use files::STORAGE_QUOTA;
-#[allow(unused_imports)] // Until the interface joins
 pub use join::{in_turn, join, join_with, join_with_own_key, Joiner, JoinResult};
 pub use lock::{LOCK_SUFFIX, NOTE_LOCK_SUFFIX};
 pub use pull::items_at_most;
@@ -69,6 +68,41 @@ pub fn fetch_missing_files(start: Start<'_>) -> SealedOutcome {
         run.link.refused_uploads().sealed_files.forget();
         files::fetch_files(run)
     })
+}
+
+/// What came of asking once more for something that is out of step
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FetchedAgain {
+    Stored,
+    /// The server has nothing by that name any more
+    NotThere,
+    Failed,
+}
+
+/// Ask the server once more for an item, or for a file that this device lacks. While this device joins
+/// nothing is asked: that brings everything anyway.
+pub fn fetch_again(start: Start<'_>, kind: ItemKind, id: &str) -> (FetchedAgain, SealedOutcome) {
+    let mut found = FetchedAgain::Failed;
+    let outcome = sync_with(start, |run| {
+        run.check_vault()?;
+        if run.is_joining {
+            return Ok(());
+        }
+        found = if kind == ItemKind::File {
+            run.link.refused_uploads().sealed_files.forget();
+            files::fetch_files(run)?;
+            let is_lacking = run.outcome.lacking_files.iter().flatten().any(|(_, files)| files.iter().any(|file| file == id));
+            match run.given_up.contains(&(kind, id.to_string())) {
+                true => FetchedAgain::Failed,
+                false if is_lacking => FetchedAgain::NotThere,
+                false => FetchedAgain::Stored,
+            }
+        } else {
+            pull::pull_one(run, kind, id)?
+        };
+        Ok(())
+    });
+    (if outcome.stopped.is_some() { FetchedAgain::Failed } else { found }, outcome)
 }
 
 fn sync_with<'a>(start: Start<'a>, work: impl FnOnce(&mut Run<'a>) -> Result<()>) -> SealedOutcome {
@@ -159,7 +193,6 @@ fn rounds(run: &mut Run<'_>, on_page: &mut dyn FnMut(usize, u64)) -> Result<()> 
 /// chose. It becomes a change of its own, so that every device takes it. False if there is
 /// nothing here to put there, or the note waits in a conflict, or nothing is wrong with it. While this
 /// device joins too: what it holds is still to be compared.
-#[allow(dead_code)] // Offered to the user with the rest of what they are to decide
 pub fn replace_with_own(conn: &Connection, key: &[u8; 32], kind: ItemKind, id: &str) -> Result<bool> {
     atomically(conn, || {
         let sealed = SealedSyncRepository::new(conn);

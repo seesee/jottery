@@ -27,7 +27,9 @@ use crate::{
         sync::{AccountConnection, SyncRepository}, EncryptionRepository,
     },
     sealed_sync::run::{pass, Point},
-    sealed_vault::{AccountVault, KeyOwed, KeySent, Over, WrappedKeys},
+    sealed_client::{SealedClient, VaultRef},
+    sealed_replies::VaultState,
+    sealed_vault::{open_wrapped, AccountVault, KeyOwed, KeySent, Over, WrappedKeys},
     vault,
 };
 
@@ -198,7 +200,9 @@ fn settle_server_key(conn: &Connection, envelope: &Option<String>, seen: Option<
 /// Settle which master key this device uses now it's connected to `account`,
 /// returning that key.
 ///
-/// If the account has a key, the notes password must open it. Local notes move to
+/// A sealed account has a key of its own, and this device keeps its master key: see `keeps_own_key`.
+///
+/// If another account has a key, the notes password must open it. Local notes move to
 /// that key in the same transaction that stores it, so they stay readable, and a
 /// failure leaves the vault untouched. If the account has no key yet, this device's
 /// key becomes the account's.
@@ -209,6 +213,11 @@ pub fn adopt_account_key(
     notes_password: &str,
     local_key: &[u8; 32],
 ) -> Result<[u8; 32]> {
+    if keeps_own_key(server, notes_password)? {
+        vault::store_local_envelope(db.connection(), crypto, notes_password, local_key)?;
+        remember_server_key(db.connection(), None, false)?;
+        return Ok(*local_key);
+    }
     for _ in 0..KEY_WRITE_ATTEMPTS {
         let Some(wrapped) = server.client.get_wrapped_key(server.api_key)? else {
             // Older servers can't store a key. Sync still works there, so this isn't fatal.
@@ -242,6 +251,28 @@ pub fn adopt_account_key(
     }
 
     anyhow::bail!("{}", t!("envelope.key_keeps_changing"))
+}
+
+/// Whether the account is sealed, or is to be from the start, so that the first look at it after connecting
+/// joins it, or gives it its first key. Nothing is stored for that yet. An error if the notes password
+/// doesn't open the key that it has.
+///
+/// Whatever keeps the server from saying so, the old way is taken: a sealed account refuses that, and
+/// nothing is stored then either.
+fn keeps_own_key(server: &ServerLink<'_>, notes_password: &str) -> Result<bool> {
+    let Ok(vault) = SealedClient::new(server.client.base_url(), server.api_key, Default::default()).and_then(|client| client.vault()) else {
+        return Ok(false);
+    };
+    match &vault.state {
+        VaultState::Empty => Ok(vault.sealed_sync),
+        VaultState::Legacy => Ok(false),
+        VaultState::Ready(key) => {
+            let named = VaultRef { generation: vault.generation, key_id: key.key_id.clone() };
+            open_wrapped(&key.wrapped_key, notes_password, server.user_id, &named)
+                .map_err(|_| anyhow::anyhow!("{}", t!("envelope.unwrap_failed")))?;
+            Ok(true)
+        }
+    }
 }
 
 /// This device's connection to its account, if it has one: endpoint, API key, userId.
@@ -720,6 +751,11 @@ mod tests {
                     let Some(request) = read_request(&mut stream) else {
                         continue;
                     };
+                    // It knows nothing of sealed sync, like every server until now
+                    if request.path.starts_with("/api/v2/") {
+                        stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                        continue;
+                    }
                     if let Some(act) = server_meanwhile.lock().unwrap().take() {
                         act();
                     }

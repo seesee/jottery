@@ -122,6 +122,10 @@ impl AuthClient {
         }
     }
 
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
     fn client(&self) -> Result<&reqwest::blocking::Client> {
         if self.client.get().is_none() {
             let _ = self.client.set(crate::http::account_client(&self.base_url)?);

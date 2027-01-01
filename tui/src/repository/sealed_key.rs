@@ -22,6 +22,17 @@ pub struct KnownAccount {
     pub has_joined: bool,
 }
 
+/// Why a device's notes password isn't the account's
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordCase {
+    /// Another device has changed it
+    ChangedElsewhere,
+    /// It doesn't open the server's wrapped key, and nobody knows why
+    CannotOpen,
+    /// No password opens that
+    Damaged,
+}
+
 /// How many of its own wrappings a device knows again
 const OWN_WRAPPINGS: u32 = 20;
 
@@ -222,7 +233,7 @@ impl SealedSyncRepository<'_> {
     /// answer came first, no older one is put back.
     pub fn settle_owed_key(&self, taken: &OwedKey, before: Option<&str>, at: &str) -> Result<()> {
         self.conn.execute(
-            "UPDATE sealed_sync SET key_updated_at = ?1, password_elsewhere = 0, password_told = 0, key_damaged = 0
+            "UPDATE sealed_sync SET key_updated_at = ?1, password_elsewhere = 0, password_told = 0, key_trouble = NULL, key_damaged = 0
              WHERE generation = ?2 AND key_id = ?3 AND (key_updated_at IS ?4 OR key_updated_at = ?1)",
             params![at, i64::try_from(taken.vault.generation)?, taken.vault.key_id, before],
         )?;
@@ -252,18 +263,43 @@ impl SealedSyncRepository<'_> {
 
     /// Whether the account has another password than this vault. If so, that is news.
     fn set_password_elsewhere(&self, is_elsewhere: bool) -> Result<()> {
-        self.conn.execute("UPDATE sealed_sync SET password_elsewhere = ?1, password_told = 0", params![is_elsewhere])?;
+        self.conn.execute("UPDATE sealed_sync SET password_elsewhere = ?1, password_told = 0, key_trouble = NULL", params![is_elsewhere])?;
         Ok(())
     }
 
     /// The server's wrapped key of a vault has opened with this vault's password, so they're the same.
     pub fn see_same_password(&self, vault: &VaultRef) -> Result<()> {
         self.conn.execute(
-            "UPDATE sealed_sync SET password_elsewhere = 0, password_told = 0
+            "UPDATE sealed_sync SET password_elsewhere = 0, password_told = 0, key_trouble = NULL
              WHERE generation = ?1 AND key_id = ?2",
             params![i64::try_from(vault.generation)?, vault.key_id],
         )?;
         Ok(())
+    }
+
+    /// The server's wrapped key of a vault doesn't open with this vault's password, and nobody has said
+    /// before that another device had changed that: this is known only once, and says more.
+    pub fn see_trouble(&self, vault: &VaultRef, is_damaged: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE sealed_sync
+             SET key_trouble = CASE WHEN ?3 THEN 'damaged' WHEN password_elsewhere = 1 AND key_trouble IS NULL THEN NULL ELSE 'cannotOpen' END,
+                 password_elsewhere = 1
+             WHERE generation = ?1 AND key_id = ?2",
+            params![i64::try_from(vault.generation)?, vault.key_id, is_damaged],
+        )?;
+        Ok(())
+    }
+
+    /// Why this vault's password isn't the account's, for as long as it isn't
+    pub fn password_case(&self) -> Result<Option<PasswordCase>> {
+        let trouble: Option<Option<String>> = self.conn
+            .query_row("SELECT key_trouble FROM sealed_sync WHERE password_elsewhere = 1", [], |row| row.get(0))
+            .optional()?;
+        Ok(trouble.map(|trouble| match trouble.as_deref() {
+            None => PasswordCase::ChangedElsewhere,
+            Some("damaged") => PasswordCase::Damaged,
+            Some(_) => PasswordCase::CannotOpen,
+        }))
     }
 
     /// Nothing is to be sent to a vault any more, whatever that is by now.
@@ -295,7 +331,9 @@ impl SealedSyncRepository<'_> {
     /// Whether the user is still to be told that another device has changed the password. This is
     /// for telling them: it's said once.
     pub fn take_password_elsewhere(&self) -> Result<bool> {
-        Ok(self.conn.execute("UPDATE sealed_sync SET password_told = 1 WHERE password_elsewhere = 1 AND password_told = 0", [])? > 0)
+        Ok(self.conn.execute(
+            "UPDATE sealed_sync SET password_told = 1 WHERE password_elsewhere = 1 AND password_told = 0 AND key_trouble IS NULL", [],
+        )? > 0)
     }
 
     /// The password has been changed, and the sync key couldn't be wrapped with it. One wrapped with

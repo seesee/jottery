@@ -15,6 +15,7 @@ mod password_change_tests;
 mod password_storage;
 mod pull_rules;
 mod repository;
+mod sealed_account;
 mod sealed_body;
 mod sealed_client;
 mod sealed_convert;

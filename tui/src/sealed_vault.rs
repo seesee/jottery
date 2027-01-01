@@ -83,7 +83,6 @@ pub enum OpenedWith {
 }
 
 /// An account's key, for `sealed_sync::join`
-#[allow(dead_code)] // Until something joins with one
 pub struct AccountKey {
     pub sync_key: Zeroizing<[u8; 32]>,
     pub generation: u64,
@@ -94,7 +93,6 @@ pub struct AccountKey {
 }
 
 impl AccountKey {
-    #[allow(dead_code)] // The same
     pub fn of(sync_key: Zeroizing<[u8; 32]>, generation: u64, key_updated_at: Option<String>, opened: OpenedWith) -> Self {
         let key_id = SyncKeys::derive(&sync_key).key_id().to_string();
         Self { sync_key, generation, key_id, key_updated_at, opened }
@@ -108,7 +106,6 @@ impl std::fmt::Debug for AccountKey {
 }
 
 /// What came of giving an account its first key
-#[allow(dead_code)] // The same
 #[derive(Debug)]
 pub enum FirstKey {
     /// The account has this device's key, which is still to be joined with
@@ -177,7 +174,6 @@ pub enum Over<'a> {
     /// The one this device heard of last, or any if it hasn't heard of one
     LastSeen,
     /// The one of this time, which the user was asked about
-    #[allow(dead_code)] // For a repair
     Of(&'a str),
 }
 
@@ -467,7 +463,6 @@ impl<'a> AccountVault<'a> {
     /// Give an empty account a new key, wrapped with the notes password. That has to be this
     /// vault's, or it's `PasswordChanged`. The key is stored as pending before it's sent. After an error the server may hold
     /// it all the same: this can be called again, and finds out.
-    #[allow(dead_code)] // Until a new account is sealed from the start
     pub fn put_first_key(&self, password: &str) -> Result<FirstKey> {
         let reading = self.read_situation()?;
         let Some(generation) = self.read(|| self.first_generation(&reading))? else {
@@ -669,7 +664,6 @@ impl<'a> AccountVault<'a> {
     /// Wrap the account's key, which this device holds, with the notes password, and have the
     /// server hold that. What can't be sent now goes with the next sync. The password has to be
     /// this vault's, or it's `PasswordChanged`.
-    #[allow(dead_code)] // For the repair of a wrapped key that the password doesn't open
     pub fn rewrap_sync_key(&self, password: &str, over: Over<'_>) -> Result<KeySent> {
         anyhow::ensure!(self.sealed().is_joined()?, "This device hasn't joined the account");
         let envelope = Envelope::opened_by(self.conn, password, self.local_key)?.ok_or(PasswordChanged)?;
@@ -680,6 +674,43 @@ impl<'a> AccountVault<'a> {
         })?;
         anyhow::ensure!(owed == KeyOwed::Owed, "The sync key doesn't open with this vault's key");
         self.send_owed_key(Some(password))
+    }
+
+    /// For an unlock: is the password that was just typed the account's too? Whatever the server is owed
+    /// goes first. A server that was put back to what this device had wrapped earlier gets that under the
+    /// password of now, and else the answer is noted for the user to see (`password_case`).
+    pub fn check_password(&self, password: &str) -> Result<()> {
+        let sealed = self.sealed();
+        let Some(envelope) = Envelope::opened_by(self.conn, password, self.local_key)? else {
+            self.send_owed_key(None)?; // Another copy of the program has changed it since
+            return Ok(());
+        };
+        self.send_owed_key(Some(password))?;
+        let reading = self.read_situation()?;
+        if let Some(reason) = reason_to_stop(reading.situation) {
+            return Err(SyncStopped::from(reason).into());
+        }
+        let Some(Vault { state: VaultState::Ready(key), generation, .. }) = reading.vault else {
+            return Err(SealedSyncError::UnreadableReply.into());
+        };
+        let vault = VaultRef { generation, key_id: key.key_id.clone() };
+        let opened = open_wrapped(&key.wrapped_key, password, &self.read(|| self.user_id())?, &vault);
+        let is_still = || anyhow::Ok(sealed.key_updated_at()?.as_ref() == Some(&key.updated_at) && Envelope::now(self.conn)? == envelope);
+        if opened.is_err() && self.read(|| sealed.is_own_wrapping(&key.wrapped_key))? {
+            owe_key(self.conn, self.local_key, password, Over::Of(&key.updated_at), || {
+                self.require_connection()?;
+                anyhow::ensure!(is_still()?, "The password has changed meanwhile");
+                Ok(())
+            })?;
+            self.send_owed_key(Some(password))?;
+            return Ok(());
+        }
+        self.store(|| match opened {
+            // What is owed goes over it, and is this vault's
+            _ if !is_still()? || sealed.owed_key(&vault)?.is_some() => Ok(()),
+            Ok(_) => sealed.see_same_password(&vault),
+            Err(error) => sealed.see_trouble(&vault, !matches!(error, SealedDataError::WrongPassword)),
+        })
     }
 
     /// Send the wrapped key that the server is owed, if there is one. After an error it still is.

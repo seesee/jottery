@@ -2,6 +2,7 @@
 //! with one that doesn't.
 
 mod acceptance;
+mod account;
 mod alike;
 mod away;
 mod bin;

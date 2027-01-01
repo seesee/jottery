@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use anyhow::Result;
 
 use super::files::may_have_arrived;
-use super::join;
+use super::{join, FetchedAgain};
 use super::notes::{apply_note, Arrival, TheirNote};
 use super::run::{Run, StopReason, SyncStopped};
 use super::searches::apply_search;
@@ -237,6 +237,18 @@ fn came_from_server(run: &mut Run<'_>, kind: ItemKind, id: &str) -> Result<()> {
     join::settle_first(run, kind, id, &ServerItem::Unverified, &[])?;
     run.brought.push((kind, id.to_string()));
     Ok(())
+}
+
+/// Ask for one item again that couldn't be verified. If it can be now, it's stored by the rules of any pull.
+pub fn pull_one(run: &mut Run<'_>, kind: ItemKind, id: &str) -> Result<FetchedAgain> {
+    let Some(item) = run.client.item(&run.vault, kind.as_str(), id)? else {
+        run.store(|run| run.sealed().forget_bad_copy(kind, id))?;
+        return Ok(FetchedAgain::NotThere);
+    };
+    let keys = run.keys.clone();
+    let body = SealedItems::new(run.key, &keys).open(&item);
+    let is_stored = run.store(|run| apply_opened(run, &(item, kind, body)))? && !run.given_up.contains(&(kind, id.to_string()));
+    Ok(if is_stored { FetchedAgain::Stored } else { FetchedAgain::Failed })
 }
 
 // ---------------------------------------------------------------- Notes that a server lost

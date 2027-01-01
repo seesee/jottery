@@ -303,7 +303,7 @@ impl Run<'_, '_> {
                 End::Said(_) => SyncStopped::from(StopReason::Failed).into(),
             };
             JoinResult::Stopped {
-                stop: stop_for(&error), error: Some(error), sync: None, is_in: self.sealed().is_joined().unwrap_or(false),
+                stop: stop_for(&error), error: Some(error), sync: None, is_in: self.sealed().is_joined().unwrap_or(false), is_in_now: false,
                 has_own_key: self.sealed().vault_to_come().is_ok_and(|vault| vault.is_some()),
             }
         });
