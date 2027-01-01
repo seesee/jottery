@@ -416,6 +416,23 @@ describe('a first key', () => {
     expect(keyPuts().length).toBeLessThan(10);
   });
 
+  it('isn\'t sent once another tab has made another in its place, as only that one is kept', async () => {
+    vault.server.before = async request => isKeyPut(request) ? lost() : undefined;
+    expect(await reasonOf(putFirstKey(PASSWORD))).toBe('offline');
+    vault.server.before = undefined;
+    vault.server.requests = [];
+    const another = { ...(await move())!, wrappedPendingKey: 'of the other tab', keyId: OTHER_KEY_ID, ownKeys: ['its own'] };
+    const openMove = syncRepository.openMove.bind(syncRepository);
+    vi.spyOn(syncRepository, 'openMove').mockImplementationOnce(async () => {
+      const held = await openMove();
+      await getDB().put(STORES.SEALED_MOVE, another, 'move');
+      return held;
+    });
+    expect(await reasonOf(putFirstKey(PASSWORD))).toBe('key_changed');
+    expect(keyPuts()).toEqual([]);
+    expect(await move()).toEqual(another);
+  });
+
   it('that didn\'t get there is sent again as the same, so that it is known if it did after all', async () => {
     vault.server.before = async request => isKeyPut(request) ? lost() : undefined;
     expect(await reasonOf(putFirstKey(PASSWORD))).toBe('offline');
