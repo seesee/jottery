@@ -26,8 +26,10 @@ import { join } from './sealedJoin';
 import { giveUpMove, runMove, type MoveOptions, type MoveOutcome, type MoveProgress } from './sealedMove';
 import { discardMove, nameRows, settleRows, storeRows } from './sealedMoveRecord';
 import { syncSealed } from './sealedSync';
+import { keepCommitText, ownConnection, type CommitText } from './sealedVault';
 import { alone } from './syncLock';
 import { moveItemKey, putMoveIn, syncRepository } from './syncRepository';
+import { envelopeOpenedBy } from './vaultPassword';
 
 let waits: number[];
 let now: number;
@@ -267,6 +269,7 @@ describe('an account of version 1', () => {
       const first = await upgrade({ agreed, copyNotes: true });
       expect(first).toMatchObject({ state: 'stopped', reason: 'disabled', copiedNoteIds: [expect.any(String)] });
       const [id] = first.copiedNoteIds!;
+      expect((await noteRepository.getById(id))!.needsSync).toBe(true); // before this device joins, and whatever the account has then
       await noteService.updateNote(id, { content: 'changed since' });
       expect(await syncRepository.getMove().then(move => giveUpMove(move!.moveId!, pace))).toEqual({ state: 'gaveUp' });
       const second = await upgrade({ agreed: [...agreed, 'note:another'], copyNotes: true });
@@ -274,6 +277,16 @@ describe('an account of version 1', () => {
       const all = await noteRepository.getAll();
       expect(all.filter(note => note.id === id)).toHaveLength(1);
       expect((await openAccount(world.server, world.account)).items.get(`note ${id}`)?.body).toMatchObject({ content: 'changed since' });
+    });
+
+    it('makes no copy again of a note whose copy the person has deleted for good', async () => {
+      const agreed = [...agreedTo(await upgrade()), `file:${ID(62)}`];
+      onceBefore(world, isCommit, () => answer(403));
+      const [id] = (await upgrade({ agreed, copyNotes: true })).copiedNoteIds!;
+      await noteService.permanentlyDeleteNote(id);
+      expect(await giveUpMove((await syncRepository.getMove())!.moveId!, pace)).toEqual({ state: 'gaveUp' });
+      expect(await upgrade({ agreed: [...agreed, 'note:another'], copyNotes: true })).toMatchObject(done);
+      expect(await noteRepository.getById(id)).toBeFalsy();
     });
   });
 
@@ -814,6 +827,28 @@ describe('what is stored of a move', () => {
     expect(count(world, isItems)).toBe(1);
     expect(count(world, isEnd)).toBe(0);
     await expectMoved(world);
+  });
+
+  it('takes a text for the commit only as long as that is under the password of now', async () => {
+    await stopHalfway();
+    const record = { ...(await syncRepository.getMove())!, ownKeys: undefined };
+    const keep = async (text: Partial<CommitText>) =>
+      keepCommitText(await ownConnection(), record.wrappedPendingKey, { wrappedKey: 'text', isOwed: false, envelope: null, ...text }, null);
+    const put = (more: object) => writeTogether([STORES.SEALED_MOVE], tx => putMoveIn(tx, { ...record, ...more }));
+    const envelope = await envelopeOpenedBy(PASSWORD);
+
+    await put({});
+    expect(await keep({ envelope })).toBe(true);
+    await put({ owedWrappedKey: 'owed' });
+    expect(await keep({ envelope })).toBe(false); // the password was changed
+    expect(await keep({ wrappedKey: 'owed before', isOwed: true })).toBe(false); // and once more
+    expect((await syncRepository.getMove())!.ownKeys).toBeUndefined();
+    expect(await keep({ wrappedKey: 'owed', isOwed: true })).toBe(true);
+    expect((await syncRepository.getMove())!.ownKeys).toHaveLength(1);
+
+    await put({});
+    expect(await keep({ envelope: { ...envelope!, deviceSalt: 'of before' } })).toBe(false); // the vault has another lock
+    expect((await syncRepository.getMove())!.ownKeys).toBeUndefined();
   });
 
   it('is another move\'s, or gone: nothing more is stored for the one before, nor is it taken away with that', async () => {

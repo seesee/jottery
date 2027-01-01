@@ -6,12 +6,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { FakeRequest } from '../../test/fakeSealedServer';
-import { oldWorld, openAccount, plantMuch, quickPasswords, rowsLeft, sealedWorld, type OldWorld } from '../../test/movingVault';
+import { bytesOf, oldBlob, oldWorld, openAccount, plantMuch, quickPasswords, rowsLeft, sealedWorld, type OldWorld } from '../../test/movingVault';
 import { USER, wrappedFor } from '../../test/oldVault';
 import { OTHER_SYNC_KEY, PASSWORD, SYNC_KEY } from '../../test/secrets';
 import { closeVault, ID, synced, type JoinedVault } from '../../test/sealedVault';
 import { noteService } from './noteService';
-import { deriveSyncKeys, unwrapSyncKey, wrapSyncKey } from './sealedFormat';
+import { deriveSyncKeys, sealBlob, unwrapSyncKey, wrapSyncKey } from './sealedFormat';
 import { giveUpMove, runMove, type MoveOptions } from './sealedMove';
 import { syncRepository } from './syncRepository';
 
@@ -127,6 +127,17 @@ describe.each(['upgrade', 'replaceKey'] as const)('%s', purpose => {
     const outcome = await runMove({ purpose, password: PASSWORD, pace, sync: async () => {}, agreed: [`note:${ID(1)}`] });
     expect(outcome).toEqual({ state: 'stopped', reason: 'copyIncomplete' });
     expect(commits).toBe(10);
+  });
+
+  it('names as lacking, again and again, a file that was there: that counts once', async () => {
+    const { server, account } = world;
+    if (purpose === 'upgrade') (world as OldWorld).old.blobs.set(ID(90), await oldBlob(bytesOf('a file')));
+    else server.vaultOf(account).blobs.set(ID(90), await sealBlob(await deriveSyncKeys(SYNC_KEY), ID(90), bytesOf('a file')));
+    let commits = 0;
+    server.before = async request => isCommit(request) && ++commits < 50
+      ? json({ error: 'no', code: 'copy_incomplete', absent: { items: [], blobs: [ID(90)] } }, 409) : undefined;
+    expect(await run(purpose)).toEqual({ state: 'stopped', reason: 'copyIncomplete' });
+    expect(commits).toBe(11);
   });
 
   it('a copy that loses whatever it is sent: it ends, and is never committed', async () => {
