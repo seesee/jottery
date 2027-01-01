@@ -180,7 +180,7 @@ extension SealedArrivals {
         of conflict: ConflictInfo?, over note: NoteRecord, chain: [String], _ arrived: NoteRecord? = nil
     ) throws {
         guard var conflict, conflict.serverDeletedForGoodAt == nil, canRead(conflict) else { return }
-        let twofold = try String.fetchOne(db, sql: "SELECT twofold_token FROM notes WHERE id = ?", arguments: [note.id])
+        let twofold = try SyncRepository.twofoldToken(of: note.id, in: db)
         switch try PullRules.keeping(
             otherSide: conflict.serverContentHash, stoodForTwo: twofold != nil && twofold == conflict.serverContentHash, under: chain,
             isElsewhere: isElsewhere(conflict, note, arrived)

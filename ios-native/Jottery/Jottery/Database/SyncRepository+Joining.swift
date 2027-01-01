@@ -131,6 +131,10 @@ extension SyncRepository {
         try db.execute(sql: "UPDATE notes SET twofold_token = ? WHERE id = ?", arguments: [token, noteId])
     }
 
+    static func twofoldToken(of noteId: String, in db: Database) throws -> String? {
+        try String.fetchOne(db, sql: "SELECT twofold_token FROM notes WHERE id = ?", arguments: [noteId])
+    }
+
     // MARK: - The pull
 
     /// The account has something of these, were it a deletion or something that nobody can open.

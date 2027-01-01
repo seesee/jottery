@@ -42,24 +42,32 @@ struct VersionRepository: Sendable {
     /// stays so: it gets no number, and its state isn't stored again under a UUID. `key`
     /// is for a note from before there were hashes, which has its token as one then. A flag gives
     /// a note another token, but history shows none, so that alone makes no version.
+    /// A token that stood for two states of a note (`SyncRepository.twofoldToken`) can have both here, the second under a new one.
     /// `staysHere`: joined too, it's to be this device's alone.
     static func createVersion(
         from record: NoteRecord, reason: String, key: SymmetricKey?, staysHere: Bool = false, in db: Database
     ) throws {
         let history = try NoteVersionRecord.filter(Column("note_id") == record.id).fetchAll(db)
         guard try !SyncRepository.isJoined(in: db) else {
-            guard !history.contains(where: { $0.isSameState(as: record) }) else { return }
             var version = NoteVersionRecord.from(record, reason: reason)
             version.versionKey = staysHere ? NoteVersionRecord.deviceLocalKey(noteId: record.id) : CryptoService.generateUUID()
             version.extra = record.extra
-            if key != nil { version.contentHash = try record.ownToken(key: key, in: db) }
-            guard !history.contains(where: { $0.contentHash != nil && $0.contentHash == version.contentHash
-                && $0.hasSameAttachments(as: record) }) else { return }
-            let newest = history.enumerated().filter { !$1.isDeviceLocal }.max {
-                (Date(iso8601: $0.element.createdAt) ?? .distantPast, $0.offset)
-                    < (Date(iso8601: $1.element.createdAt) ?? .distantPast, $1.offset)
-            }?.element
-            if let newest, BodyComparison(key: key).isSame(newest, as: record) { return }
+            let comparison = BodyComparison(key: key)
+            if let token = record.contentHash, try token == SyncRepository.twofoldToken(of: record.id, in: db) {
+                // The same token in the history can be that of the other state
+                guard !history.contains(where: { comparison.isSame($0, as: version) }) else { return }
+                if history.contains(where: { $0.contentHash == token }) { version.contentHash = SyncKeys.newToken() }
+            } else {
+                guard !history.contains(where: { $0.isSameState(as: record) }) else { return }
+                if key != nil { version.contentHash = try record.ownToken(key: key, in: db) }
+                guard !history.contains(where: { $0.contentHash != nil && $0.contentHash == version.contentHash
+                    && $0.hasSameAttachments(as: record) }) else { return }
+                let newest = history.enumerated().filter { !$1.isDeviceLocal }.max {
+                    (Date(iso8601: $0.element.createdAt) ?? .distantPast, $0.offset)
+                        < (Date(iso8601: $1.element.createdAt) ?? .distantPast, $1.offset)
+                }?.element
+                if let newest, comparison.isSame(newest, as: record) { return }
+            }
             try version.insert(db)
             return
         }

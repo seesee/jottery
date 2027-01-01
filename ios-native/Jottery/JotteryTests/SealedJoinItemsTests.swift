@@ -627,8 +627,10 @@ struct SealedJoinItemsTests {
     /// How the other side of the conflict differs from this one, whose token it has but in an ordinary conflict.
     enum Replaced: CaseIterable, Sendable { case bin, file, text, ordinary }
     /// When a third device that had this side's state has gone on from it, or sent the same as this one has, or has deleted
-    /// the note and brought it back.
-    enum Third: CaseIterable, Sendable { case asItJoins, onceIn, sameAsItJoins, sameOnceIn, afterDeletingIt }
+    /// the note and brought it back. Or the person has chosen the other side here before that, which is then what can get lost.
+    enum Third: CaseIterable, Sendable {
+        case asItJoins, onceIn, sameAsItJoins, sameOnceIn, afterDeletingIt, onceTheirsIsChosen, underTheNextKeyThen
+    }
 
     /// Its token is in the chain of what the server has then, which says that somebody knew it. Under that token, they knew
     /// this side. A joining ends the old conflict and raises it again from what it pulls, and that must be known afterwards.
@@ -638,6 +640,7 @@ struct SealedJoinItemsTests {
         let (mine, theirs) = (try device.file("mine"), try device.file("theirs"))
         let hasOwnText = replaced == .text || replaced == .ordinary
         let isSame = third == .sameAsItJoins || third == .sameOnceIn
+        let isChosen = third == .onceTheirsIsChosen || third == .underTheNextKeyThen
         func asHere(_ note: inout NoteRecord) throws {
             if replaced == .bin { try SealedDevice.bins()(&note) }
             if replaced == .file { note.attachments = try SealedDevice.named([mine]) }
@@ -649,11 +652,13 @@ struct SealedJoinItemsTests {
         let files = replaced == .file ? [theirs] : []
         try device.oldConflict(Self.id, with: hasOwnText ? "their text" : "base", hash: "one", files: files)
         func goesOn(_ tokens: [String]) throws {
-            try device.plant(Self.id, isSame ? hasOwnText ? "my text" : "base" : "went on", chain: tokens.map(SealedDevice.hash)) {
-                if isSame || replaced == .file { try asHere(&$0) }
-            }
+            var note = try device.record(Self.id, isSame ? hasOwnText ? "my text" : "base" : "went on", chain: tokens.map(SealedDevice.hash))
+            if isSame || replaced == .file { try asHere(&note) }
+            let item = third == .underTheNextKeyThen ? try SealedDevice.sealed(note, with: SyncKeys(syncKey: ChangeVault.otherSyncKey))
+                : WireItem(try device.items.outgoing(note).item)
+            device.server.plant(item, in: device.account)
         }
-        if [.onceIn, .sameOnceIn, .afterDeletingIt].contains(third) {
+        if third != .asItJoins && third != .sameAsItJoins {
             try device.plant(Self.id, hasOwnText ? "their text" : "base", chain: ["one", "zero"].map(SealedDevice.hash)) {
                 $0.attachments = try SealedDevice.named(files)
             }
@@ -664,7 +669,13 @@ struct SealedJoinItemsTests {
                 try await device.synced()
                 #expect(try device.conflict(Self.id)?.serverDeletedForGoodAt != nil)
             }
+            if isChosen {
+                if replaced != .ordinary { try hasThisSideInItsHistory(device) }
+                #expect(try await device.service.resolveConflict(noteId: Self.id, strategy: .keepServer))
+            }
+            if third == .underTheNextKeyThen { try device.accountMoves() }
             try goesOn(["two"] + (third == .afterDeletingIt ? ["gone"] : []) + ["one", "zero"])
+            if third == .underTheNextKeyThen { try await device.joins() }
         } else {
             try goesOn(["two", "one", "zero"])
             try await device.joins()
@@ -675,6 +686,16 @@ struct SealedJoinItemsTests {
         try await device.synced()
 
         let conflict = try device.conflict(Self.id)
+        if isChosen {
+            // Kept as it was chosen or as it was replaced, and once
+            #expect(try device.text(Self.id) == "went on" && conflict == nil)
+            let kept = try device.history(Self.id).filter {
+                hasOwnText ? try ChangeVault.opened($0.content) == "their text"
+                    : SyncService.decodeAttachments($0.attachments).map(\.id) == files.map(\.id)
+            }
+            #expect(kept.count == 1)
+            return
+        }
         #expect(isSame ? conflict == nil : conflict?.serverContent == "went on")
         let kept = try device.history(Self.id).filter {
             hasOwnText ? try ChangeVault.opened($0.content) == "their text"
@@ -685,6 +706,33 @@ struct SealedJoinItemsTests {
             #expect(version.contentHash?.isEmpty == false && version.contentHash != SealedDevice.hash("one"))
             #expect(device.server.held("version", version.versionKey, in: device.account) != nil, "only here")
         }
+    }
+
+    /// As a sync of version 1 left it there, under the token that the other side has too.
+    private func hasThisSideInItsHistory(_ device: SealedDevice) throws {
+        try device.write { db in
+            var version = NoteVersionRecord.from(try #require(try NoteRecord.fetchOne(db, key: Self.id)), reason: "sync")
+            (version.versionKey, version.contentHash) = (CryptoService.generateUUID(), SealedDevice.hash("one"))
+            try version.insert(db)
+        }
+    }
+
+    @Test("Of two texts under one token, the one that wasn't chosen is nowhere", arguments: [ConflictResolutionStrategy.keepLocal, .keepServer, .keepBoth])
+    func neitherTextGoes(_ choice: ConflictResolutionStrategy) async throws {
+        let device = try SealedDevice.before()
+        try device.old("my text", id: Self.id, chain: ["one", "zero"]) { $0.needsSync = true }
+        try device.oldConflict(Self.id, with: "their text", hash: "one")
+        try device.plant(Self.id, "their text", chain: ["one", "zero"].map(SealedDevice.hash))
+        try await device.joins()
+        try hasThisSideInItsHistory(device)
+        #expect(try await device.service.resolveConflict(noteId: Self.id, strategy: choice))
+        for _ in 1...2 {
+            try device.write(SyncRepository.beginFullPull)
+            try await device.synced()
+        }
+        #expect(try device.conflict(Self.id) == nil)
+        let stored = try device.read { try String.fetchAll($0, sql: "SELECT content FROM notes UNION ALL SELECT content FROM note_versions") }
+        #expect(Set(try stored.map(ChangeVault.opened)) == ["my text", "their text"])
     }
 
     /// Settled, this side is built on the other one. That holds whatever happens before it's sent.
