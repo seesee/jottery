@@ -14,9 +14,10 @@ import { OTHER_KEY_ID, OTHER_PASSWORD, PASSWORD, THIRD_PASSWORD } from '../../..
 import { closeVault, ID, noteBody, sealed, token } from '../../../test/sealedVault';
 import { discardMove } from '../../services/sealedMoveRecord';
 import { forgetMove, moveView, whenIdle, type MoveView } from '../../services/accountMove';
-import { forgetScreens } from '../../services/accountScreens';
+import { forgetScreens, startJoin } from '../../services/accountScreens';
 import * as initService from '../../services/initService';
 import { changePassword, unlock } from '../../services/initService';
+import { encryptionRepository } from '../../services/encryptionRepository';
 import { keyManager } from '../../services/keyManager';
 import { noteService } from '../../services/noteService';
 import { forgetAccount, joinView, lookAtAccount, passwordCase, setWait } from '../../services/syncAccount';
@@ -24,7 +25,7 @@ import * as syncAccount from '../../services/syncAccount';
 import { unwrapSyncKey } from '../../services/sealedFormat';
 import { syncRepository } from '../../services/syncRepository';
 import { syncService } from '../../services/syncService';
-import { isLocked, notes, settings, syncStopped } from '../../stores/appStore';
+import { isLocked, isSyncing, notes, settings, syncStopped } from '../../stores/appStore';
 import type { UserSettings } from '../../types';
 import { toast } from '../../utils/toast.svelte';
 import ChangePasswordPanel from '../settings/ChangePasswordPanel.svelte';
@@ -54,6 +55,7 @@ afterEach(async () => {
   forgetMove();
   await whenIdle();
   await counting;
+  await vi.waitFor(() => expect(get(isSyncing)).toBe(false)); // the one that follows a joining
   forgetAccount();
   forgetScreens();
   notes.set([]);
@@ -471,6 +473,17 @@ it('the account\'s password says so too', async () => {
   await shows('Something went wrong on this device');
 });
 
+it('a hidden joining with this device\'s password says so if the account didn\'t get that, and doesn\'t just go', async () => {
+  await oldVault();
+  vi.spyOn(syncAccount, 'useOwnPassword').mockImplementation(async () => {
+    joinView.set({ step: 'joining' }); // the person hides it here
+    passwordCase.set('changedElsewhere'); // it is in, and then the connection is gone
+    return { stopped: 'offline' };
+  });
+  expect(await startJoin(PASSWORD, true)).toEqual({ isOver: false, stop: 'offline' });
+  expect(textOf(banner())).toContain('Your notes are syncing again. This device still unlocks with its own password.');
+});
+
 describe('an emptied server', () => {
   it('uploads only after the question, with Keep sync paused first', async () => {
     const vault = await sealedWorld();
@@ -561,7 +574,7 @@ it.each<[string, MoveView, string[], string[]]>([
   ['a giving up that was stopped', { purpose: 'upgrade', step: 'stopped', reason: 'cancelled', isKept: true, wasGivingUp: true }, ['It isn\'t given up yet'], ['Close']],
   ['a new key that didn\'t come to it, after the password', { purpose: 'replaceKey', step: 'elsewhere', device: 'Phone', canTakeOver: false, passwordChanged: true }, ['Your notes password has changed already. Use the new one on this device.'], ['Close']],
   ['a full account', { purpose: 'upgrade', step: 'stopped', reason: 'overQuota', copyBytes: 5 * 1024 * 1024 }, ['Your account is full', 'So far it takes 5'], ['Close']],
-  ['a move that waits for the server', { purpose: 'upgrade', step: 'running', progress: { read: 3, of: 12, sent: 2, files: 1 }, waiting: { seconds: 30 } }, ['Read: 3 of 12', 'Uploaded: 2', 'Files uploaded: 1', 'Trying again in 30 seconds', 'You can stop at any time'], ['Stop', 'Hide']],
+  ['a move that waits for the server', { purpose: 'upgrade', step: 'running', progress: { read: 3, of: 12, sent: 2, files: 1 }, waiting: { seconds: 30 } }, ['Read: 3 of 12', 'Uploaded: 2', 'Files uploaded: 1', 'Trying again in 30 seconds', 'If Jottery locks itself meanwhile, enter your notes password', 'You can stop at any time'], ['Stop', 'Hide']],
   ['what was left behind', { purpose: 'upgrade', step: 'done', leftBehind: 4, mayHoldOldCopies: true, passwordDiffers: true }, ['Left behind: 4', 'still removing earlier copies', 'its own password'], ['Close']],
 ])('shows %s', async (_name, view, texts, buttons) => {
   const { accountDialog } = await import('../../services/accountScreens');
@@ -589,6 +602,33 @@ it.each([['changedElsewhere', true], ['cannotOpen', false], ['damaged', false]] 
   [...document.querySelectorAll('button')].find(({ textContent }) => textContent?.includes('Change Password'))!.click();
   flushSync();
   expect(!!document.querySelector('[data-testid="password-takes-over"]')).toBe(isTold);
+});
+
+it.each([
+  ['what is known of it can\'t be read', () => vi.spyOn(syncAccount, 'showPassword'), enGB.settings.syncTab.changePassword.success],
+  ['the server\'s copy can\'t be looked at', () => vi.spyOn(syncRepository, 'getMetadata'), enGB.settings.syncTab.changePassword.serverKeyFailed],
+])('a password that has changed isn\'t said to have failed as %s', async (_what, failing, said) => {
+  await oldWorld();
+  views.push(mount(ChangePasswordPanel, { target: document.body }));
+  press('Change Password', document.body);
+  for (const [id, value] of [['current', PASSWORD], ['new', THIRD_PASSWORD], ['confirm', THIRD_PASSWORD]]) {
+    const input = document.querySelector<HTMLInputElement>(`#change-${id}-password`)!;
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  // From the moment that the new password opens the vault
+  const change = encryptionRepository.setMetadataIn.bind(encryptionRepository);
+  vi.spyOn(encryptionRepository, 'setMetadataIn').mockImplementation(async (...args) => {
+    await change(...args);
+    failing().mockRejectedValue(new Error('the storage is gone'));
+  });
+  flushSync();
+  [...document.querySelectorAll<HTMLButtonElement>('button')].filter(({ textContent }) => textContent?.trim() === enGB.settings.syncTab.changePassword.button).at(-1)!.click();
+
+  await vi.waitFor(() => { flushSync(); expect(document.querySelector('#change-new-password')).toBeNull(); });
+  expect([...vi.mocked(toast.success).mock.calls, ...vi.mocked(toast.error).mock.calls]).toEqual([[said]]);
+  vi.mocked(syncRepository.getMetadata).mockRestore?.();
+  expect(await initService.verifyUnlockPassword(THIRD_PASSWORD)).toBe(true);
 });
 
 it('the offer of the upgrade names the device that has begun it, in its dialogue too', async () => {

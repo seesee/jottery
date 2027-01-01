@@ -1060,3 +1060,46 @@ describe('while it joins', () => {
     expect(await brought()).toEqual([]);
   });
 });
+
+/** Version 1 changed no hash for the bin, so the note here and the one there can have one token */
+describe('a note that version 1 put in the bin, open in an editor as this device joins', () => {
+  const pullAll = async () => {
+    await getDB().put(STORES.SEALED_SYNC, { ...await device(), cursor: '', lastFullPull: undefined } as never, 'device');
+    vault.server.requests = [];
+    expect((await syncSealed(vault.account)).stopped).toBeUndefined();
+    expect(vault.server.requests.some(({ path }) => path === '/api/v2/sync/pull')).toBe(true);
+  };
+
+  it.each([
+    ['elsewhere, and it is typed in before', false, true, 'before'],
+    ['elsewhere, and it is typed in as the note comes', false, true, 'during'],
+    ['elsewhere, and it is typed in afterwards', false, true, 'after'],
+    ['here, and it is typed in before', true, false, 'before'],
+    ['here, and it is typed in as the note comes', true, false, 'during'],
+    ['here, and it is typed in afterwards', true, false, 'after'],
+  ])('%s: what was typed stays, and both sides agree on it after a full sync', async (_name, isBinnedHere, isBinnedThere, when) => {
+    const binned = { deleted: true, deletedAt: NOW };
+    await putRows({ notes: [await oldNote(1)] });
+    const tab = openInTab((await noteService.getNote(ID(1)))!);
+    if (isBinnedHere) await putRows({ notes: [await oldNote(1, binned)] });
+    await there(1, [hash('note 1')], { content: 'text 1', tags: [], ...(isBinnedThere && binned) });
+
+    if (when === 'before') await tab.save('typed');
+    vault.server.after = async ({ path }) => {
+      if (when === 'during' && path === '/api/v2/sync/pull') {
+        vault.server.after = undefined;
+        await tab.save('typed');
+      }
+      return undefined;
+    };
+    expect(await join(PASSWORD)).toMatchObject({ state: 'joined' });
+    vault.server.after = undefined;
+    if (when === 'after') await tab.save('typed');
+    await syncSealed(vault.account);
+    await pullAll();
+
+const here = (await note(1))!;
+    expect([await textOf(1), await theirText(1), await isWaiting(1)]).toEqual(['typed', 'typed', false]);
+    expect(await serverBody(vault, 'note', ID(1))).toMatchObject({ deleted: here.deleted, contentHash: here.contentHash });
+  });
+});

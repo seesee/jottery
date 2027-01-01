@@ -43,13 +43,30 @@ const conflictOf = ({ state }: HeldNote): ConflictData | undefined => isInConfli
 /**
  * The other side of a conflict that is about to be replaced, or to end without anybody being
  * asked, for the note's history. Nothing if the server's copy was built on it: another device
- * then knew it.
+ * then knew it. But its token can have stood for something else there, and proves nothing then:
+ * - It once stood for this side too, and another device may have gone on from that.
+ * - In an account that was emptied and filled again, another device had something else under it.
+ * Such a side is kept unless its contents are somewhere already, and under a token of its own.
+ * @param theirs - The server's copy, if it is a note
  */
-export async function lostSide({ note, state }: HeldNote, remoteChain: string[]): Promise<Note[]> {
+export async function lostSide(run: SealedRun, { note, state }: HeldNote, remoteChain: string[], theirs?: NoteBody): Promise<Note[]> {
   const conflict = conflictOf({ state });
-  if (!note || !conflict || (conflict.serverContentHash && remoteChain.includes(conflict.serverContentHash))) return [];
+  if (!note || !conflict) return [];
   // One from before this device joined has a text whatever became of the note
-  return serverCopyForHistory(note, conflict, requireMasterKey(), conflict.serverCreatedAt !== undefined);
+  const isWhole = conflict.serverCreatedAt !== undefined;
+  const sides = () => serverCopyForHistory(note, conflict, requireMasterKey(), isWhole);
+  const token = conflict.serverContentHash;
+  if (!token || !remoteChain.includes(token)) return sides();
+  if (state?.tokenOfTwo !== token && theirs?.contentHash !== token) return [];
+
+  const [side] = await sides();
+  const body = side && await ownBody(run, side);
+  if (!body) return side ? [{ ...side, contentHash: newToken() }] : [];
+  // Version 1's says nothing of a colour, nor of fields that this client doesn't know
+  const compared = (one: NoteBody | VersionBody) => contentsOf(isWhole ? one : { ...one, color: undefined, extra: {} });
+  const mine = await ownBody(run, note);
+  const isElsewhere = [mine, theirs].some(other => other && compared(other) === compared(body)) || await isInHistory(run, note.id, body, compared);
+  return isElsewhere ? [] : [{ ...side, contentHash: newToken() }];
 }
 
 /** What a note's history keeps of a state, and so what would be lost with it */
@@ -75,11 +92,11 @@ async function readBack<Own extends NoteBody | VersionBody>(make: () => Promise<
 }
 
 /** Whether a note's history holds the same as a body, however it is encrypted there */
-async function isInHistory(run: SealedRun, id: string, body: NoteBody): Promise<boolean> {
-  const wanted = contentsOf(body);
+async function isInHistory(run: SealedRun, id: string, body: NoteBody, compared: (body: NoteBody | VersionBody) => string = contentsOf): Promise<boolean> {
+  const wanted = compared(body);
   for (const version of await getDB().getAllFromIndex(STORES.NOTE_VERSIONS, 'noteId', id)) {
     const held = await readBack(() => bodyOfVersion(version, run.keys));
-    if (held && contentsOf(held) === wanted) return true;
+    if (held && compared(held) === wanted) return true;
   }
   return false;
 }
@@ -137,10 +154,10 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
       if (remote.state === 'gone') return undefined;
       if (isWaiting) {
         // The server took this side, so the other one is over.
-        // With both sides the same, the editor holds text that it is about to save over this one
+        // Both have one token only while the editor holds text that it is about to save over this one
         const replaced = conflict?.serverContentHash === local.token
           ? await serverCopyForHistory(note, conflict, requireMasterKey(), true)
-          : await lostSide(held, remote.chain);
+          : await lostSide(run, held, remote.chain, body.type === 'note' ? body : undefined);
         return {
           write: tx => store({ ...note, ...noteAsServers(remote.token, remote.chain) }, replaced, synced(), tx),
           after: () => { keeps(replaced); shown(); },
@@ -193,15 +210,17 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
       case 'take': {
         if (body.type === 'deletion') return undefined;
         const taken = { ...await noteFrom(body, note), ...noteAsServers(remote.token, remote.chain) };
-        const replaced = await lostSide(held, remote.chain);
+        const replaced = await lostSide(run, held, remote.chain, body.type === 'note' ? body : undefined);
         const onlyHere: Note[] = [];
         let isKept = false;
-        if (note && local.state === 'live' && (isUnknown || note.deletionHeld || local.token === remote.token)) {
+        // The person once chose this over what another device has under its token, and that may have gone on from there
+        const isOfTwo = local.state === 'live' && !!local.token && state?.tokenOfTwo === local.token;
+        if (note && local.state === 'live' && (isUnknown || isOfTwo || note.deletionHeld || local.token === remote.token)) {
           const own = await ownBody(run, note);
           isKept = !own || contentsOf(own) !== contentsOf(body);
           if (isKept && !(own && await isInHistory(run, id, own))) {
             // Under the token of another state, a version that has it already would hide this one. A held note has the deletion's
-            const isAnothers = note.deletionHeld || local.token === remote.token;
+            const isAnothers = isOfTwo || note.deletionHeld || local.token === remote.token;
             const kept = { ...note, contentHash: isAnothers ? newToken() : local.token ?? undefined };
             // If the chain was cut, the server most likely had it, so there is nothing to send
             (isUnknown && !isLost ? onlyHere : replaced).push(kept);
@@ -257,7 +276,7 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
           ...await asServerSide(theirs, key, true),
           ...await commonAncestor(id, local.chain, remote.chain, conflict, arrival.ancestor),
         });
-        const replaced = await lostSide(held, remote.chain);
+        const replaced = await lostSide(run, held, remote.chain, body.type === 'note' ? body : undefined);
         return {
           write: tx => store({ ...note, contentHash: local.token ?? undefined, serverHash: accepted ?? undefined, needsSync: true }, replaced, waiting, tx),
           after: () => { keeps(replaced); shown(); conflictNoteIds.push(id); },
@@ -274,7 +293,7 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
           if (isSameSide(conflict, remote)) return undefined;
           const { serverAcceptedHash: _mark, ...last } = conflict ?? await asServerSide(note, requireMasterKey(), true);
           const waiting = conflictState(id, { ...last, serverCreatedAt: last.serverCreatedAt ?? note.createdAt, ...theirs });
-          const replaced = await lostSide(held, remote.chain);
+          const replaced = await lostSide(run, held, remote.chain);
           return {
             write: async tx => {
               await store({ ...note, contentHash: local.token ?? undefined, needsSync: true }, replaced, waiting, tx);

@@ -155,7 +155,7 @@ describe('items', () => {
 
 it.each(['.', '..', '', 'a\nb'])('asks for no file by an id that no address can hold: %j', async id => {
   script();
-  for (const call of [getOldBlob(SERVER, id), putMoveBlob(SERVER, 'm', id, new Uint8Array(29))]) expect((await failure(call)).reason).toBe('cannot_ask');
+  for (const call of [() => getOldBlob(SERVER, id), () => putMoveBlob(SERVER, 'm', id, new Uint8Array(29))]) expect((await failure(call())).reason).toBe('cannot_ask');
   expect(asked).toEqual([]);
 });
 

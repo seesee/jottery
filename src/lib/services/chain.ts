@@ -68,6 +68,20 @@ export function placeOn(item: ChainItem, remoteChain: readonly string[], newToke
   return { contentHash: newToken, parentHash: remoteChain[0] ?? null, hashChain: cut(chain, accepted) };
 }
 
+/**
+ * This side of an open conflict, if the other side's token is its own or in its chain. That would say
+ * that the server took this side, or that it was built on the other one, and nobody has chosen yet.
+ * Null if it is neither, and then the side keeps what it has.
+ */
+export function apartFrom(side: ChainItem, other: Pick<ChainItem, 'contentHash' | 'hashChain'>, newToken: string): Revision | null {
+  const theirs = token(other.contentHash);
+  const own = repairChain(side);
+  if (!theirs || !own.includes(theirs)) return null;
+  // With one token, which of the two chains is this side's nobody knows
+  const chain = (own[0] === theirs ? repairChain(other) : own).filter(entry => entry !== theirs);
+  return { contentHash: newToken, parentHash: chain[0] ?? null, hashChain: cut([newToken, ...chain], null) };
+}
+
 export type VersionAction =
   | 'store'
   | 'ignore' // held already

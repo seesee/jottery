@@ -76,7 +76,7 @@ describe('a pulled note goes by the shared rules in the store too', () => {
   const storable = (cases: unknown) => (cases as Case[]).filter((each): each is Stored => each.remote.state === 'live' || each.remote.state === 'gone');
   const cases = storable(rules.cases);
   const whileJoining = storable(rules.casesWhileJoining);
-  it('of which most can be stored', () => expect(cases).toHaveLength(71));
+  it('of which most can be stored', () => expect(cases).toHaveLength(76));
 
   it.each([...cases.map(given => [given.name, given, false] as const), ...whileJoining.map(given => [given.name, given, true] as const)])('%s', async (_name, given, isJoining) => {
     await hold(given.local);

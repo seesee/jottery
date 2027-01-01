@@ -1731,6 +1731,7 @@
       "sent": "已上传：{sent}",
       "files": "已上传文件：{files}",
       "keepOpen": "请保持 Jottery 打开。您可以继续书写：所写内容会在之后上传。",
+      "mayLock": "如果 Jottery 在此期间自动锁定，请输入笔记密码，它会从中断处继续。",
       "stopHint": "您可以随时停止。不会丢失任何内容，之后可以继续。",
       "waiting": "服务器暂时无法继续。{seconds} 秒后重试。",
       "retrying": "正在重试…",

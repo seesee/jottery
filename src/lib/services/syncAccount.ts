@@ -106,6 +106,14 @@ export async function inTurnSoon<Result extends { state: string }>(run: () => Pr
   }
 }
 
+/**
+ * An ordinary sync after a joining or a move. Those have the turn of one, so what the person wrote
+ * meanwhile hasn't gone up, and a message of the server, which comes only once, started nothing.
+ */
+export async function syncAfterwards(): Promise<void> {
+  if (!keyManager.isLocked()) await syncService.syncNow().catch(error => { console.warn('[Account] Could not sync afterwards:', error); });
+}
+
 // ---------------------------------------------------------------- Looking
 
 const showCase = async (notes?: AccountNotes): Promise<void> => {
@@ -267,7 +275,10 @@ async function joinOrAsk(asker: Asker, situation: 'needsKey' | 'committed', pass
 
 /** With a password that the person typed for it. What is left is in `accountNeed`, and how far it is in `joinView` */
 export function joinAccount(password: string): Promise<JoinResult> {
-  return inLine(async () => settle(await shown(await inTurnSoon(() => join(password, alone, watched())))));
+  return inLine(async () => settle(await shown(await inTurnSoon(() => join(password, alone, watched()))))).then(result => {
+    if (result.state === 'joined') void syncAfterwards();
+    return result;
+  });
 }
 
 /** How far it is. Once the app has locked nobody is shown that */
@@ -316,7 +327,8 @@ export type OwnPasswordAnswer = 'done' | 'wrongPassword' | { stopped: JoinStop }
  * button that says so: it is the one call that replaces a key without looking at it.
  */
 export function useOwnPassword(password: string): Promise<OwnPasswordAnswer> {
-  return inLine(async () => {
+  let hasJoined = false;
+  return inLine<OwnPasswordAnswer>(async () => {
     if (!await verifyUnlockPassword(password)) return 'wrongPassword';
     try {
       const asker = await ownConnection();
@@ -325,6 +337,7 @@ export function useOwnPassword(password: string): Promise<OwnPasswordAnswer> {
         const result = await settle(await shown(await inTurnSoon(() => joinWithOwnKey(alone, watched()))));
         if (result.state === 'stopped') return { stopped: result.reason };
         if (result.state !== 'joined') return { stopped: result.state === 'syncIsRunning' ? 'alreadySyncing' : 'needsKey' };
+        hasJoined = true;
       }
       if (await checkServerPassword(password) !== 'inStep') await rewrapSyncKey(password, { replace: true });
       await rememberCase(await ownConnection(), undefined);
@@ -336,7 +349,7 @@ export function useOwnPassword(password: string): Promise<OwnPasswordAnswer> {
       await showCase();
       return { stopped: stop.reason };
     }
-  });
+  }).finally(() => { if (hasJoined) void syncAfterwards(); });
 }
 
 // ---------------------------------------------------------------- The first key
@@ -362,7 +375,7 @@ export type UploadAnswer = JoinResult | { state: 'wrongPassword'; isIn: boolean 
 
 /** Upload this device's notes to an account that was emptied. If another device was first, this one joins what it made */
 export function uploadAgain(password: string): Promise<UploadAnswer> {
-  return inLine(async () => {
+  return inLine<UploadAnswer>(async () => {
     if (!await verifyUnlockPassword(password)) return { state: 'wrongPassword', isIn: false };
     const result = await giveFirstKey(password);
     if (!result) {
@@ -372,6 +385,9 @@ export function uploadAgain(password: string): Promise<UploadAnswer> {
       return joined;
     }
     if (result.state === 'joined' || result.isIn) await look();
+    return result;
+  }).then(result => {
+    if (result.state === 'joined') void syncAfterwards();
     return result;
   });
 }

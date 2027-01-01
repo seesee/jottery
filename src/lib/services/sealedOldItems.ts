@@ -12,12 +12,13 @@
  * stored only if it is still as it was read, and otherwise looked at again.
  */
 
-import type { DeletionRecord, Note, SavedSearch } from '../types';
+import type { ConflictData, DeletionRecord, Note, SavedSearch } from '../types';
 import { asTimestampString } from '../utils/timestamps';
-import { isServersWhole } from './conflictService';
+import { apartFrom, storedTokens } from './chain';
+import { conflictState, isServersWhole } from './conflictService';
 import { STORES } from './db';
 import { isOnlyBinned } from './noteRepository';
-import { isToken } from './sealedBody';
+import { isToken, type DeletionBody, type NoteBody, type SearchBody } from './sealedBody';
 import { newToken } from './sealedFormat';
 import { afterFullPull, prepareToJoin, readOldDate, settleOldDeletion, tokenBeforeJoining, type ServerItem } from './sealedJoinRules';
 import { lostSide } from './sealedNotes';
@@ -39,8 +40,11 @@ const asOld = <Kind extends 'note' | 'search'>(kind: Kind, { id, modifiedAt, con
 
 type Marks = Partial<Pick<Note, 'contentHash' | 'parentHash' | 'hashChain' | 'needsSync' | 'serverHash' | 'syncedAt' | 'lackedToken'>>;
 
-/** What changes of an item before the pull, or undefined: nothing */
-async function preparedMarks(run: SealedRun, kind: 'note' | 'search', item: Note | SavedSearch, unsent: boolean, accepted: string | null): Promise<Marks | undefined> {
+/**
+ * What changes of an item before the pull, or undefined: nothing
+ * @param conflict - That it waits in. Its other side's token stays out of this side's chain
+ */
+async function preparedMarks(run: SealedRun, kind: 'note' | 'search', item: Note | SavedSearch, unsent: boolean, accepted: string | null, conflict?: ConflictData): Promise<Marks | undefined> {
   const old = asOld(kind, item);
   if (!unsent) {
     if (isRealToken(item.contentHash)) return undefined;
@@ -48,22 +52,36 @@ async function preparedMarks(run: SealedRun, kind: 'note' | 'search', item: Note
     if (contentHash) return { contentHash };
     // No device could make a token for it, so nobody has it under one. It goes on as a new item
   }
-  const acceptedToken = isRealToken(accepted) ? accepted : undefined;
-  const revision = await prepareToJoin({ ...old, acceptedToken, unsent: true }, newToken(), run.keys);
+  const other = { contentHash: conflict?.serverContentHash, hashChain: storedTokens(conflict?.serverHashChain).filter(isToken) };
+  const acceptedToken = isRealToken(accepted) && accepted !== other.contentHash ? accepted : undefined;
+  const revision = (isRealToken(other.contentHash) && apartFrom({ ...old, hashChain: storedTokens(old.hashChain).filter(isToken) }, other, newToken()))
+    || await prepareToJoin({ ...old, acceptedToken, unsent: true }, newToken(), run.keys);
   return { ...revision, needsSync: true, serverHash: acceptedToken, ...(!unsent && { lackedToken: revision?.contentHash }) };
 }
 
 /** Give every unsent note and search a token that nothing else has: its hash may not have moved with the change */
 export async function prepare(run: SealedRun): Promise<void> {
-  await changeEach(run, await noteIdsOf(run), noteIn, async ({ note, state }) => {
+  await changeEach(run, await noteIdsOf(run), noteIn, async ({ note, state: stored }) => {
     if (!note) return undefined;
-    const marks = await preparedMarks(run, 'note', note, isChanged(note, state), acceptedTokenOf(note, state));
+    // One that was open as this device was disconnected is open again, and goes the way of any from before
+    const left = isInConflict(stored) || !isChanged(note) ? undefined : stored?.leftConflict;
+    const state = stored && left ? { ...stored, ...conflictState(note.id, left) } : stored;
+    const conflict = isInConflict(state) ? state?.conflictData : undefined;
+    const marks = await preparedMarks(run, 'note', note, isChanged(note, state), acceptedTokenOf(note, state), conflict);
+    const theirs = conflict?.serverContentHash;
+    const tokenOfTwo = isRealToken(theirs) && [note.contentHash, ...storedTokens(note.hashChain)].includes(theirs) ? theirs : undefined;
     // Some releases left that on a note that was taken out of the bin again
     const isHeld = !!note.deletionHeld && note.deleted;
     if (!marks && isHeld === !!note.deletionHeld) return undefined;
     // That was told by the hashes, of which one is another now
     const onlyBinned = !isInConflict(state) && isChanged(note) && (note.onlyBinned || isOnlyBinned(note));
-    return { write: tx => putNote(tx, { ...note, ...marks, onlyBinned, deletionHeld: isHeld || undefined }) };
+    return {
+      write: async tx => {
+        await putNote(tx, { ...note, ...marks, onlyBinned, deletionHeld: isHeld || undefined });
+        if (left) await updateNoteStateIn(tx, note.id, conflictState(note.id, left));
+        if (tokenOfTwo) await updateNoteStateIn(tx, note.id, { tokenOfTwo });
+      },
+    };
   });
   await changeEach(run, await searchIdsOf(run), searchIn, async ({ search }) => {
     const marks = search && await preparedMarks(run, 'search', search, isChanged(search), acceptedTokenOf(search));
@@ -78,8 +96,8 @@ export async function prepare(run: SealedRun): Promise<void> {
  * Settle what waited here from before for an item that the pull brought, so that the rules of
  * any pull can go on with it. A deletion that goes up is then built on the item, which those pass over.
  */
-export async function settleFirst(run: SealedRun, kind: 'note' | 'search', id: string, server: Exclude<ServerItem, { state: 'absent' }>, chain: string[] = []): Promise<void> {
-  if (kind === 'note') await change(run, noteIn(id), held => endingOldConflict(run, held, chain));
+export async function settleFirst(run: SealedRun, kind: 'note' | 'search', id: string, server: Exclude<ServerItem, { state: 'absent' }>, body?: NoteBody | SearchBody | DeletionBody): Promise<void> {
+  if (kind === 'note') await change(run, noteIn(id), held => endingOldConflict(run, held, body));
   await settleDeletion(run, kind, id, server);
 }
 
@@ -87,12 +105,12 @@ export async function settleFirst(run: SealedRun, kind: 'note' | 'search', id: s
  * End a conflict with a copy that isn't this account's. The note counts as unsent, and whether it
  * is in a conflict with what the account has is for the pull to say. The other side stays in the
  * note's history, unless the account's copy was built on it.
- * @param chain - That copy's
+ * @param theirs - That copy, if there is one
  */
-async function endingOldConflict(run: SealedRun, held: HeldNote, chain: string[]): Promise<Change | undefined> {
+async function endingOldConflict(run: SealedRun, held: HeldNote, theirs?: NoteBody | SearchBody | DeletionBody): Promise<Change | undefined> {
   const { note, state } = held;
   if (!note || !isInConflict(state) || (state?.conflictData && isServersWhole(state.conflictData))) return undefined;
-  const replaced = await lostSide(held, chain);
+  const replaced = await lostSide(run, held, theirs?.hashChain ?? [], theirs?.type === 'note' ? theirs : undefined);
   return {
     write: async tx => {
       const alone = standingAlone(note, state);
@@ -136,7 +154,7 @@ export async function compare(run: SealedRun): Promise<void> {
   const brought = { note: new Set(await namesUnder(run, broughtKey('note', ''))), search: new Set(await namesUnder(run, broughtKey('search', ''))) };
 
   const notes = (await noteIdsOf(run)).filter(id => !brought.note.has(id));
-  await changeEach(run, notes, noteIn, held => endingOldConflict(run, held, []));
+  await changeEach(run, notes, noteIn, held => endingOldConflict(run, held));
   await changeEach(run, notes, noteIn, async ({ note, state }) => {
     if (!note || isInConflict(state)) return undefined;
     const changed = { unsent: isChanged(note), onlyBinned: !!note.onlyBinned };

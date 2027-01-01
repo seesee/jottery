@@ -6,11 +6,11 @@ import 'fake-indexeddb/auto';
 import { get } from 'svelte/store';
 import { addMessages, locale } from 'svelte-i18n';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { oldWorld, openAccount, plantMuch, quickPasswords, sealedWorld } from '../../test/movingVault';
+import { arrivesAfterJoining, oldWorld, openAccount, plantMuch, quickPasswords, sealedWorld } from '../../test/movingVault';
 import { oldNote, oldVault, putRows, rowsOf, wrappedFor } from '../../test/oldVault';
 import { OTHER_KEY_ID, OTHER_PASSWORD, PASSWORD, THIRD_PASSWORD } from '../../test/secrets';
 import { closeVault, ID, type JoinedVault } from '../../test/sealedVault';
-import { isLocked, notes, settings, syncsEnded, syncStopped } from '../stores/appStore';
+import { isLocked, isSyncing, notes, settings, syncsEnded, syncStopped } from '../stores/appStore';
 import { vaultReloads } from '../stores/storeHelpers';
 import type { UserSettings } from '../types';
 import { followUp } from './accountMove';
@@ -34,7 +34,8 @@ beforeEach(() => {
   isLocked.set(false);
   for (const level of ['log', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation(() => {});
 });
-afterEach(async () => { forgetAccount(); notes.set([]); await closeVault(); vi.restoreAllMocks(); });
+const allSynced = () => vi.waitFor(() => expect(get(isSyncing)).toBe(false));
+afterEach(async () => { await allSynced(); forgetAccount(); notes.set([]); await closeVault(); vi.restoreAllMocks(); });
 
 const asked = ({ server }: Pick<JoinedVault, 'server'>) => server.requests.map(({ method, path }) => `${method} ${path}`);
 /** A device of version 1 whose account another device has upgraded, under a password */
@@ -254,6 +255,22 @@ describe('another device has upgraded the account', () => {
     expect(get(passwordCase)).toBe('changedElsewhere');
   });
 
+  it('what a third device sends while this one joins is here soon after, and not only at the next change', async () => {
+    const vault = await upgradedElsewhere();
+    await lookAtAccount();
+    arrivesAfterJoining(vault);
+    expect((await joinAccount(PASSWORD)).state).toBe('joined');
+    await vi.waitFor(() => expect(shownNotes()).toContain(ID(700)));
+  });
+
+  it('a password that joins nothing starts no sync either', async () => {
+    await upgradedElsewhere(OTHER_PASSWORD);
+    await lookAtAccount();
+    const syncs = vi.spyOn(syncService, 'syncNow');
+    await joinAccount(THIRD_PASSWORD);
+    expect(syncs).not.toHaveBeenCalled();
+  });
+
   it('shows what came before it was stopped, and doesn\'t ask again for what the next sync does by itself', async () => {
     const vault = await upgradedElsewhere();
     await putRows({ notes: [await oldNote(1)] });
@@ -321,7 +338,9 @@ describe('the server\'s notes were deleted', () => {
     await lookAtAccount();
     expect(await uploadAgain(OTHER_PASSWORD)).toMatchObject({ state: 'wrongPassword' });
     expect(vault.server.vaultOf(vault.account).state).toBe('empty');
+    const syncs = vi.spyOn(syncService, 'syncNow');
     expect((await uploadAgain(PASSWORD)).state).toBe('joined');
+    expect(syncs).toHaveBeenCalledTimes(1);
     expect((await openAccount(vault.server, vault.account)).items.has(`note ${ID(1)}`)).toBe(true);
     expect(get(accountNeed)).toEqual({ kind: 'none' });
     expect((await syncRepository.getMetadata())?.account?.emptied).toBeUndefined();
@@ -482,7 +501,9 @@ describe('the account\'s password', () => {
     expect(await syncRepository.isJoined()).toBe(false);
     world.server.before = undefined;
     expect(await lookAtAccount(PASSWORD)).toMatchObject({ kind: 'password', why: 'own', hasOwnKey: true });
+    const syncs = vi.spyOn(syncService, 'syncNow');
     expect(await useOwnPassword(PASSWORD)).toBe('done');
+    await vi.waitFor(() => expect(syncs).toHaveBeenCalledTimes(1));
     expect(await syncRepository.isJoined()).toBe(true);
     await openAccount(world.server, world.account, PASSWORD);
     expect(get(accountNeed)).toEqual({ kind: 'none' });

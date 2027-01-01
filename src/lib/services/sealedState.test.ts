@@ -867,9 +867,9 @@ describe('the accepted token of a note in a conflict', () => {
     expect(await token()).toBeNull();
   });
 
-  it('is the server\'s present one only if this note was built on it', async () => {
+  it('is never the server\'s present one, even if this note was made from it: the person is still to choose', async () => {
     const built = await refusedNote(accepted => ({ serverContentHash: accepted, serverHashChain: [] }));
-    expect(await built.token()).toBe(built.accepted);
+    expect(await built.token()).toBeNull();
 
     const other = await refusedNote(() => ({ serverContentHash: 'S', serverHashChain: ['S'], ancestorHash: 'S' }));
     expect(await other.token()).toBeNull();
