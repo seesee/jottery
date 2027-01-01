@@ -9,7 +9,7 @@
 # use a Node image with no linux/arm/v7 build, and it keeps npm out of emulation.
 # The major has to match .nvmrc, which every test job uses, so that the release is
 # built by the Node that was tested. scripts/check-node-version.sh checks it.
-FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS web-builder
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS web-builder
 WORKDIR /app
 
 # Registry fetches intermittently time out; raise npm's fetch timeouts/retries and
@@ -42,7 +42,7 @@ RUN npm run build
 # -----------------------------
 # Stage 2: Build the Admin Dashboard
 # -----------------------------
-FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS admin-builder
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS admin-builder
 WORKDIR /app/admin
 
 # Same npm network hardening as the web-builder stage (see above)
@@ -144,7 +144,7 @@ RUN cat /usr/bin/caddy > /tmp/caddy && chmod 0755 /tmp/caddy
 # -----------------------------
 # Stage 5: Final unified runtime image (Caddy + Server)
 # -----------------------------
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 
 # source ties the package on ghcr.io to this repository, which shows the
 # repository's README and visibility there.
