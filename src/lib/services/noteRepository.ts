@@ -69,10 +69,12 @@ function hasUnsentChange(note: Note, syncState: NoteSyncMetadata | undefined): b
   if (isInConflict(syncState)) return true;
   if (!needsPush(note)) return false;
 
-  const onlyBinned = note.deleted && note.syncedAt != null
-    && note.contentHash !== undefined && note.contentHash === note.serverHash;
-  return !onlyBinned;
+  return !isOnlyBinned(note);
 }
+
+/** Whether putting it in the bin is the only unsent change of a note that has one, which until joining shows in its hashes */
+export const isOnlyBinned = (note: Note): boolean =>
+  note.deleted && note.syncedAt != null && note.contentHash !== undefined && note.contentHash === note.serverHash;
 
 /** Keep the hash the server holds, before a change that doesn't alter the hash marks the note */
 function rememberServerHash(note: Note): void {

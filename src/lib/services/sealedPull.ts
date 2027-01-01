@@ -12,12 +12,13 @@ import { getItem, pullItems } from './sealedClient';
 import { mayHaveArrived } from './sealedFiles';
 import { isKnownKind, openSealed } from './sealedItems';
 import { applyNote, deletionsToHold } from './sealedNotes';
+import { settleFirst } from './sealedOldItems';
 import { giveUp, isAboutPush, nameOf, pullAnswered, reportUnverified } from './sealedRecords';
 import { putRecords, readIn, storeIn, SyncStopped, type SealedRun } from './sealedRun';
 import { applySearch } from './sealedSearches';
-import { change, markVersionsUnsent, noteAsLocal, noteIn, putNote, type HeldNote } from './sealedState';
+import { asRemote, change, markVersionsUnsent, noteAsLocal, noteIn, putNote, type HeldNote } from './sealedState';
 import { applyVersion } from './sealedVersions';
-import { saveProgressIn, syncRepository, unverifiedKey } from './syncRepository';
+import { broughtKey, saveProgressIn, syncRepository, unverifiedKey } from './syncRepository';
 
 /** A server says at first how much is left. It may get more meanwhile, but a pull ends, whatever it says later */
 const itemsAtMost = (remaining: number) => 2 * remaining + 10_000;
@@ -69,11 +70,20 @@ export async function pull(run: SealedRun, onPage?: (applied: number, remaining:
     }
     ({ nextCursor: cursor, hasMore } = page);
     const isDone = isWhole && !hasMore;
-    await storeIn(run, tx => saveProgressIn(tx, { cursor, ...(isDone && { lastFullPull: new Date().toISOString(), isPullingAll: undefined }) }));
+    // Of a joining, it isn't all done yet: what the account lacks is still to be found
+    const done = run.isJoining ? { joinStage: 'compare' } as const : { lastFullPull: new Date().toISOString(), isPullingAll: undefined };
+    await storeIn(run, async tx => {
+      if (run.isJoining) await putRecords(tx, broughtBy([...page.items, ...page.unreadable]));
+      await saveProgressIn(tx, { cursor, ...(isDone && done) });
+    });
     onPage?.(page.items.length, page.remaining);
   }
   run.hasAll = true;
 }
+
+/** What a joining has to know later: what the account has something of, were it a deletion or what nobody can open */
+const broughtBy = (items: { kind?: unknown; id?: unknown }[]) => Object.fromEntries(items.flatMap(({ kind, id }) =>
+  typeof id === 'string' && (kind === 'note' || kind === 'search') ? [[broughtKey(kind, id), { brought: true } as const]] : []));
 
 /** The record of a version goes with its note, so it says which that is */
 const noteOf = (kind: SealedKind, noteId: string | null | undefined) => kind === 'version' && noteId ? { noteId } : {};
@@ -102,9 +112,13 @@ async function applyPage(run: SealedRun, items: SealedItem[]): Promise<void> {
   }
 }
 
+const serverItem = (body: NoteBody | SearchBody | DeletionBody) =>
+  body.type === 'deletion' ? { state: 'gone' } as const : { state: 'live', modifiedAt: body.modifiedAt, chain: asRemote(body).chain } as const;
+
 /** Store an item that a server has, by the rules for its kind */
 async function applyOpened(run: SealedRun, { id, kind }: Opened['item'], body: Body, isHeld: boolean): Promise<void> {
   if (body.type === 'version') return applyVersion(run, body);
+  if (run.isJoining && kind !== 'version' && await settleFirst(run, kind, id, serverItem(body), body.hashChain)) return;
   if (kind === 'search') return applySearch(run, id, body as SearchBody | DeletionBody);
   if (body.type === 'note') mayHaveArrived(run, body.attachments.map(attachment => attachment.id));
   await applyNote(run, id, body as NoteBody | DeletionBody, { isHeld });

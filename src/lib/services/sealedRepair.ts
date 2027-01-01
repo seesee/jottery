@@ -24,7 +24,8 @@ async function step(act: (run: SealedRun) => Promise<RepairResult>): Promise<{ r
   let result: RepairResult = 'failed';
   const outcome = await alone(() => runToEnd(own.server, async run => {
     await checkVault(run);
-    result = await act(run);
+    // What is here from before is still to be held against the account, by rules that are only for that
+    if (!run.isJoining) result = await act(run);
   }));
   return outcome === 'taken' || outcome.stopped ? { result: 'failed' } : { result, outcome };
 }

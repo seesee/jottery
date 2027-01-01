@@ -120,7 +120,7 @@ export async function readSituation(from?: Asker): Promise<AccountSituation> {
   });
 }
 
-const STOPS: Record<Exclude<Situation, 'current'>, StopReason> = {
+export const STOPS: Record<Exclude<Situation, 'current'>, StopReason> = {
   oldServer: 'oldServer',
   lowerGeneration: 'lowerGeneration',
   committed: 'committed',
@@ -137,7 +137,7 @@ export async function checkVault(run: Asker): Promise<void> {
 }
 
 /** Whether a password opens a wrapped key, and what is in it is the key of that name. It takes as long as an unlock */
-async function opensWith(
+export async function opensWith(
   { wrappedKey, generation, keyId }: { wrappedKey: string; generation: number; keyId: string }, password: string, userId: string
 ): Promise<boolean> {
   try {

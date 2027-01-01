@@ -1,0 +1,188 @@
+/**
+ * Joining a sealed account (docs/superpowers/specs/2026-12-30-sealed-sync-design.md, "Joining"):
+ * this device gets the account's key, and is in the account from the one transaction that stores
+ * it. What it holds from before is then held against what the server has (sealedOldItems.ts), by
+ * the sync that follows at once, or by the next one if that is stopped. No password is needed
+ * for that any more.
+ *
+ * All of it is done in the turn of a sync, so nothing of version 1 is under way (syncLock.ts).
+ *
+ * Nothing in the interface calls this until sealed sync is switched on
+ * (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
+ */
+
+import { CryptoError } from '../errors';
+import { STORES, writeTogether } from './db';
+import { deriveSyncKeys, SealedDataError, unwrapSyncKey } from './sealedFormat';
+import { stopFor, SyncStopped, type SealedOutcome, type StopReason } from './sealedRun';
+import { syncInTurn } from './sealedSync';
+import { opensWith, ownConnection, putFirstKey, readSituation, STOPS, type AccountSituation, type Asker } from './sealedVault';
+import { alone } from './syncLock';
+import { connectedIn, joinIn, JOINING_STORES, storedKeyOf, syncRepository } from './syncRepository';
+import { envelopeOpenedBy, isEnvelopeIn, type Envelope } from './vaultPassword';
+
+export type JoinStop = StopReason
+  | 'newAccount' // it has no key yet, see `putFirstKey`
+  | 'unknownUser' // the connection doesn't say whose it is, and no key opens without that. Connecting again does
+  | 'unreadableKey'; // what the server has is no key that any password opens
+
+/** `hasOwnKey`: this device made the account's key itself, and can join with it, see `joinWithOwnKey` */
+export type JoinResult =
+  /** In the account, and everything from before is held against it. `sync` says what the sync did that did so */
+  | { state: 'joined'; sync: SealedOutcome; passwordDiffers?: true }
+  /** Of the account. It can have been given another key while this device joined */
+  | { state: 'needsPassword'; hasOwnKey?: true }
+  | { state: 'wrongPassword'; hasOwnKey?: true }
+  | { state: 'syncIsRunning' }
+  /** With `sync`, this device is in the account, and the next sync goes on with what is left */
+  | { state: 'stopped'; reason: JoinStop; retryAfterSeconds?: number; error?: unknown; sync?: SealedOutcome };
+
+/** An account's key, as `putFirstKey` or a move gives it */
+export interface AccountKey {
+  syncKey: Uint8Array;
+  generation: number;
+  keyId: string;
+}
+
+type Joiner = Asker & { userId: string };
+
+/** So often the account can be given another key meanwhile, all of which the password opens */
+const MAX_TRIES = 3;
+
+/**
+ * Join the account that this device is connected to, or go on with that.
+ * @param password - The notes password that the account's key is wrapped with. It needn't be this
+ * vault's: that stays as it is, and this device then remembers that the two differ
+ */
+export const join = (password?: string): Promise<JoinResult> =>
+  untilJoined((asker, found) => enterWithPassword(asker, found, password));
+
+/**
+ * Join with a key that this device has at hand, right after it gave it to the account.
+ * @param password - This vault's, which the key was wrapped with. If it isn't any more, this
+ * changes nothing and says `needsPassword`: the key has to be wrapped again first, which
+ * `putFirstKey` does. Without it, the vault's password is taken to differ from the account's
+ */
+export const joinWith = (key: AccountKey, password?: string): Promise<JoinResult> =>
+  untilJoined(async (asker, { situation, vault }) => {
+    if (vault?.state !== 'ready' || !['needsKey', 'committed'].includes(situation)) return stoppedBy(situation);
+    if (vault.generation !== key.generation || vault.keyId !== key.keyId) return { state: 'stopped', reason: 'moving' };
+    if (password === undefined) return enter(asker, key, vault, null);
+    const envelope = await envelopeOpenedBy(password);
+    if (!envelope) return { state: 'needsPassword' };
+    return enter(asker, key, vault, envelope, { isTheAccounts: await opensWith(vault, password, asker.userId), isNeeded: true });
+  });
+
+/**
+ * Join with the key that this device made for the account, where the server has it under a
+ * password that nobody here knows. This vault keeps its own.
+ */
+export const joinWithOwnKey = (): Promise<JoinResult> =>
+  untilJoined(async (asker, { situation, vault }) => {
+    const own = situation === 'committed' ? await openOwnKey() : null;
+    if (vault?.state !== 'ready' || !own) return situation === 'committed' ? { state: 'needsPassword' } : stoppedBy(situation);
+    return enter(asker, own, vault, null);
+  });
+
+/** What keeps this device from entering the account, or undefined once it is in */
+type Entering = (asker: Joiner, found: AccountSituation) => Promise<JoinResult | undefined>;
+
+async function untilJoined(enterIt: Entering): Promise<JoinResult> {
+  try {
+    const result = await alone(async () => {
+      for (let tries = 1; ; tries++) {
+        // Again each time, as this device is in another joining since
+        const { userId, ...asker } = await ownConnection();
+        if (!userId) return { state: 'stopped', reason: 'unknownUser' } as const;
+        const found = await readSituation(asker);
+        if (found.situation !== 'current') {
+          const refusal = await enterIt({ ...asker, userId }, found);
+          // For the key before this one it was right
+          if (refusal) return refusal.state === 'wrongPassword' && tries > 1 ? { ...refusal, state: 'needsPassword' } as const : refusal;
+        }
+        const sync = await syncInTurn(asker.server);
+        if (sync.stopped !== 'needsKey' || tries === MAX_TRIES) return await resultOf(sync);
+      }
+    });
+    return result === 'taken' ? { state: 'syncIsRunning' } : result;
+  } catch (error) {
+    const stop = stopFor(error);
+    return { state: 'stopped', reason: stop?.reason ?? 'failed', retryAfterSeconds: stop?.retryAfterSeconds, ...(!stop && { error }) };
+  }
+}
+
+async function resultOf(sync: SealedOutcome): Promise<JoinResult> {
+  const { stopped, retryAfterSeconds, error } = sync;
+  if (stopped === 'needsKey') return { state: 'needsPassword' };
+  const device = await syncRepository.getSealedDevice();
+  if (!device || device.joinStage) return { state: 'stopped', reason: stopped ?? 'left', retryAfterSeconds, error, sync };
+  return { state: 'joined', sync, ...(device.passwordChangedElsewhere && { passwordDiffers: true }) };
+}
+
+const stoppedBy = (situation: AccountSituation['situation']): JoinResult =>
+  ({ state: 'stopped', reason: situation === 'newAccount' || situation === 'current' ? 'newAccount' : STOPS[situation] });
+
+/** The key that this device made for the account, if it can still be read */
+async function openOwnKey(): Promise<AccountKey | null> {
+  try {
+    const own = await syncRepository.openMove();
+    return own && { syncKey: own.syncKey, generation: own.record.generation, keyId: own.record.keyId };
+  } catch (error) {
+    if (error instanceof CryptoError) return null;
+    throw error;
+  }
+}
+
+async function enterWithPassword(asker: Joiner, { situation, vault }: AccountSituation, password?: string): Promise<JoinResult | undefined> {
+  if (vault?.state !== 'ready' || !['needsKey', 'committed'].includes(situation)) return stoppedBy(situation);
+  const hasOwn = situation === 'committed' && !!await openOwnKey();
+  const own = hasOwn ? { hasOwnKey: true } as const : {};
+  if (password === undefined) return { state: 'needsPassword', ...own };
+
+  const { generation, keyId } = vault;
+  let syncKey: Uint8Array | undefined;
+  try {
+    syncKey = await unwrapSyncKey(vault.wrappedKey, password, asker.userId, generation);
+  } catch (error) {
+    if (!(error instanceof SealedDataError)) throw error;
+    if (error.reason !== 'wrongPassword') return { state: 'stopped', reason: 'unreadableKey' };
+  }
+  const envelope = await envelopeOpenedBy(password);
+  if (syncKey) {
+    // Of another key than the vault says, nothing that it holds would open
+    if ((await deriveSyncKeys(syncKey)).keyId !== keyId) return { state: 'stopped', reason: 'unreadableKey' };
+    return enter(asker, { syncKey, generation, keyId }, vault, envelope);
+  }
+  // This vault's password, changed since this device gave the account its key. It is given that
+  // again under this one. Any other password mustn't get that far: the key would be wrapped with it
+  if (!hasOwn || !envelope) return { state: 'wrongPassword', ...own };
+  const made = await putFirstKey(password);
+  if (!made.isStored) return { state: 'wrongPassword', ...own };
+  return enter(asker, made, made, envelope, { isNeeded: true });
+}
+
+/**
+ * Store the key, with which this device is in the account.
+ * @param envelope - What the account's password opened of this vault. Null if it isn't the vault's own
+ * @param isNeeded - Store nothing if it isn't the vault's any more
+ */
+async function enter(
+  asker: Joiner,
+  { syncKey, generation, keyId }: AccountKey,
+  { keyUpdatedAt }: { keyUpdatedAt: string },
+  envelope: Envelope | null,
+  { isTheAccounts = true, isNeeded = false } = {}
+): Promise<JoinResult | undefined> {
+  const wrappedSyncKey = await storedKeyOf(syncKey);
+  const isIn = await writeTogether([...JOINING_STORES, STORES.ENCRYPTION], async tx => {
+    if (!await connectedIn(tx, asker)) throw new SyncStopped('left');
+    const isOwn = !!envelope && await isEnvelopeIn(tx, envelope);
+    if (isNeeded && !isOwn) return false;
+    await joinIn(tx, {
+      wrappedSyncKey, generation, keyId, keyUpdatedAt, joinStage: 'prepare',
+      ...(!(isOwn && isTheAccounts) && { passwordChangedElsewhere: true }),
+    });
+    return true;
+  });
+  return isIn ? undefined : { state: 'needsPassword' };
+}

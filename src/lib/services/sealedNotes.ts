@@ -44,10 +44,11 @@ const conflictOf = ({ state }: HeldNote): ConflictData | undefined => isInConfli
  * asked, for the note's history. Nothing if the server's copy was built on it: another device
  * then knew it.
  */
-async function lostSide({ note, state }: HeldNote, remoteChain: string[]): Promise<Note[]> {
+export async function lostSide({ note, state }: HeldNote, remoteChain: string[]): Promise<Note[]> {
   const conflict = conflictOf({ state });
   if (!note || !conflict || (conflict.serverContentHash && remoteChain.includes(conflict.serverContentHash))) return [];
-  return serverCopyForHistory(note, conflict, requireMasterKey(), true);
+  // One from before this device joined has a text whatever became of the note
+  return serverCopyForHistory(note, conflict, requireMasterKey(), conflict.serverCreatedAt !== undefined);
 }
 
 /** What a note's history keeps of a state, and so what would be lost with it */
@@ -149,8 +150,9 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
     const isUnknown = local.state === 'live' && (!local.unsent || local.onlyBinned)
       && ![accepted, local.token].some(token => token && remote.chain.includes(token));
     const isLost = isUnknown && !isCut(remote.chain, local.chain);
-    // A note from a backup counts as clean, but comes without a sync state: this account may never have had it
-    const isToTell = isLost && !!state;
+    // A note from a backup counts as clean, but comes without a sync state: this account may never have had it.
+    // Nor need it have had what another server took, before this device joined
+    const isToTell = isLost && !!state && !run.isJoining;
 
     switch (action) {
       case 'report':

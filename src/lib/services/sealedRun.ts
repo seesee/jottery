@@ -157,6 +157,8 @@ export interface SealedRun {
   keys: SyncKeys;
   /** Tells this joining from another, see `joiningIn` */
   joining: string;
+  /** What this vault holds from before still has to be held against the account, see sealedOldItems.ts */
+  isJoining: boolean;
   outcome: SealedOutcome;
   /** Live notes deleted so far, and how many that may reach */
   deletions: { used: number; limit: number | null };
@@ -200,6 +202,7 @@ export async function startRun(server: SealedServer): Promise<SealedRun> {
     vault: { generation: device.generation, keyId: device.keyId },
     keys: await deriveSyncKeys(syncKey),
     joining: device.wrappedSyncKey,
+    isJoining: device.joinStage !== undefined,
     outcome: emptyOutcome(),
     deletions: { used: 0, limit: null },
     givenUp: new Set(),

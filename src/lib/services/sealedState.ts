@@ -74,6 +74,39 @@ export async function change<Held>(
   }
 }
 
+/** So many items at a time, as they come with their text */
+const EACH_AT_ONCE = 100;
+
+/** `change` for many items, a part of them in one transaction. Whatever has moved meanwhile is decided again by itself */
+export async function changeEach<Held>(
+  run: SealedRun,
+  ids: string[],
+  readOne: (id: string) => (tx: ReadTransaction) => Promise<Held>,
+  decide: (held: Held) => Promise<Change | undefined>
+): Promise<void> {
+  for (let from = 0; from < ids.length; from += EACH_AT_ONCE) {
+    const part = ids.slice(from, from + EACH_AT_ONCE);
+    const held = await readIn(run, tx => Promise.all(part.map(id => readOne(id)(tx))));
+    const decided: { id: string; before: string; change: Change }[] = [];
+    for (const [index, id] of part.entries()) {
+      const before = JSON.stringify(held[index]);
+      const change = await decide(held[index]);
+      if (change) decided.push({ id, before, change });
+    }
+    if (decided.length === 0) continue;
+    const moved = await storeIn(run, async tx => {
+      const left: string[] = [];
+      for (const { id, before, change } of decided) {
+        if (JSON.stringify(await readOne(id)(tx)) === before) await change.write(tx);
+        else left.push(id);
+      }
+      return left;
+    });
+    for (const { id, change } of decided) if (!moved.includes(id)) await change.after?.();
+    for (const id of moved) await change(run, readOne(id), decide);
+  }
+}
+
 // ---------------------------------------------------------------- As the rules look at it
 
 /** An item's token. One from before there were hashes has the one that every device makes for it */

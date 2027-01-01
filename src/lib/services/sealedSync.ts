@@ -10,11 +10,13 @@
 import { SyncStopped, emptyOutcome, goOnWithout, isPassing, startRun, stopFor, type SealedOutcome, type SealedRun } from './sealedRun';
 import { SealedSyncError, type SealedServer } from './sealedClient';
 import { fetchFiles, removeFreed } from './sealedFiles';
+import { compare, prepare } from './sealedOldItems';
 import { askForSkipped, pull } from './sealedPull';
 import { push, sendMissing } from './sealedPush';
 import { gotThrough, readRecords } from './sealedRecords';
 import { checkVault, sendOwedKey } from './sealedVault';
 import { alone } from './syncLock';
+import { syncRepository } from './syncRepository';
 
 const MAX_ROUNDS = 3;
 
@@ -22,9 +24,12 @@ export type OnPage = (applied: number, remaining: number) => void;
 
 /** Sync, and say what came of it. This never throws */
 export async function syncSealed(server: SealedServer, onPage?: OnPage): Promise<SealedOutcome> {
-  const outcome = await alone(() => runToEnd(server, run => rounds(run, onPage)));
+  const outcome = await alone(() => syncInTurn(server, onPage));
   return outcome === 'taken' ? { ...emptyOutcome(), stopped: 'alreadySyncing' } : outcome;
 }
+
+/** The same for whoever has the turn already. An unfinished joining goes on first */
+export const syncInTurn = (server: SealedServer, onPage?: OnPage): Promise<SealedOutcome> => runToEnd(server, run => rounds(run, onPage));
 
 /** Do something as a sync does it, and tell whatever ends it early as a reason */
 export async function runToEnd(server: SealedServer, steps: (run: SealedRun) => Promise<void>): Promise<SealedOutcome> {
@@ -80,8 +85,15 @@ async function got(run: SealedRun, step: (run: SealedRun) => Promise<void>): Pro
 
 async function rounds(run: SealedRun, onPage?: OnPage): Promise<void> {
   await checkVault(run);
+  // What was typed since has to be there as it is prepared, or pulled against
+  if (run.isJoining && (await syncRepository.getSealedDevice())?.joinStage === 'prepare') await prepare(run);
   // Before anything else, as until then another device has to be given the old password
   await got(run, async () => { await sendOwedKey(run); });
+  if (run.isJoining) {
+    // Also if it had got to its end: what another device did since then counts
+    await pull(run, onPage);
+    await compare(run);
+  }
   for (let round = 1; round <= MAX_ROUNDS; round++) {
     run.hasMoreToPush = false;
     const isPushed = await got(run, push);

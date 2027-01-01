@@ -415,7 +415,7 @@ function sealedServerSide(conflict: ConflictData, joined: boolean): Partial<Note
  * every field of it. It isn't if the conflict is from before this device joined, or from an
  * account it has left, or is with a copy that this device had stored.
  */
-function isServersWhole(conflict: ConflictData): boolean {
+export function isServersWhole(conflict: ConflictData): boolean {
   return conflict.serverCreatedAt !== undefined && conflict.serverAcceptedHash === undefined;
 }
 
