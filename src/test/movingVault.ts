@@ -7,6 +7,7 @@ import { requireMasterKey } from '../lib/services/keyManager';
 import type { Body } from '../lib/services/sealedBody';
 import { deriveSyncKeys, openBlob, sealBlob, unwrapSyncKey, type SyncKeys } from '../lib/services/sealedFormat';
 import { openSealed } from '../lib/services/sealedItems';
+import type { LeftItem, MoveOutcome } from '../lib/services/sealedMove';
 import { syncRepository } from '../lib/services/syncRepository';
 import type { AttachmentRef, SyncNote, SyncNoteVersion, SyncSavedSearch } from '../lib/types';
 import { arrayBufferToBase64, base64ToUint8Array } from '../lib/utils/base64';
@@ -175,3 +176,20 @@ export async function sealedWorld(): Promise<JoinedVault> {
 
 /** How many rows the move has here */
 export const rowsLeft = () => getDB().count(STORES.SEALED_MOVE);
+
+export type Shown = Pick<LeftItem, 'name' | 'entry'>;
+/** What a move asks about, as the interface hands it back */
+export const shownBy = (outcome: MoveOutcome): Shown[] => outcome.state === 'needsAgreement' ? outcome.items.map(({ name, entry }) => ({ name, entry })) : [];
+
+/** Agree to whatever is asked about, for as long as there is something new */
+export async function agreeing(go: (agreed: Shown[]) => Promise<MoveOutcome>): Promise<{ outcome: MoveOutcome; agreed: Shown[] }> {
+  let agreed: Shown[] = [];
+  const copied = new Set<string>();
+  for (let times = 0; times < 5; times++) {
+    const outcome = await go(agreed);
+    outcome.copiedNoteIds?.forEach(id => copied.add(id));
+    if (outcome.state !== 'needsAgreement') return { outcome: { ...outcome, ...(copied.size > 0 && { copiedNoteIds: [...copied] }) }, agreed };
+    agreed = [...agreed, ...shownBy(outcome)];
+  }
+  throw new Error('it asks for ever');
+}

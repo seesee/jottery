@@ -6,7 +6,7 @@
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { oldNote, oldWorld, openAccount, plantBad, plantMuch, plantOld, quickPasswords, rowsLeft, sealedWorld, type OldWorld } from '../../test/movingVault';
+import { agreeing, oldNote, oldWorld, openAccount, plantBad, plantMuch, plantOld, quickPasswords, rowsLeft, sealedWorld, type OldWorld } from '../../test/movingVault';
 import { connect, oldNote as localNote, setPassword } from '../../test/oldVault';
 import { actAt, closeAt, points, reset, worthActingAt, type Point } from '../../test/points';
 import { closeVault, ID, noteBody, pushes, sealed, synced, type JoinedVault } from '../../test/sealedVault';
@@ -33,10 +33,9 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-const AGREED = [`file:${ID(62)}`, `note:${ID(60)}`, `note:${ID(61)}`, 'note:my-note', 'version:my-note:1'];
 const pace = { now: () => 0, wait: async () => {} };
-const runIt = (purpose: MovePurpose, password = PASSWORD, takeOver = false) =>
-  runMove({ purpose, password, takeOver, agreed: AGREED, copyNotes: true, pace, sync: async () => {} });
+const runIt = async (purpose: MovePurpose, password = PASSWORD, takeOver = false) =>
+  (await agreeing(agreed => runMove({ purpose, password, takeOver, agreed, copyNotes: true, pace, sync: async () => {} }))).outcome;
 
 /** The app can also be closed after each request */
 function countRequests<Of extends JoinedVault>(world: Of): Of {
@@ -151,7 +150,7 @@ describe.each(['upgrade', 'replaceKey'] as const)('%s', purpose => {
       reset();
       const move = await syncRepository.getMove();
       if (move) {
-        const gaveUp = await giveUpMove(move.moveId!, pace);
+        const gaveUp = await giveUpMove(move.moveId!, { pace });
         expect(['gaveUp', 'committed'], label).toContain(gaveUp.state);
         ends[gaveUp.state as 'gaveUp']++;
         if (gaveUp.state === 'gaveUp') {

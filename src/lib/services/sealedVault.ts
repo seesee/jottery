@@ -45,6 +45,12 @@ export async function ownConnection(): Promise<Asker & { userId?: string }> {
   return { server: { endpoint: metadata.syncEndpoint, apiKey }, apiKey: metadata.apiKey, joining, userId: metadata.userId };
 }
 
+/** Before a request. @throws SyncStopped if sync has been switched off since, or this device has left the account */
+export async function requireSyncOn(asker: Connection): Promise<void> {
+  const account = await readTogether([STORES.SYNC_METADATA, STORES.SEALED_SYNC], tx => connectedIn(tx, asker));
+  if (!account?.syncEnabled) throw new SyncStopped('left');
+}
+
 type AccountStore = 'sync_metadata' | 'sealed_sync' | 'seen_accounts' | 'sealed_move' | 'encryption';
 type AccountTransaction = IDBPTransaction<JotteryDB, AccountStore[], 'readwrite'>;
 

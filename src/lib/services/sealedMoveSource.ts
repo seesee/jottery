@@ -6,6 +6,7 @@
  * Nothing is stored here, and nothing is taken from this device's own copy of anything.
  */
 
+import { arrayBufferToBase64 } from '../utils/base64';
 import { rewriteAttachmentReferences } from '../utils/attachmentMarkdown';
 import { getNoteTitle } from '../utils/noteTitle';
 import type { MoveTrouble, SealedItem, SealedKind } from '../types';
@@ -18,6 +19,7 @@ import {
   convertDeletion, convertNote, convertSearch, convertVersion, type Converted, type OpenedAttachment, type OpenedDeletion, type OpenedNote, type OpenedSearch, type OpenedVersion,
 } from './sealedConvert';
 import { openBlob, SealedDataError, sealBlob, type SyncKeys } from './sealedFormat';
+import { itemsAtMost } from './sealedPull';
 import { isKnownKind, openSealed, sealBody, sealDeletionBody, UnwritableItem } from './sealedItems';
 
 /** Why something can't be moved as it is. `field` says what of it is to blame */
@@ -26,15 +28,15 @@ export interface Trouble {
   field?: string;
 }
 
-/** For the person to know it by, where it can be read */
+/** For the person to know it by, where it can be read. The title of a file is its name */
 export interface About {
   title?: string;
   date?: string;
 }
 
-/** A file that is there and can't be moved */
+/** A file that is there and can't be moved. `entry` as in `SourceItem`, where it could be had */
 export class UnmovableFile extends Error {
-  constructor(readonly trouble: Trouble) {
+  constructor(readonly trouble: Trouble, readonly entry?: string) {
     super('A file can\'t be moved');
   }
 }
@@ -56,14 +58,24 @@ export interface SourceItem {
   files: string[];
   seal(): Promise<{ ok: true; item: SealedItem } | { ok: false; trouble: Trouble; canCopy?: true }>;
   about(): Promise<About>;
-  /** As a note, or a version of one, under ids that a sealed account can have. Null if that can't be either */
-  copy?(): Promise<ItemCopy | null>;
+  /** A hash of it as the server sent it, which says whether it is still what the person was shown */
+  entry(): Promise<string>;
+  /** What it calls one of its files, where that can be read */
+  nameOfFile(id: string): Promise<string | undefined>;
+  /**
+   * As a note, or a version of one, under ids that a sealed account can have. Null if that can't be either
+   * @param to - The id of the copied note. Without it a note gets one that follows from its id and what is
+   * in it: the same on every device that has the old key, and however often it is asked for
+   */
+  copy?(to?: string): Promise<ItemCopy | null>;
 }
 
 export interface ItemCopy {
   body: NoteBody | VersionBody;
   /** Where its files are, and what they are called in the copy */
   files: { from: string; to: string }[];
+  /** For a version whose key names its number: one that says nothing of that */
+  otherKey?: string;
 }
 
 export interface SourcePage {
@@ -76,10 +88,18 @@ export interface SourcePage {
   remaining?: number;
 }
 
+export interface SourceFile {
+  sealed: Uint8Array;
+  /** As that of an item */
+  entry(): Promise<string>;
+}
+
 export interface MoveSource {
+  /** What `counted` and `remaining` say of its pages is said of the notes alone */
+  countsNotesOnly?: true;
   page(cursor: string): Promise<SourcePage>;
   /** Under the new key. Null if the server has none. Throws an UnmovableFile for one that can't be had */
-  file(id: string): Promise<Uint8Array | null>;
+  file(id: string): Promise<SourceFile | null>;
   /** One by its name, where the server can be asked for that. Null if it has none */
   item?(kind: string, id: string): Promise<SourceItem | null>;
   /** A file as the person added it, for a copy of its note */
@@ -88,6 +108,9 @@ export interface MoveSource {
 
 /** Runs a request, again if it fails for something that passes */
 export type Patiently = <Result>(request: () => Promise<Result>) => Promise<Result>;
+
+const hashOf = async (what: string | Uint8Array): Promise<string> =>
+  arrayBufferToBase64(await crypto.subtle.digest('SHA-256', (typeof what === 'string' ? new TextEncoder().encode(what) : what) as BufferSource));
 
 const ID_FIELDS = ['id', 'noteId', 'versionKey', 'attachments'];
 const DATE_FIELDS = ['createdAt', 'modifiedAt', 'syncedAt', 'deletedAt', 'archivedAt', 'lockedAt'];
@@ -143,23 +166,30 @@ export function readySource(server: SealedServer, vault: VaultRef, keys: { from:
         const opened = await open();
         return opened.ok ? aboutBody(opened.body) : {};
       },
+      entry: async () => hashOf(JSON.stringify([item.rev, await hashOf(item.data)])),
+      async nameOfFile(file) {
+        const opened = await open();
+        return opened.ok && 'attachments' in opened.body ? opened.body.attachments.find(({ id: of }) => of === file)?.filename : undefined;
+      },
     };
   };
   /** An entry of a page that is no item, but has a name */
-  const unreadable = (kind: SealedKind, id: string, noteId?: string): SourceItem => ({
+  const unreadable = (kind: SealedKind, id: string, rev?: string, noteId?: string): SourceItem => ({
     kind, id, isGone: false, files: [], ...(noteId !== undefined && { noteId }),
     seal: async () => ({ ok: false, trouble: { reason: 'unreadable' } }),
     about: async () => ({}),
+    entry: () => hashOf(JSON.stringify([rev ?? null])),
+    nameOfFile: async () => undefined,
   });
 
   return {
     async page(cursor) {
       const { items, unreadable: entries, nextCursor, hasMore, remaining } = await patiently(() => pullItems(server, vault, cursor));
-      const named = entries.map(({ kind, id, noteId }) => {
+      const named = entries.map(({ kind, id, rev, noteId }) => {
         // What has no name can't be left behind either
         if (kind === undefined || id === undefined) throw new SealedSyncError('unreadable_reply');
         if (kind !== 'note' && kind !== 'version' && kind !== 'search') throw new UnknownKind();
-        return unreadable(kind, id, noteId);
+        return unreadable(kind, id, rev, noteId);
       });
       return { items: [...items.map(sourceItem), ...named], nextCursor, hasMore, counted: items.length + named.length, remaining };
     },
@@ -174,10 +204,10 @@ export function readySource(server: SealedServer, vault: VaultRef, keys: { from:
       try {
         bytes = await openBlob(keys.from, id, sealed);
       } catch (error) {
-        if (error instanceof SealedDataError) throw new UnmovableFile({ reason: 'unreadable' });
+        if (error instanceof SealedDataError) throw new UnmovableFile({ reason: 'unreadable' }, await hashOf(sealed));
         throw error;
       }
-      return sealBlob(keys.to, id, bytes);
+      return { sealed: await sealBlob(keys.to, id, bytes), entry: () => hashOf(sealed) };
     },
   };
 }
@@ -394,21 +424,31 @@ export function legacySource(server: SealedServer, { oldKeys, knownFiles }: OldA
     }
   }
 
+  /** What every kind has */
+  const told = (fields: Fields): Pick<SourceItem, 'entry' | 'nameOfFile'> => ({
+    entry: () => hashOf(JSON.stringify(fields)),
+    nameOfFile: async file => (await openedFiles(fields).catch(() => [])).find(({ id }) => id === file)?.filename,
+  });
+
   const noteIn = (entry: unknown): SourceItem => {
     const id = idIn(entry, 'id');
     const fields = entry as Fields;
-    const copy = () => copied(async () => {
+    const copy = (to?: string) => copied(async () => {
       const { opened, files } = await copiedFiles(await openedNote(fields));
-      return { converted: await convertNote({ ...opened, id: await idFor(oldKeys[0].bytes, 'note', id) }, newKeys), files };
+      // Without what a server counts, or is made under the new key
+      const contents = JSON.stringify({ ...opened, version: undefined, contentHash: undefined, parentHash: undefined, hashChain: undefined });
+      return { converted: await convertNote({ ...opened, id: to ?? await idFor(oldKeys[0].bytes, 'note', `${id}\n${contents}`) }, newKeys), files };
     });
     return {
       kind: 'note', id, isGone: false, files: filesOf(fields),
       async seal() {
         const sealed = await sealedFrom({ kind: 'note', id }, () => openedNote(fields), convertNote);
-        return !sealed.ok && !isUuid(id) && await copy() ? { ...sealed, canCopy: true } : sealed;
+        // What is wrong can be its id, or those of its files
+        return !sealed.ok && sealed.trouble.reason === 'badId' && await copy() ? { ...sealed, canCopy: true } : sealed;
       },
       about: () => aboutEntry(fields, titleOf(fields), 'modifiedAt', 'createdAt'),
-      ...(!isUuid(id) && { copy }),
+      ...told(fields),
+      copy,
     };
   };
 
@@ -417,18 +457,21 @@ export function legacySource(server: SealedServer, { oldKeys, knownFiles }: OldA
     const noteId = idIn(entry, 'noteId');
     const fields = entry as Fields;
     const number = id.startsWith(`${noteId}:`) ? id.slice(noteId.length + 1) : '';
-    const copy = () => copied(async () => {
-      const { bytes } = oldKeys[0];
-      const { opened, files } = await copiedFiles(await openedVersion(fields));
-      const copyOf = await idFor(bytes, 'note', noteId);
-      const versionKey = /^\d{1,15}$/.test(number) ? `${copyOf}:${number}` : await idFor(bytes, 'version', id);
-      return { converted: await convertVersion({ ...opened, noteId: copyOf, versionKey }, newKeys), files };
-    });
+    const copy = async (to = noteId) => {
+      const otherKey = await idFor(oldKeys[0].bytes, 'version', `${to}\n${id}`);
+      const made = await copied(async () => {
+        const { opened, files } = await copiedFiles(await openedVersion(fields));
+        const versionKey = /^\d{1,15}$/.test(number) ? `${to}:${number}` : otherKey;
+        return { converted: await convertVersion({ ...opened, noteId: to, versionKey }, newKeys), files };
+      });
+      return made && { ...made, otherKey };
+    };
     return {
       kind: 'version', id, noteId, isGone: false, files: filesOf(fields),
       seal: () => sealedFrom({ kind: 'version', id }, () => openedVersion(fields), convertVersion),
       about: () => aboutEntry(fields, titleOf(fields), 'createdAt', 'syncedAt'),
-      ...(!isUuid(noteId) && { copy }),
+      ...told(fields),
+      copy,
     };
   };
 
@@ -439,6 +482,7 @@ export function legacySource(server: SealedServer, { oldKeys, knownFiles }: OldA
       kind: 'search', id, isGone: false, files: [],
       seal: () => sealedFrom({ kind: 'search', id }, () => openedSearch(fields), convertSearch),
       about: () => aboutEntry(fields, () => opened('name', given(fields, 'name', 'string')), 'modifiedAt', 'createdAt'),
+      ...told(fields),
     };
   };
 
@@ -449,20 +493,24 @@ export function legacySource(server: SealedServer, { oldKeys, knownFiles }: OldA
       kind: 'note', id, isGone: true, files: [],
       seal: () => sealedFrom({ kind: 'note', id }, () => openedDeletion(fields), convertDeletion),
       about: () => aboutEntry(fields, async () => { throw new Unopened('content'); }, 'deletedAt'),
+      ...told(fields),
     };
   };
 
-  async function openFile(id: string): Promise<Uint8Array | null> {
+  async function openStored(id: string): Promise<{ bytes: Uint8Array; stored: Uint8Array } | null> {
     const stored = await patiently(() => getOldBlob(server, id)).catch(fileTrouble);
     if (!stored) return null;
     const encrypted = encryptedIn(new TextDecoder().decode(stored));
-    if (!encrypted) throw new UnmovableFile({ reason: 'unreadable' });
-    return withAnyKey(async key => new Uint8Array(await cryptoService.decryptBinary(encrypted, key))).catch(() => {
-      throw new UnmovableFile({ reason: 'unreadable' });
+    const entry = () => hashOf(stored);
+    if (!encrypted) throw new UnmovableFile({ reason: 'unreadable' }, await entry());
+    const bytes = await withAnyKey(async key => new Uint8Array(await cryptoService.decryptBinary(encrypted, key))).catch(async () => {
+      throw new UnmovableFile({ reason: 'unreadable' }, await entry());
     });
+    return { bytes, stored };
   }
 
   return {
+    countsNotesOnly: true,
     async page(cursor) {
       const page = await patiently(() => pullOldPage(server, cursor, knownFiles));
       // A deletion first: were a server to have a note and its deletion, the note has to win
@@ -472,10 +520,10 @@ export function legacySource(server: SealedServer, { oldKeys, knownFiles }: OldA
       if (page.hasMore && items.length === 0) throw new SealedSyncError('unreadable_reply');
       return { items, nextCursor: page.nextCursor, hasMore: page.hasMore, counted: page.notes.length, ...(page.totalCount !== undefined && { remaining: Math.max(page.totalCount - page.notes.length, 0) }) };
     },
-    openFile,
+    openFile: async id => (await openStored(id))?.bytes ?? null,
     async file(id) {
-      const bytes = await openFile(id);
-      return bytes && sealBlob(newKeys, id, bytes);
+      const opened = await openStored(id);
+      return opened && { sealed: await sealBlob(newKeys, id, opened.bytes), entry: () => hashOf(opened.stored) };
     },
   };
 }
@@ -490,22 +538,37 @@ export function leadingOn(): (cursor: string) => string {
   };
 }
 
+/** A server of version 1 counts only notes. No account has this many things for each, all in all */
+const MOST_FOR_A_NOTE = 100;
+
+/** The pages after a cursor, which come to an end whatever the server says */
+export async function* pagesAfter(source: MoveSource, start: string): AsyncGenerator<SourcePage, void, undefined> {
+  const on = leadingOn();
+  let seen = 0;
+  let limit: number | undefined;
+  for (let cursor = start, hasMore = true; hasMore;) {
+    const page = await source.page(on(cursor));
+    limit ??= itemsAtMost((page.remaining ?? 0) + page.counted) * (source.countsNotesOnly ? MOST_FOR_A_NOTE : 1);
+    seen += page.items.length;
+    if (seen > limit) throw new SealedSyncError('unreadable_reply');
+    yield page;
+    ({ nextCursor: cursor, hasMore } = page);
+  }
+}
+
 /**
  * Whether a key opens anything that the server holds, or there is nothing to open. If not, it is
  * another account's, and a move would leave everything behind.
  */
 export async function opensAnything(source: MoveSource): Promise<boolean> {
-  const on = leadingOn();
   let hasAny = false;
-  for (let cursor = '', hasMore = true; hasMore;) {
-    const page = await source.page(on(cursor));
-    for (const item of page.items) {
+  for await (const { items } of pagesAfter(source, '')) {
+    for (const item of items) {
       if (item.isGone) continue;
       hasAny = true;
       const sealed = await item.seal();
       if (sealed.ok || sealed.trouble.reason !== 'unreadable') return true;
     }
-    ({ nextCursor: cursor, hasMore } = page);
   }
   return !hasAny;
 }

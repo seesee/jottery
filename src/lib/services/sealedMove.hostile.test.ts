@@ -6,13 +6,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { FakeRequest } from '../../test/fakeSealedServer';
-import { bytesOf, oldBlob, oldWorld, openAccount, plantMuch, quickPasswords, rowsLeft, sealedWorld, type OldWorld } from '../../test/movingVault';
+import { agreeing, bytesOf, oldBlob, oldWorld, openAccount, plantMuch, quickPasswords, rowsLeft, sealedWorld, type OldWorld } from '../../test/movingVault';
 import { USER, wrappedFor } from '../../test/oldVault';
 import { OTHER_SYNC_KEY, PASSWORD, SYNC_KEY } from '../../test/secrets';
 import { closeVault, ID, synced, type JoinedVault } from '../../test/sealedVault';
 import { noteService } from './noteService';
 import { deriveSyncKeys, sealBlob, unwrapSyncKey, wrapSyncKey } from './sealedFormat';
 import { giveUpMove, runMove, type MoveOptions } from './sealedMove';
+import { pagesAfter, type MoveSource } from './sealedMoveSource';
 import { syncRepository } from './syncRepository';
 
 beforeEach(() => quickPasswords());
@@ -124,7 +125,8 @@ describe.each(['upgrade', 'replaceKey'] as const)('%s', purpose => {
     let commits = 0;
     server.before = async request => isCommit(request) && ++commits < 50
       ? json({ error: 'no', code: 'copy_incomplete', absent: { items: [{ kind: 'note', id: ID(1) }], blobs: [] } }, 409) : undefined;
-    const outcome = await runMove({ purpose, password: PASSWORD, pace, sync: async () => {}, agreed: [`note:${ID(1)}`] });
+    const { outcome, agreed } = await agreeing(each => runMove({ purpose, password: PASSWORD, pace, sync: async () => {}, agreed: each }));
+    expect(agreed.map(({ name }) => name)).toEqual([`note:${ID(1)}`]);
     expect(outcome).toEqual({ state: 'stopped', reason: 'copyIncomplete' });
     expect(commits).toBe(10);
   });
@@ -180,6 +182,16 @@ describe.each(['upgrade', 'replaceKey'] as const)('%s', purpose => {
     expect(world.server.requests.length).toBeLessThan(60);
   });
 
+  it('a list without an end', async () => {
+    let n = 0;
+    rewrite(world, ({ path, method }) => path.startsWith(MOVE) && method === 'GET', (said: { items: unknown[] }) => said.items.length === 0 ? said
+      : { ...said, items: Array.from({ length: 2000 }, () => ({ kind: 'note', id: crypto.randomUUID(), rev: 'x'.repeat(22) })), after: `further.${++n}` });
+    const { fetch } = world.server;
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => fetch(String(url).replace(/\?after=further.*/, ''), init));
+    expect(await run(purpose)).toEqual({ state: 'stopped', reason: 'unreadableReply' });
+    expect(n).toBeLessThan(10);
+  });
+
   it('a list that goes round for ever', async () => {
     let n = 0;
     world.server.before = async ({ path }) => path.startsWith(MOVE) && n > 1000 ? json({}, 400) : undefined;
@@ -225,7 +237,7 @@ describe.each(['upgrade', 'replaceKey'] as const)('%s', purpose => {
         state: 'ready', generation: generation - 1, keyId: (await deriveSyncKeys(SYNC_KEY)).keyId, wrappedKey: await wrappedFor(PASSWORD), keyUpdatedAt: 'first', move: null, was: keyId,
       });
     };
-    const gaveUp = await giveUpMove(record.moveId!, pace);
+    const gaveUp = await giveUpMove(record.moveId!, { pace });
     expect(['committed', 'stopped']).toContain(gaveUp.state);
     expect(await syncRepository.getMove()).toMatchObject({ keyId: record.keyId });
   });
@@ -237,4 +249,32 @@ describe.each(['upgrade', 'replaceKey'] as const)('%s', purpose => {
     for (const { body } of sent) expect(await deriveSyncKeys(await unwrapSyncKey((body as { wrappedKey: string }).wrappedKey, PASSWORD, USER, generation))).toMatchObject({ keyId });
     expect((await syncRepository.openDevice())!.syncKey).toEqual(await unwrapSyncKey(wrappedKey, PASSWORD, USER, generation));
   });
+});
+
+it('an account of version 1 that lacks another file at each commit: it ends after a hundred', async () => {
+  const world = await oldWorld();
+  let commits = 0;
+  world.server.before = async request => {
+    if (!isCommit(request)) return undefined;
+    commits++;
+    const id = crypto.randomUUID();
+    world.old.blobs.set(id, await oldBlob(bytesOf('x')));
+    return json({ error: 'no', code: 'copy_incomplete', absent: { items: [], blobs: [id] } }, 409);
+  };
+  expect(await run('upgrade')).toEqual({ state: 'stopped', reason: 'copyIncomplete' });
+  expect(commits).toBe(100);
+});
+
+it.each([
+  ['of an account of version 1, which has only its notes counted', true, 5_000, 1_001_000],
+  ['of a sealed account', undefined, 100, 10_200],
+])('pages without an end, %s: no more is read than an honest server can have', async (_which, countsNotesOnly, size, most) => {
+  let n = 0;
+  const source = {
+    ...(countsNotesOnly && { countsNotesOnly }),
+    page: async () => ({ items: Array.from({ length: size }), nextCursor: `further ${++n}`, hasMore: true, counted: countsNotesOnly ? 0 : size, remaining: 0 }),
+  } as unknown as MoveSource;
+  const read = async () => { for await (const _page of pagesAfter(source, '')) { /* as the move reads them */ } };
+  await expect(read()).rejects.toMatchObject({ reason: 'unreadable_reply' });
+  expect(n * size).toBeLessThanOrEqual(most + size);
 });

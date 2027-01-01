@@ -915,6 +915,7 @@ Activity is a start, items or a file that the server took, or the beginning of a
 #### 3. Make the new key, or find the pending one
 
 - **The `moveId` is the saved one:** carry on with the pending key, the record and the cursor.
+- **It isn't, and something is saved:** before you discard any of it, read the vault again. A commit that you sent before can have arrived since step 1. If the vault has the saved key id, the move went through: [give up](#giving-up) the one just started, and finish as [after a commit](#6-commit).
 - **It isn't, or nothing is saved, and the list below is empty:** a new move. Discard what was saved for an earlier one. Make a key and save it as pending, with the `moveId`, the generation, an empty cursor and an empty record, before sending anything.
 - **It isn't, or nothing is saved, and the list isn't empty:** the key that this copy was sealed under is lost, and nothing would open what was sent. [Give the move up](#giving-up) and start again.
 

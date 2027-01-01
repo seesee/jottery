@@ -162,11 +162,17 @@ export interface MoveItem {
   gone?: true;
   /** It can't be converted as it is now, but the new copy has an earlier state of it, or an earlier content */
   hasEarlier?: true;
-  /** A note that could be kept under another id */
+  /** For `cannotConvert`: a hash of it as the server sent it. The person agrees to leave that behind, and not whatever takes its place */
+  entry?: string;
+  /** A note that could be kept under other ids, its own or its files' */
   canCopy?: true;
-  /** The note that this device has made of it */
+  /** The note that this device has made of it, or of the note that a version belongs to */
   copiedTo?: string;
-  /** Its title and date under this vault's key, for what can't be converted */
+  /** For a note: the `entry` that the copy has */
+  copiedFrom?: string;
+  /** What the copy was stored as (`markOf` in sealedMove.ts), which it no longer is once somebody has touched it */
+  copiedAs?: string;
+  /** Its title and date under this vault's key, for what can't be converted. Of a file, its name */
   about?: string;
 }
 

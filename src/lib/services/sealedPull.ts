@@ -21,7 +21,7 @@ import { applyVersion } from './sealedVersions';
 import { broughtKey, isUnsent, lostStateKey, saveProgressIn, syncRepository, unverifiedKey } from './syncRepository';
 
 /** A server says at first how much is left. It may get more meanwhile, but a pull ends, whatever it says later */
-const itemsAtMost = (remaining: number) => 2 * remaining + 10_000;
+export const itemsAtMost = (remaining: number) => 2 * remaining + 10_000;
 
 /** How long a device goes by its cursor alone. What it has missed, for whatever reason, it then finds */
 const FULL_PULL_EVERY_MS = MS_PER_MONTH;
