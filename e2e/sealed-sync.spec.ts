@@ -52,8 +52,11 @@ class Device {
     return new Device(page, new JotteryPage(page));
   }
 
-  /** A vault of its own, connected in the settings as the account's first device */
-  static async first(browser: Browser, server: RealServer, email: string, { sealed = false } = {}): Promise<Device> {
+  /**
+   * A vault of its own, connected in the settings, as the account's first device unless it `isMade`.
+   * To a sealed account with a wrong password first
+   */
+  static async first(browser: Browser, server: RealServer, email: string, { sealed = false, isMade = false } = {}): Promise<Device> {
     const device = await Device.open(browser);
     const { page, app } = device;
     await app.setup(NOTES_PASSWORD);
@@ -68,8 +71,10 @@ class Device {
       await page.getByRole('button', { name: /Connect to existing account/ }).click();
       await page.locator('#existing-email').fill(email);
       await page.locator('#existing-password').fill(ACCOUNT_PASSWORD);
-      await page.locator('#existing-notes-password').fill(NOTES_PASSWORD);
-      await page.getByRole('button', { name: /Connect device/ }).click();
+      await device.connect(NEW_PASSWORD);
+      // The account would be under a password that unlocks nothing
+      await expect(page.getByText(isMade ? /This notes password can't open your account's key/ : /That is not the password that unlocks your notes on this device/).first()).toBeVisible({ timeout: 30_000 });
+      await device.connect(NOTES_PASSWORD);
       await expect(page.getByText('Sync Enabled').first()).toBeVisible({ timeout: 30_000 });
       await device.closeSettings();
       return device;
@@ -109,6 +114,11 @@ class Device {
     await page.locator('#connect-notes-password').fill(notesPassword);
     await page.getByRole('button', { name: /Connect & Sync/ }).click();
     return device;
+  }
+
+  private async connect(notesPassword: string): Promise<void> {
+    await this.page.locator('#existing-notes-password').fill(notesPassword);
+    await this.page.getByRole('button', { name: /Connect device/ }).click();
   }
 
   async unlock(password: string): Promise<void> {
@@ -201,9 +211,11 @@ test('an account is upgraded while another device joins it, and then its key is 
   await shoot(laptop.page, '07-settings-general');
   await laptop.page.getByTestId('replace-key-panel').getByRole('button').click();
   await shoot(laptop.page, '08-replace');
+  await fits(laptop);
   await laptop.answer(NOTES_PASSWORD, 'Continue');
   await laptop.dialog().getByText('Choose a new password').click();
   await shoot(laptop.page, '09-replace-choice');
+  await fits(laptop);
   await laptop.dialog().locator('input[type="password"]').nth(1).fill(NEW_PASSWORD);
   await laptop.answer(NEW_PASSWORD, 'Replace key');
   await expect(laptop.dialog()).toContainText('Your encryption key is replaced', { timeout: 30_000 });
@@ -257,13 +269,80 @@ test('the app is closed in the middle of an upgrade, and goes on by itself', asy
   await laptop.hasNote('Half way');
 });
 
+test('the app is locked in the middle of an upgrade: nothing of it stays open, and it goes on after', async ({ browser }) => {
+  const laptop = await Device.first(browser, server, email);
+  await laptop.app.createNote('Half way');
+  await laptop.sync();
+  await server.restart({ sealed: true });
+  await laptop.restart(NOTES_PASSWORD);
+  let isHeld = true;
+  const isAsked = new Promise<void>(resolve => {
+    laptop.page.route('**/api/v2/vault/next/commit', route => {
+      if (!isHeld) return route.continue();
+      resolve();
+    });
+  });
+  await laptop.notice().getByRole('button', { name: 'Upgrade' }).click();
+  await laptop.answer(NOTES_PASSWORD, 'Upgrade');
+  await isAsked;
+  await laptop.page.evaluate(async () => {
+    const { keyManager } = await import('/src/lib/services/keyManager.ts' as string);
+    keyManager.clearMasterKey(); // as the time limit does
+  });
+  await expect(laptop.page.locator('#password')).toBeVisible();
+  // The move has the password for as long as it runs
+  expect(await laptop.page.evaluate(async () => {
+    const read = (store: { subscribe: (run: (value: unknown) => void) => () => void }) => { let now: unknown; store.subscribe(value => { now = value; })(); return now; };
+    const { moveView } = await import('/src/lib/services/accountMove.ts' as string);
+    const { accountNeed } = await import('/src/lib/services/syncAccount.ts' as string);
+    const { accountDialog } = await import('/src/lib/services/accountScreens.ts' as string);
+    return [read(moveView), read(accountNeed), read(accountDialog)];
+  })).toEqual([null, { kind: 'none' }, null]);
+  isHeld = false;
+  await laptop.unlock(NOTES_PASSWORD);
+  await expect(laptop.notice()).toContainText('Your synced notes are upgraded', { timeout: 30_000 });
+  await laptop.hasNote('Half way');
+});
+
+test('"Later" can\'t be pressed once the upgrade has begun, which would go on behind the closed dialogue', async ({ browser }) => {
+  const laptop = await Device.first(browser, server, email);
+  await laptop.app.createNote('Not yet');
+  await laptop.sync();
+  await server.restart({ sealed: true });
+  await laptop.restart(NOTES_PASSWORD);
+  // The second tap of a double one lands beside the dialogue that the first has opened
+  await laptop.notice().getByRole('button', { name: 'Upgrade' }).dblclick();
+  await expect(laptop.dialog()).toBeVisible();
+  await laptop.dialog().locator('input[type="password"]').fill(NOTES_PASSWORD);
+  await laptop.page.evaluate(() => {
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="account-dialog"] button')];
+    const named = (name: string) => buttons.find(({ textContent }) => textContent?.trim() === name)!;
+    named('Upgrade').click();
+    return new Promise<void>(resolve => { queueMicrotask(() => { named('Later').click(); resolve(); }); });
+  });
+  await expect(laptop.dialog()).toContainText('Your synced notes are upgraded', { timeout: 30_000 });
+});
+
 test('the server\'s notes are deleted: nothing goes up before the answer', async ({ browser }) => {
   await server.restart({ sealed: true });
   const laptop = await Device.first(browser, server, email, { sealed: true });
   await laptop.app.createNote('Only here now');
   await laptop.sync();
-  await server.deleteNotes(email);
-  await laptop.sync();
+  // In the settings, as one does after the server was put back to an old backup: the account is to end above what this device has seen
+  await laptop.settings('Sync');
+  await laptop.page.getByRole('button', { name: 'Manage Your Account' }).click();
+  await laptop.page.locator('#account-email').fill(email);
+  await laptop.page.locator('#account-password').fill(ACCOUNT_PASSWORD);
+  await laptop.page.getByRole('button', { name: 'Log In to View Account' }).click();
+  await laptop.page.getByRole('button', { name: 'Delete All Notes from Server' }).click();
+  await laptop.page.locator('#confirm-input').fill('DELETE');
+  const [deletion] = await Promise.all([
+    laptop.page.waitForRequest(request => request.method() === 'DELETE' && request.url().endsWith('/user/notes')),
+    laptop.page.getByRole('button', { name: 'Delete from Server' }).click(),
+  ]);
+  expect(deletion.postDataJSON()).toEqual({ atLeastGeneration: 1 });
+  await expect(laptop.notice()).toContainText('Sync is paused', { timeout: 30_000 });
+  await laptop.closeSettings();
   await expect(laptop.notice()).toContainText('The notes on the server were deleted. Upload this device\'s notes?');
   await shoot(laptop.page, '30-notice-emptied');
   await laptop.notice().getByRole('button', { name: 'Keep sync paused' }).click();
@@ -283,6 +362,58 @@ test('the server\'s notes are deleted: nothing goes up before the answer', async
   await phone.hasNote('Only here now');
 });
 
+/** At the narrowest, and with the largest text that browsers offer */
+async function fits(device: Device): Promise<void> {
+  const { page } = device;
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.evaluate(() => { document.documentElement.style.fontSize = '32px'; });
+  const frame = device.dialog();
+  await expect.poll(() => frame.evaluate(({ scrollWidth, clientWidth }) => scrollWidth - clientWidth)).toBe(0);
+  await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+  await page.setViewportSize(size);
+}
+
+test('a note that was deleted on one device and written on in another can be settled in the smallest window', async ({ browser }) => {
+  await server.restart({ sealed: true });
+  const laptop = await Device.first(browser, server, email, { sealed: true });
+  await laptop.app.createNote('For both of them');
+  await laptop.sync();
+  const phone = await Device.another(browser, server, email, NOTES_PASSWORD);
+  await phone.hasNote('For both of them');
+  // Both write on it, and then the phone deletes it
+  const act = (isDeletion: boolean) => phone.page.evaluate(async isDeleted => {
+    const { noteService } = await import('/src/lib/services/noteService.ts' as string);
+    const [{ id }] = await noteService.getAllNotes();
+    if (!isDeleted) return void await noteService.updateNote(id, { content: 'Written on the phone' });
+    await noteService.deleteNote(id);
+    await noteService.permanentlyDeleteNote(id);
+  }, isDeletion);
+  await act(false);
+  await phone.sync();
+  await laptop.app.noteListItems.first().click();
+  await laptop.app.editorContent.click();
+  await laptop.page.keyboard.type('Written on the laptop. ');
+  await laptop.sync();
+  await act(true);
+  await phone.sync();
+  await laptop.sync();
+  const { page } = laptop;
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.getByRole('button', { name: /conflict/i }).first().click();
+  const window = page.getByRole('dialog');
+  const deletion = page.getByTestId('conflict-server-deleted');
+  for (const part of [window.getByText('Written on the laptop.').last(), deletion, window.getByRole('button', { name: 'Delete it here too' }), window.getByRole('button', { name: 'Keep Mine' })]) {
+    await part.scrollIntoViewIfNeeded();
+    await expect(part).toBeInViewport({ ratio: 0.9 });
+  }
+  await deletion.scrollIntoViewIfNeeded();
+  await shoot(page, '40-conflict');
+  await page.setViewportSize({ width: 320, height: 640 });
+  await window.getByRole('button', { name: 'Keep Mine' }).click();
+  await expect(window).toHaveCount(0);
+});
+
 test('a new device gets into a sealed account only with its notes password', async ({ browser }) => {
   await server.restart({ sealed: true });
   const laptop = await Device.first(browser, server, email, { sealed: true });
@@ -294,4 +425,8 @@ test('a new device gets into a sealed account only with its notes password', asy
   await phone.page.getByRole('button', { name: /Connect & Sync/ }).click();
   await phone.hasNote('Sealed from the start');
   await expect(phone.notice()).toHaveCount(0);
+
+  // One that has notes already connects in its settings
+  const tablet = await Device.first(browser, server, email, { sealed: true, isMade: true });
+  await tablet.hasNote('Sealed from the start');
 });

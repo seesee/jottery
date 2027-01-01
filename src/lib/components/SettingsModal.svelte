@@ -394,7 +394,8 @@
         deviceName.trim()
       );
 
-      const way = await wayIn(syncEndpoint, response.apiKey, response.userId, notesPassword);
+      const way = await wayIn(syncEndpoint, response.apiKey, response.userId, notesPassword)
+        .catch(error => { throw asOnboardingError(error); });
       if (way === 'firstKey' && !await verifyUnlockPassword(notesPassword)) {
         syncError = $_('settings.syncSetup.notesPassword.incorrect');
         return;
@@ -427,13 +428,7 @@
           console.log('[SettingsModal] ✓ Onboarded from server via envelope encryption');
         } catch (onboardError) {
           console.error('[SettingsModal] Onboarding from server failed:', onboardError);
-          const specificError = onboardingErrorKey(onboardError);
-          throw new Error(
-            specificError
-              ? $_(specificError)
-              : $_('unlock.connectExisting.errors.onboardingFailed') +
-                (onboardError instanceof Error ? ': ' + onboardError.message : '')
-          );
+          throw asOnboardingError(onboardError);
         }
       }
 
@@ -507,6 +502,16 @@
     } finally {
       registeringDevice = false;
     }
+  }
+
+  /** Why this device doesn't get into the account, in the user's language */
+  function asOnboardingError(error: unknown): Error {
+    const specificError = onboardingErrorKey(error);
+    return new Error(
+      specificError
+        ? $_(specificError)
+        : $_('unlock.connectExisting.errors.onboardingFailed') + (error instanceof Error ? ': ' + error.message : '')
+    );
   }
 
   function resetRegistrationFlow() {

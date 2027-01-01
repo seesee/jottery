@@ -90,10 +90,4 @@ export class RealServer {
     await this.call('POST', `/api/v1/admin/users/${id}/approve`, {}, admin.sessionId);
     return email;
   }
-
-  /** As the account's owner does from its own page */
-  async deleteNotes(email: string): Promise<void> {
-    const { sessionId } = await this.call('POST', '/api/v1/user/login', { email, password: ACCOUNT_PASSWORD });
-    await this.call('DELETE', '/api/v1/user/notes', { currentPassword: ACCOUNT_PASSWORD }, sessionId);
-  }
 }
