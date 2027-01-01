@@ -4,11 +4,9 @@ import rules from '../../../docs/sync-rules-fixture.json';
 import { caseBodies, type SameNoteCase } from '../../test/sameNote';
 import { closeVault, EARLIER, encrypt, ID, joinedVault, noteBody, runOf, token, type JoinedVault } from '../../test/sealedVault';
 import type { DeletionRecord, Note } from '../types';
-import { asServerSide, storeConflict } from './conflictService';
 import { getDB, STORES } from './db';
-import { keyManager } from './keyManager';
 import type { LocalItem, PullAction, RemoteItem } from './pullRules';
-import type { DeletionBody, NoteBody } from './sealedBody';
+import type { DeletionBody } from './sealedBody';
 import { noteFrom } from './sealedItems';
 import { applyNote } from './sealedNotes';
 import { isInConflict, syncRepository } from './syncRepository';
@@ -22,8 +20,7 @@ afterEach(closeVault);
 
 const note = (): Promise<Note | undefined> => getDB().get(STORES.NOTES, ID(1));
 const deletion = (): Promise<DeletionRecord | undefined> => getDB().get(STORES.DELETIONS, ID(1));
-const stateOf = () => syncRepository.getNoteSyncMetadata(ID(1));
-const waits = async () => isInConflict(await stateOf());
+const waits = async () => isInConflict((await syncRepository.getNoteSyncMetadata(ID(1))) ?? undefined);
 
 async function hold(local: LocalItem): Promise<void> {
   if (local.state === 'deleted') {
@@ -79,7 +76,7 @@ describe('a pulled note goes by the shared rules in the store too', () => {
   const storable = (cases: unknown) => (cases as Case[]).filter((each): each is Stored => each.remote.state === 'live' || each.remote.state === 'gone');
   const cases = storable(rules.cases);
   const whileJoining = storable(rules.casesWhileJoining);
-  it('of which most can be stored', () => expect(cases).toHaveLength(71));
+  it('of which most can be stored', () => expect(cases).toHaveLength(76));
 
   it.each([...cases.map(given => [given.name, given, false] as const), ...whileJoining.map(given => [given.name, given, true] as const)])('%s', async (_name, given, isJoining) => {
     await hold(given.local);
@@ -103,26 +100,5 @@ describe('a pulled note goes by the shared rules in the store too', () => {
     expect(run.outcome.conflictNoteIds).toEqual(given.action === 'conflict' ? [ID(1)] : []);
     // The dates are the server's then
     if (given.action === 'take') expect(await note()).toMatchObject({ createdAt: theirs.createdAt, modifiedAt: theirs.modifiedAt });
-  });
-
-  /** What the conflict's other side is: the server's note, or else one of its own */
-  const otherSideOf = async (theirs: NoteBody, otherSide: string) =>
-    asServerSide(await noteFrom({ ...theirs, id: ID(1), contentHash: token(otherSide), hashChain: [token(otherSide), token('t1')] }), keyManager.getMasterKey()!.key, true);
-
-  it.each(rules.casesOfOpenConflict.map(given => [given.name, given] as const))('an open conflict: %s', async (_name, given) => {
-    const { own, theirs } = await caseBodies(given as unknown as SameNoteCase);
-    await hold(given.local as LocalItem);
-    await getDB().put(STORES.NOTES, { ...await note(), ...await noteFrom({ ...own, id: ID(1) }), needsSync: true });
-    await storeConflict(ID(1), await otherSideOf(theirs, given.otherSide));
-    const before = [await note(), await stateOf()];
-
-    await applyNote(await runOf(vault), ID(1), { ...theirs, id: ID(1) });
-
-    if (given.isOver) {
-      expect(await waits()).toBe(false);
-      expect(await note()).toMatchObject({ contentHash: token('t2'), needsSync: false, deleted: own.deleted, pinned: own.pinned });
-    } else {
-      expect([await note(), await stateOf()]).toEqual(before);
-    }
   });
 });
