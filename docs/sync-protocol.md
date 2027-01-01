@@ -703,6 +703,8 @@ For anything but a version, against the server's copy of that `kind` and `id`:
 
 A deletion is a revision like any other. So one that isn't built on the server's copy is rejected, and an edit built on a deletion brings the item back. When a deleted note is accepted, the server removes the note's versions. No message says so: the other devices learn it from the note's deletion. If the note is brought back, its versions aren't: a device that still has them sends them again.
 
+**Deleting a note for good doesn't settle a conflict that it waits in**: the client builds the deletion on its own side only, so it is rejected, and the note comes back with the other side, which the person hadn't decided about and can delete again.
+
 For a version:
 
 1. The server has one of that `id`: accepted, and nothing changes, **even if its `rev` is another**. A version is never overwritten. The reply has the `rev` that is held: if it isn't the one pushed, this device's own version isn't stored, and needs an id of its own.

@@ -357,6 +357,27 @@ describe('a deletion that goes up', () => {
   });
 });
 
+it('a note deleted for good in the middle of a conflict is back with the other side, which nobody had decided about, and can be deleted again', async () => {
+  const note = await sharedNote('base');
+  await changedElsewhere(note.id);
+  await noteService.updateNote(note.id, { content: 'mine' });
+  expect((await synced(vault)).conflictNoteIds).toEqual([note.id]);
+
+  await noteService.permanentlyDeleteNote(note.id);
+  await synced(vault);
+  await synced(vault);
+  expect(vault.server.held(vault.account, 'note', note.id)?.gone).toBe(false);
+  expect(await noteService.getNote(note.id)).toMatchObject({ content: 'theirs', deleted: false });
+  expect(isInConflict(await stateOf(note.id))).toBe(false);
+  expect(await getConflictInfo(note.id)).toBeNull();
+
+  await noteService.permanentlyDeleteNote(note.id);
+  await synced(vault);
+  await synced(vault);
+  expect(vault.server.held(vault.account, 'note', note.id)?.gone).toBe(true);
+  expect(await noteOf(note.id)).toBeUndefined();
+});
+
 describe('a push that is refused for what the server has', () => {
   it('becomes a conflict, with both sides whole and what they were built on', async () => {
     const note = await sharedNote('base', ['Work']);

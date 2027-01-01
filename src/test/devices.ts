@@ -19,7 +19,7 @@ import { changePassword, unwrapServerBlob } from '../lib/services/initService';
 import { keyManager, requireMasterKey } from '../lib/services/keyManager';
 import { noteService } from '../lib/services/noteService';
 import * as savedSearches from '../lib/services/savedSearchRepository';
-import { asRead, type Body } from '../lib/services/sealedBody';
+import { asRead, type Body, type NoteBody } from '../lib/services/sealedBody';
 import { deriveSyncKeys, openBlob, unwrapSyncKey, type SyncKeys } from '../lib/services/sealedFormat';
 import { bodyOfNote, bodyOfSearch, bodyOfVersion, openSealed } from '../lib/services/sealedItems';
 import { join, joinWith } from '../lib/services/sealedJoin';
@@ -184,6 +184,8 @@ export class Household {
   /** When each was last, and whether somebody had changed it unseen by who deleted it, or has since. Without that it may not be back at all */
   private readonly deletedAt = new Map<string, number>();
   private readonly isUnseen = new Map<string, boolean>();
+  /** The other side of the conflict that each was in at that moment, on the device that deleted it. Nobody had decided about that one */
+  private readonly undecided = new Map<string, { hash?: string; text: string }>();
   /** The changes of each note that people made, and those that each state of a note has in it, by its date. No two things happen at one time */
   private readonly changes = new Map<string, Set<string>>();
   private readonly changesIn = new Map<string, Set<string>>();
@@ -960,6 +962,13 @@ export class Household {
   private async purge(ids: string[], act: () => Promise<unknown>): Promise<void> {
     const seen = (await this.textsHere()).filter(({ noteId }) => ids.includes(noteId));
     const files = (await this.files()).stored;
+    for (const id of ids) {
+      this.undecided.delete(id);
+      const state = await syncRepository.getNoteSyncMetadata(id);
+      if (!isInConflict(state) || !state?.conflictData) continue;
+      const { serverContentHash, serverContent } = state.conflictData;
+      this.undecided.set(id, { hash: serverContentHash, text: await this.openText(serverContent) });
+    }
     await act();
     const gone = [];
     for (const id of ids) if (await getDB().getKey(STORES.NOTES, id) === undefined) gone.push(id);
@@ -1459,11 +1468,18 @@ export class Household {
 
   /**
    * Notes that were deleted for good and are back, although nobody had changed them unseen by who deleted
-   * them, nor took them out of the bin since. By its token alone one wouldn't be found that a device sent as a change
+   * them, nor took them out of the bin since. By its token alone one wouldn't be found that a device sent as a change.
+   * One that was deleted in the middle of a conflict may come back as the other side of it, or as what was made of that
    */
   async broughtBack(): Promise<string[]> {
     return [...await this.onServer()].flatMap(([name, body]) =>
-      body.type === 'note' && !body.deleted && (this.isUnseen.get(body.id) === false || (body.contentHash && this.deletedAs.get(body.id)?.has(body.contentHash))) ? [name] : []);
+      body.type === 'note' && !body.deleted && !this.isUndecided(body) && (this.isUnseen.get(body.id) === false || (body.contentHash && this.deletedAs.get(body.id)?.has(body.contentHash))) ? [name] : []);
+  }
+
+  private isUndecided({ id, content, contentHash, hashChain = [] }: NoteBody): boolean {
+    const theirs = this.undecided.get(id);
+    if (!theirs) return false;
+    return theirs.hash ? contentHash === theirs.hash || hashChain.includes(theirs.hash) : content === theirs.text;
   }
 
   /** What version 1's server has, until the account is moved */
