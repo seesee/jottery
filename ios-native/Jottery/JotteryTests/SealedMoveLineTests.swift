@@ -607,6 +607,31 @@ struct SealedMoveLineTests {
         #expect(try device.lockState() == "the same")
     }
 
+    /// The change was made offline, and the key is replaced as soon as there's a connection.
+    @Test("A password that was just changed can replace the key at once, and isn't called another device's", arguments: [nil, Quick.thirdPassword])
+    func aChangeThatIsOwedGoesBeforeAReplacement(chosen: String?) async throws {
+        let device = try SealedDevice.toReplace()
+        try device.changesPassword(to: Quick.nextPassword)
+        #expect(await device.replaces(Quick.nextPassword, with: chosen).said == "done: joined" + (chosen == nil ? "" : ", password differs"))
+        _ = try await device.opened(with: chosen ?? Quick.nextPassword)
+    }
+
+    /// Somebody who changes a password that has leaked replaces the key too.
+    @Test("A key isn't replaced under the password that was given up, nor while the server lacks the new one", arguments: [nil, Quick.thirdPassword], [true, false])
+    func thePasswordThatWasGivenUpReplacesNothing(chosen: String?, isTaken: Bool) async throws {
+        let device = try SealedDevice.toReplace()
+        try device.changesPassword(to: Quick.nextPassword)
+        if !isTaken { device.server.change { $0.before = { $0.step == "PUT v2/vault/key" ? Fake.refuse(500) : nil } } }
+        for password in isTaken ? [Quick.password] : [Quick.password, Quick.nextPassword] {
+            #expect(await device.replaces(password, with: chosen).said == (isTaken ? "wrongPassword" : "stopped: serverFault"))
+        }
+        #expect(try device.count(\.isStart) == 0 && device.server.vault(of: device.account).generation == 1)
+        #expect(try device.lockState() == (isTaken ? "the same" : "the same, owed"))
+        device.isHonest()
+        #expect(await device.replaces(Quick.nextPassword, with: chosen).said.hasPrefix("done: joined"))
+        _ = try await device.opened(with: chosen ?? Quick.nextPassword)
+    }
+
     enum Event: CaseIterable, Sendable { case none, lostReply, ownChange, ownChangeAndLostReply }
 
     /// An upgrade with the password that another device gave the account, and a replacement with one that was chosen.

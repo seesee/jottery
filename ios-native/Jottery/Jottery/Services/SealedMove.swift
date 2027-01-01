@@ -352,23 +352,25 @@ actor SealedMove {
         if await vaultsLock.isOpened(with: options.chosen, giving: around.key) { lock = vaultsLock }
         var found = try await readAccount()
         if found.situation != .committed, misfit(of: found) == nil {
-            // Or the account would be moved under the password that somebody had a reason to change, or that one asked for
-            if lock != nil, await finishPasswordChange() { found = try await readAccount() }
-            try await openPresent(found.vault)
-            // So that as little as possible of this device's own is still to go up. It's no reason to stop if that fails
-            await around.sync()
+            if try await finishPasswordChange() { found = try await readAccount() }
+            if found.situation != .committed, misfit(of: found) == nil {
+                try await openPresent(found.vault)
+                // So that as little as possible of this device's own is still to go up. It's no reason to stop if that fails
+                await around.sync()
+            }
         }
         return try await move()
     }
 
-    /// What a change of this vault's password still owes the account as it is. It goes on waiting if that fails. Returns
-    /// whether the account has to be read again.
-    private func finishPasswordChange() async -> Bool {
+    /// What a change of this vault's password still owes the account as it is, before a password is held against that: or
+    /// the one that somebody had a reason to give up would open it, and the one of now wouldn't. So a replacement ends if
+    /// it can't be sent. Returns whether the account has to be read again.
+    private func finishPasswordChange() async throws -> Bool {
         if options.pendingPurpose == .upgrade {
-            await around.finishPasswordChange()
+            if lock != nil { await around.finishPasswordChange() }
             return false
         }
-        return await (try? vault(asking).sendOwedKey(password: options.password)) == .sent
+        return try await patiently { try await vault(asking).sendOwedKey(password: options.password) } != .nothingOwed
     }
 
     private func startRun() throws {
