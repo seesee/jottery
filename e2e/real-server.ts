@@ -28,10 +28,20 @@ export class RealServer {
 
   /** @param origin - Where the app is, which the server has to allow */
   static async start({ sealed, origin }: { sealed: boolean; origin: string }): Promise<RealServer> {
-    const server = new RealServer(fs.mkdtempSync(path.join(os.tmpdir(), 'jottery-e2e-')), await freePort(), origin);
-    await server.run(sealed);
-    return server;
+    for (let left = 5; ; left--) {
+      const server = new RealServer(fs.mkdtempSync(path.join(os.tmpdir(), 'jottery-e2e-')), await freePort(), origin);
+      try {
+        await server.run(sealed);
+        return server;
+      } catch (error) {
+        // Another program got the port since it was found free
+        if (!server.isPortTaken() || left === 0) throw error;
+        await server.stop();
+      }
+    }
   }
+
+  private isPortTaken = () => fs.readFileSync(path.join(this.dir, 'server.log'), 'utf8').includes('AddrInUse');
 
   /** As its administrator would: the same accounts, with sealed sync on or off */
   async restart({ sealed }: { sealed: boolean }): Promise<void> {
@@ -41,7 +51,7 @@ export class RealServer {
 
   private async run(sealed: boolean): Promise<void> {
     const log = fs.openSync(path.join(this.dir, 'server.log'), 'a');
-    this.child = spawn(path.resolve(SERVER_BINARY!), [], {
+    const child = this.child = spawn(path.resolve(SERVER_BINARY!), [], {
       cwd: this.dir, stdio: ['ignore', log, log], env: {
         PATH: process.env.PATH, DATABASE_URL: `sqlite:${this.dir}/e2e.db?mode=rwc`, PORT: String(this.port), SEALED_SYNC: String(sealed),
         RATE_LIMIT_ENABLED: 'false', CORS_ALLOWED_ORIGINS: this.origin, DEFAULT_ADMIN_PASSWORD: ACCOUNT_PASSWORD, RUST_LOG: 'warn',
@@ -49,7 +59,7 @@ export class RealServer {
     });
     fs.closeSync(log);
     for (let tries = 0; !await fetch(`${this.endpoint}/health`).then(({ ok }) => ok, () => false); tries++) {
-      if (tries > 200) throw new Error(`The server didn't start: see ${this.dir}/server.log`);
+      if (tries > 200 || child.exitCode !== null) throw new Error(`The server didn't start: see ${this.dir}/server.log`);
       await new Promise(resolve => setTimeout(resolve, 50));
     }
   }
