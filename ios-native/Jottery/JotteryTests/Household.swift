@@ -105,8 +105,9 @@ final class Household: @unchecked Sendable {
     private var account: TestAccount { members[0].device.account }
     /// Of every vault, and of the account. A move takes one that is quick.
     private var password: String { movesItself ? MadeUp.Quick.password : SealedDevice.password }
-    /// The move that runs, for the person to stop.
+    /// The move that runs, for the person to stop, and who runs it.
     private var moving: Task<MoveOutcome, Never>?
+    private var mover: Member?
     private var stopsAt = Int.max
     private var isToStop = false
     /// What each device has had of each note and saved search, by name: all that is in one, and its date.
@@ -115,6 +116,36 @@ final class Household: @unchecked Sendable {
     private var purges: [Purge] = []
     /// What each device has in the history of each note that it has.
     private var histories: [String: [String: Set<Int>]] = [:]
+
+    /// A note of version 1 that no sealed account can have, for its id. Each device that moves the account keeps it as a
+    /// copy. Somebody works on in the note elsewhere, and one of its files takes its time. The people here leave it alone.
+    private struct Odd {
+        let number: Int
+        /// How often it was changed. The text says which state it is.
+        var state = 0
+        var hasFile = false
+        var id: String { "odd-\(number)" }
+        var file: String { "odd-file-\(number)" }
+        var text: String { "\(id) as of \(state)" }
+
+        static func isOne(_ id: String) -> Bool { id.hasPrefix("odd-") }
+        /// Those that a text has.
+        static func states(in text: String) -> [String] { text.matches(of: /odd-\d+ as of \d+/).map { String($0.0) } }
+    }
+    private var odds: [Odd] = []
+    /// What a copy has, with its history. `isOwn`: its text is somebody's here, and no longer that of the note.
+    private struct InCopy {
+        var typed: Set<Int> = []
+        var states: Set<String> = []
+        var isOwn = false
+    }
+    /// The copies of them that were ever seen, and what each device had in those, with their history.
+    private var copies: Set<String> = []
+    private var inCopies: [String: [String: InCopy]] = [:]
+    /// How many things the move that runs has copied so far.
+    private var copied = 0
+    /// States that somebody typed over in a copy, or deleted with it.
+    private var givenUpStates: Set<String> = []
 
     // What the hooks of the sync that runs go by
     private var line = Line.good
@@ -159,6 +190,10 @@ final class Household: @unchecked Sendable {
         for member in members { member.device.clock.set(Date()) }
         var old = OldAccount()
         if movesItself { old.write(try first.oldKey(with: password)) }
+        if life == .upgraded, chance(0.5) {
+            odds = (1...1 + below(2)).map { Odd(number: $0) }
+            for index in odds.indices { try change(index, in: &old, hasFile: chance(0.4)) }
+        }
         server.vault(of: first.account) { [old] in ($0.state, $0.generation, $0.keyId, $0.old) = ("legacy", 0, "", old) }
     }
 
@@ -226,7 +261,7 @@ final class Household: @unchecked Sendable {
     }
 
     private func notes(_ member: Member, _ which: (NoteRecord) -> Bool = { _ in true }) throws -> [NoteRecord] {
-        try member.device.read { try NoteRecord.order(Column.rowID).fetchAll($0) }.filter(which)
+        try member.device.read { try NoteRecord.order(Column.rowID).fetchAll($0) }.filter { !Odd.isOne($0.id) && which($0) }
     }
 
     private func one(_ member: Member, _ which: (NoteRecord) -> Bool) throws -> String? {
@@ -747,7 +782,9 @@ final class Household: @unchecked Sendable {
     /// this goes on then.
     private func acting<Outcome>(_ what: String, isRequest: Bool = false, _ act: () -> Outcome) -> Outcome? {
         guard takesTurn(.hook(what), isRequest: isRequest) else { return nil }
+        watch { try copiesAreKept(during: what) }
         let outcome = act()
+        watch { try lookAtCopies() }
         let stopping = isToStop ? moving : nil
         isToStop = false
         endsTurn(byStop: stopping != nil)
@@ -774,7 +811,9 @@ final class Household: @unchecked Sendable {
             let chosen = pick(Act.bag)
             Self.count("during a sync")
             do {
-                if member.editor != nil, chance(0.1) {
+                if moving != nil, !odds.isEmpty, chance(0.3) {
+                    if chance(0.5) { try changeOdd() } else { try typeInCopy(member) }
+                } else if member.editor != nil, chance(0.1) {
                     // More than a chain holds, on top of what may be on its way
                     try type(member, saves: Chain.maxLength + 5)
                 } else {
@@ -798,6 +837,8 @@ final class Household: @unchecked Sendable {
         guard !isActing else { return }
         isActing = true
         defer { isActing = false }
+        watch { try copiesAreKept(during: "text is saved") }
+        defer { watch { try lookAtCopies() } }
         do {
             if try !save(member) { try await saveInNewNote(member) }
             guard line == .busy else { return }
@@ -837,7 +878,11 @@ final class Household: @unchecked Sendable {
         server.change { state in
             state.before = { [unowned self] request in
                 acting("before \(request.name)", isRequest: true) {
-                    if request.isCommit, !hasMoved { leavesVersionOne(member) }
+                    if request.isCommit, !hasMoved {
+                        // The copies have just been made
+                        if !odds.isEmpty, chance(0.4) { watch { try changeOdd() } }
+                        leavesVersionOne(member)
+                    }
                     return dropped(member)
                 } ?? nil
             }
@@ -960,6 +1005,7 @@ final class Household: @unchecked Sendable {
     private func isCommitted() {
         guard !hasMoved else { return } // sent again
         hasMoved = true
+        say("the account has moved")
         let vault = server.vault(of: account)
         do {
             let old = keys
@@ -969,6 +1015,7 @@ final class Household: @unchecked Sendable {
             }
             let isOpen = vault.items.values.contains { ((try? $0.item.sealed.open(with: old)) ?? nil) != nil }
             if life == .replaced, isOpen { throw Trouble("the key before opens something of the new copy") }
+            if let mover { try hasCopies(mover) }
         } catch {
             failures.append("the account's new key: \(error)")
         }
@@ -976,31 +1023,45 @@ final class Household: @unchecked Sendable {
 
     /// One of these moves the account, or goes on with that, whoever had begun it.
     private func moveItself(_ member: Member, _ how: Line) async throws {
-        (line, steps, closesAt, actsAt) = (how, 0, 1 + below(70), 1 + below(20))
-        stopsAt = chance(0.2) ? 1 + below(70) : .max
+        // With copies to make it mostly gets that far, and ends there
+        (line, steps, closesAt, actsAt) = (how, 0, 1 + below(odds.isEmpty ? 70 : 400), 1 + below(20))
+        stopsAt = chance(odds.isEmpty ? 0.2 : 0.05) ? 1 + below(70) : .max
         let wasMoved = hasMoved
         say("moves the account\(how == .good ? "" : how == .closes ? ", closed at \(closesAt)" : ", \(how)")\(stopsAt == .max ? "" : ", stopped at \(stopsAt)")", member)
         server.change { $0.now += 1_000 }
         let outcome = try await hooked(member) {
             let service = member.device.service
-            let options = MoveOptions(purpose: life == .upgraded ? .upgrade : .replaceKey(newPassword: nil), password: password, takeOver: true)
-            let task = Task { await service.runMove(options) }
+            let purpose: MoveOptions.Purpose = life == .upgraded ? .upgrade : .replaceKey(newPassword: nil)
+            let (password, device) = (password, member.device)
+            (mover, copied) = (member, 0)
+            // Between two moves somebody can have typed in one
+            try lookAtCopies()
+            let task = Task {
+                await device.agreeing { agreed in
+                    await service.runMove(MoveOptions(purpose: purpose, password: password, takeOver: true, agreed: agreed, copyNotes: true))
+                }.outcome
+            }
             moving = task
             return try await lending("a move") { await task.value }
         }
-        moving = nil
+        try copiesAreKept(during: "the end of a move")
+        (moving, mover) = (nil, nil)
         let isStopped = steps >= stopsAt
         stopsAt = .max
         let isClosed = try reopens(member)
         Self.count("moved, \(how): \(isClosed ? "closed" : outcome.said)")
         say("  \(isClosed ? "closed" : outcome.said)", member)
         if !isClosed {
-            let isFine = outcome.said == "done: joined" || (isStopped && outcome.said.contains("cancelled"))
+            let isFine = outcome.said == "done: joined" || (!odds.isEmpty && outcome.said.hasPrefix("done: joined")) || (isStopped && outcome.said.contains("cancelled"))
                 || (how == .bad && (outcome.said.hasPrefix("stopped") || outcome.said.hasPrefix("done")))
             guard isFine, outcome.asked.isEmpty else { throw Trouble("the move ends with \(outcome.said)") }
         }
         line = .good
-        if !hasMoved, chance(0.3), let moveId = try member.device.moveRecord?.moveId {
+        if !hasMoved, !odds.isEmpty {
+            if chance(0.5) { try typeInCopy(member) }
+            if chance(0.3) { try changeOdd() }
+        }
+        if !hasMoved, chance(odds.isEmpty ? 0.3 : 0.5), let moveId = try member.device.moveRecord?.moveId {
             let said = try await lending("giving up") { await member.device.service.giveUpMove(moveId) }.said
             guard said == "gaveUp" else { throw Trouble("it can't be given up: \(said)") }
             say("gives the move up", member)
@@ -1012,9 +1073,130 @@ final class Household: @unchecked Sendable {
         guard failures.isEmpty else { throw Trouble(failures.joined(separator: "; ")) }
     }
 
+    // MARK: - Notes that can't be moved
+
+    private func change(_ index: Int, in old: inout OldAccount, hasFile: Bool) throws {
+        odds[index].state += 1
+        if hasFile, !odds[index].hasFile {
+            odds[index].hasFile = true
+            old.plantFile(odds[index].file, try OldAccount.blob("odd"))
+        }
+        let odd = odds[index]
+        let chain = (1...odd.state).reversed().map { SealedDevice.hash("odd \(odd.number) \($0)") }
+        let file = try OldAccount.file(odd.file, "\(odd.file).txt")
+        try old.plantNote(odd.id, "\(odd.text)\n![f](attachment:\(odd.file))", files: [file], modified: Date().iso8601, chain: chain)
+    }
+
+    /// On a device that isn't among these: the note is changed, or its file arrives at last.
+    private func changeOdd() throws {
+        let (index, device) = (below(odds.count), members[0].device)
+        guard !hasMoved else { return }
+        if !odds[index].hasFile, chance(copies.isEmpty ? 0.1 : 0.7) {
+            say("\(odds[index].file) arrives")
+            Self.count("a file came after its note")
+            odds[index].hasFile = true
+            // Whoever sends a file sends its note again
+            let odd = odds[index]
+            try device.changeOld { old in
+                old.plantFile(odd.file, try OldAccount.blob("odd"))
+                old.touch(odd.id)
+            }
+            if !copies.isEmpty { Self.count("a file came after its note was copied") }
+        } else {
+            try device.changeOld { try change(index, in: &$0, hasFile: false) }
+            say("\(odds[index].id) is changed elsewhere, to \(odds[index].state)")
+            Self.count("a note that can't be moved was changed")
+        }
+    }
+
+    private func typeInCopy(_ member: Member) throws {
+        guard let id = try one(member, { copies.contains($0.id) && Self.isEditable($0) }), try leave(member),
+              let note = try member.device.notes.get(id: id, key: key) else { return }
+        let fields = NoteEditorFields(note: note)
+        member.editor = Editor(loaded: fields, fields: fields)
+        say("opens the copy \(short(id))", member)
+        Self.count("typed in a copy")
+        try type(member, saves: 1 + below(2), savesLast: 1)
+    }
+
+    private func watch(_ look: () throws -> Void) {
+        guard moving != nil, !odds.isEmpty else { return }
+        do { try look() } catch { failures.append("\(error)") }
+    }
+
+    /// What the device that moves the account has in each copy.
+    private func inCopies(of member: Member) throws -> [String: InCopy] {
+        let rows = try member.device.read { db in
+            try Row.fetchAll(db, sql: "SELECT id, content, 1 AS is_note FROM notes UNION ALL SELECT note_id, content, 0 FROM note_versions")
+        }
+        let made = try member.device.read { try String.fetchSet($0, sql: "SELECT copied_to FROM sealed_move_items WHERE copied_to IS NOT NULL") }
+        for id in made.subtracting(copies) { say("\(short(id)) is a copy", member) }
+        copies.formUnion(made)
+        var all: [String: InCopy] = [:]
+        let here = Set(rows.filter { $0["is_note"] == 1 }.map { $0["id"] as String })
+        for row in rows where copies.contains(row["id"]) && here.contains(row["id"]) {
+            let text = try ChangeVault.opened(row["content"])
+            var copy = all[row["id"]] ?? InCopy()
+            copy.typed.formUnion(marks(text))
+            copy.states.formUnion(Odd.states(in: text))
+            if row["is_note"] == 1 { copy.isOwn = Odd.states(in: text).isEmpty }
+            all[row["id"]] = copy
+        }
+        return all
+    }
+
+    /// The move itself takes nothing out of a copy that somebody typed there, and puts no state of the note over it.
+    private func copiesAreKept(during what: String) throws {
+        guard let mover else { return }
+        let now = try inCopies(of: mover)
+        for (id, had) in inCopies[mover.name] ?? [:] {
+            let gone = had.typed.subtracting(now[id]?.typed ?? [])
+            guard gone.isEmpty else { throw Trouble("the move took \(gone.map(mark)) out of the copy \(short(id)), before \(what)") }
+            if had.isOwn, let copy = now[id], !copy.isOwn { throw Trouble("the move wrote over the copy \(short(id)), before \(what)") }
+        }
+        // That is when to stop, or to close the app: what was copied then meets what happens meanwhile. Also if the copy
+        // itself was there already, from a move that was given up
+        let count = try mover.device.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM sealed_move_items WHERE copied_to IS NOT NULL") } ?? 0
+        if !hasMoved, count > copied {
+            let own = try mover.device.read { try String.fetchSet($0, sql: "SELECT copied_to FROM sealed_move_items WHERE copied_to IS NOT NULL") }
+            if own.contains(where: { now[$0]?.isOwn == true }) { Self.count("a copy that somebody had written in was found again") }
+            if line == .closes { closesAt = steps + 1 + below(3) } else if line == .busy, chance(0.7) { stopsAt = steps + 1 + below(3) }
+        }
+        copied = count
+        // Another device can have made the same copy, which somebody deleted elsewhere
+        putsBack(now.keys.filter { inCopies[mover.name]?[$0] == nil }.map { "note \($0)" })
+        inCopies[mover.name] = now
+    }
+
+    /// Once somebody has done something, or nothing.
+    private func lookAtCopies() throws {
+        guard let mover else { return }
+        let now = try inCopies(of: mover)
+        for (id, had) in inCopies[mover.name] ?? [:] { givenUpStates.formUnion(had.states.subtracting(now[id]?.states ?? [])) }
+        inCopies[mover.name] = now
+    }
+
+    /// As the account moves: whoever moves it has the last state of each in a copy, with its file if the server had that. It all
+    /// goes up as that device joins.
+    private func hasCopies(_ mover: Member) throws {
+        guard !odds.isEmpty else { return }
+        let states = try inCopies(of: mover).values.reduce(into: Set<String>()) { $0.formUnion($1.states) }
+        let files = try mover.device.read { db in
+            try copies.compactMap { try NoteRecord.fetchOne(db, key: $0) }.flatMap { SyncService.decodeAttachments($0.attachments) }
+        }
+        for odd in odds {
+            guard states.contains(odd.text) || givenUpStates.contains(odd.text) else { throw Trouble("\(odd.text) isn't in any copy") }
+            guard odd.hasFile else { continue }
+            for file in files where try ChangeVault.opened(file.filename) == "\(odd.file).txt" && !mover.device.files.hasBlob(id: file.data) {
+                throw Trouble("a copy lacks \(odd.file), which the server had")
+            }
+        }
+        Self.count("moved with notes that can't be moved")
+    }
+
     /// An honest server is never accused of anything.
     private func judge(_ outcome: SealedSyncOutcome, _ member: Member, isLineBad: Bool = false) throws {
-        var held = outcome.heldBack
+        var held = outcome.heldBack.filter { !Odd.isOne($0.id) }
         if isLineBad {
             // A file whose upload had no answer in three syncs waits for a day, and the user is told
             let waiting = held.filter { $0.kind == HeldBackItem.file && $0.reason == HeldBackItem.connectionLost }
@@ -1042,6 +1224,7 @@ final class Household: @unchecked Sendable {
             // People stay at a device for a while
             if step == 0 || chance(0.35) { member = pick(members) }
             if member === away, step > 2, step < isBack { member = members.first { $0 !== away }! }
+            if !hasMoved, !odds.isEmpty, chance(0.07) { try changeOdd() }
             if movesItself, !hasMoved, step >= movesAt, chance(0.4) {
                 try await moveItself(member, pick([.good, .bad, .closes, .closes, .busy, .busy]))
             } else if chance(0.35) {
@@ -1347,7 +1530,10 @@ final class Household: @unchecked Sendable {
     /// All that the server has, opened, by name.
     func onServer() throws -> [String: SealedBody] {
         let vault = server.vault(of: account)
-        if let old = vault.old { return try old.bodies(with: items) }
+        if var old = vault.old {
+            odds.forEach { old.lose("note \($0.id)") }
+            return try old.bodies(with: items)
+        }
         return try vault.items.mapValues { try #require(try $0.item.sealed.open(with: keys)) }
     }
 
@@ -1356,12 +1542,12 @@ final class Household: @unchecked Sendable {
         let device = member.device
         return try device.read { db in
             var all: [String: SealedBody] = [:]
-            for note in try NoteRecord.fetchAll(db) {
+            for note in try NoteRecord.fetchAll(db) where !Odd.isOne(note.id) {
                 all["note \(note.id)"] = note.deletedElsewhere
                     ? .deletion(DeletionBody(deletedAt: "", contentHash: note.contentHash ?? "", hashChain: [], extra: [:]))
                     : try items.outgoing(note).item.open(with: items.keys)
             }
-            for version in try NoteVersionRecord.fetchAll(db) where !version.isDeviceLocal {
+            for version in try NoteVersionRecord.fetchAll(db) where !version.isDeviceLocal && !Odd.isOne(version.noteId) {
                 // What is in the bin for another device's deletion has its history here alone
                 if case .deletion? = all["note \(version.noteId)"] { continue }
                 all["version \(version.versionKey)"] = try items.outgoing(version).item.open(with: items.keys)
@@ -1381,11 +1567,15 @@ final class Household: @unchecked Sendable {
             func named(_ sql: String) throws -> [String: String] {
                 Dictionary(try String.fetchAll(db, sql: sql).flatMap(SyncService.decodeAttachments).map { ($0.id, $0.data) }) { $1 }
             }
+            let isOurs = "NOT LIKE 'odd-%'"
             return (
-                try named("SELECT attachments FROM notes WHERE deleted_elsewhere = 0"),
-                try named("SELECT attachments FROM notes WHERE deleted_elsewhere = 1"),
-                try named("SELECT attachments FROM note_versions UNION ALL SELECT attachments FROM notes WHERE deleted_elsewhere = 1"),
-                Set(try String.fetchAll(db, sql: "SELECT id FROM attachments"))
+                try named("SELECT attachments FROM notes WHERE deleted_elsewhere = 0 AND id \(isOurs)"),
+                try named("SELECT attachments FROM notes WHERE deleted_elsewhere = 1 AND id \(isOurs)"),
+                try named("""
+                    SELECT attachments FROM note_versions WHERE note_id \(isOurs)
+                    UNION ALL SELECT attachments FROM notes WHERE deleted_elsewhere = 1 AND id \(isOurs)
+                    """),
+                Set(try String.fetchAll(db, sql: "SELECT id FROM attachments WHERE id \(isOurs)"))
             )
         }
     }
