@@ -1,0 +1,287 @@
+/** The cards and dialogues about the synced account, as somebody goes through them, against a server in memory */
+import 'fake-indexeddb/auto';
+import { flushSync, mount, unmount } from 'svelte';
+import { get } from 'svelte/store';
+import { addMessages, locale } from 'svelte-i18n';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../../utils/toast.svelte', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
+
+import enGB from '../../../locales/en-GB.json';
+import { oldWorld, openAccount, plantBad, quickPasswords, sealedWorld } from '../../../test/movingVault';
+import { oldVault, wrappedFor } from '../../../test/oldVault';
+import { OTHER_KEY_ID, OTHER_PASSWORD, PASSWORD, THIRD_PASSWORD } from '../../../test/secrets';
+import { closeVault, ID } from '../../../test/sealedVault';
+import { forgetMove, moveView, whenIdle, type MoveView } from '../../services/accountMove';
+import { forgetScreens } from '../../services/accountScreens';
+import { forgetAccount, lookAtAccount, setWait } from '../../services/syncAccount';
+import { syncRepository } from '../../services/syncRepository';
+import { isLocked, notes, settings, syncStopped } from '../../stores/appStore';
+import type { UserSettings } from '../../types';
+import { toast } from '../../utils/toast.svelte';
+import ReplaceKeyPanel from '../settings/ReplaceKeyPanel.svelte';
+import SealedUpgradePanel from '../settings/SealedUpgradePanel.svelte';
+import AccountDialogs from './AccountDialogs.svelte';
+import AccountNotice from './AccountNotice.svelte';
+
+let views: ReturnType<typeof mount>[] = [];
+beforeEach(async () => {
+  addMessages('en-GB', enGB);
+  await locale.set('en-GB');
+  quickPasswords();
+  setWait(0);
+  settings.set({ syncEnabled: true, sortOrder: 'recent' } as UserSettings);
+  isLocked.set(false);
+  for (const level of ['log', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation(() => {});
+  views = [AccountNotice, SealedUpgradePanel, ReplaceKeyPanel, AccountDialogs].map(component => mount(component, { target: document.body }));
+});
+afterEach(async () => {
+  for (const view of views) await unmount(view);
+  document.body.replaceChildren();
+  forgetMove();
+  await whenIdle();
+  forgetAccount();
+  forgetScreens();
+  notes.set([]);
+  await closeVault();
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+});
+
+const dialog = () => document.querySelector('[data-testid="account-dialog"]');
+const textOf = (node: Element | null) => node?.textContent?.replace(/\s+/g, ' ') ?? '';
+const buttonsIn = (node: Element | null) => [...node?.querySelectorAll('button') ?? []].filter(({ textContent }) => textContent?.trim());
+const named = (node: Element | null, name: string) => buttonsIn(node).find(({ textContent }) => textContent?.trim().startsWith(name));
+const press = (name: string, where: Element | null = dialog()) => {
+  flushSync();
+  const button = named(where, name);
+  if (!button || button.disabled) throw new Error(`There is no "${name}" to press among ${buttonsIn(where).map(({ textContent }) => textContent?.trim())}`);
+  button.click();
+  flushSync();
+};
+const type = (value: string, index = 0) => {
+  flushSync();
+  const input = dialog()!.querySelectorAll<HTMLInputElement>('input[type="password"]')[index];
+  input.value = value;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  flushSync();
+};
+const shows = (text: string) => vi.waitFor(() => { flushSync(); expect(textOf(dialog())).toContain(text); }, { timeout: 3000, interval: 2 });
+const isClosed = () => vi.waitFor(() => { flushSync(); expect(dialog()).toBeNull(); }, { timeout: 3000, interval: 2 });
+const banner = () => { flushSync(); return document.body.querySelector('[role="status"] [data-testid^="account-card"]'); };
+
+it('shows nothing at all with a server that doesn\'t offer it', async () => {
+  const world = await oldWorld();
+  world.server.isSealedSyncOff = true;
+  await lookAtAccount(PASSWORD);
+  flushSync();
+  expect(document.body.textContent?.trim()).toBe('');
+  expect(buttonsIn(document.body)).toEqual([]);
+});
+
+describe('the upgrade', () => {
+  it('goes from the notice to the end, past a wrong password', async () => {
+    const world = await oldWorld();
+    await lookAtAccount(PASSWORD);
+    expect(textOf(banner())).toContain('Upgrade your synced notes This version protects them better, and your other devices need updating before they can sync again. It may take a few minutes. Keep Jottery open.');
+    press('Upgrade', banner());
+    await shows('don\'t open an older version of Jottery on this device');
+    expect(banner()).toBeNull();
+    type(OTHER_PASSWORD);
+    press('Upgrade');
+    await shows('That isn\'t the password that unlocks this device');
+    type(PASSWORD);
+    press('Upgrade');
+    await shows('Your synced notes are upgraded');
+    expect(world.server.vaultOf(world.account).state).toBe('ready');
+    press('Close');
+    await isClosed();
+    expect(banner()).toBeNull();
+  });
+
+  it('comes once, and "Later" leaves it to the settings', async () => {
+    await oldWorld();
+    await lookAtAccount(PASSWORD);
+    press('Later', banner());
+    await vi.waitFor(() => expect(banner()).toBeNull());
+    expect(named(document.body, 'Upgrade')).toBeDefined();
+  });
+
+  it('warns a device that has never synced the account, and has the safe answer as the main one', async () => {
+    const world = await oldWorld();
+    await syncRepository.updateMetadata({ lastSyncAt: undefined });
+    await lookAtAccount(PASSWORD);
+    press('Upgrade', banner());
+    await shows('These notes haven\'t been upgraded yet. If another of your devices has already upgraded them, stop: something is wrong with this server.');
+    expect(named(dialog(), 'Don\'t upgrade')?.className).toContain('bg-blue-600');
+    expect(dialog()!.querySelector('input')).toBeNull();
+    press('Go ahead');
+    type(PASSWORD);
+    press('Upgrade');
+    await shows('Your synced notes are upgraded');
+    expect(world.server.vaultOf(world.account).state).toBe('ready');
+  });
+
+  it('lists what can\'t be converted, and the button says what it agrees to', async () => {
+    const world = await oldWorld();
+    await plantBad(world);
+    await lookAtAccount(PASSWORD);
+    press('Upgrade', banner());
+    type(PASSWORD);
+    press('Upgrade');
+    await shows('Some things can\'t be converted');
+    expect(textOf(dialog())).toContain('Kept');
+    const view = get(moveView) as Extract<MoveView, { step: 'agree' }>;
+    expect(dialog()!.querySelectorAll('li')).toHaveLength(view.items.length);
+    press('Keep the copies');
+    await vi.waitFor(() => {
+      flushSync();
+      if (named(dialog(), 'Keep the copies')) press('Keep the copies');
+      expect(textOf(dialog())).toContain('Your synced notes are upgraded');
+    }, { timeout: 3000, interval: 5 });
+    expect(get(notes).filter(({ content }) => content.startsWith('# Kept'))).toHaveLength(1);
+  });
+
+  it('can wait at the list, be carried on with later, or be given up', async () => {
+    const world = await oldWorld();
+    await plantBad(world);
+    await lookAtAccount(PASSWORD);
+    press('Upgrade', banner());
+    type(PASSWORD);
+    press('Upgrade');
+    await shows('Some things can\'t be converted');
+    press('Not now');
+    await shows('Nothing has been switched over');
+    await vi.waitFor(() => { flushSync(); expect(named(dialog(), 'Carry on')).toBeDefined(); });
+    press('Carry on');
+    await shows('The upgrade isn\'t finished');
+    press('Give up');
+    await shows('Your synced notes stay as they were.');
+    expect(await syncRepository.getMove()).toBeUndefined();
+  });
+});
+
+describe('the account\'s password', () => {
+  it('is asked for by the words of the design, and a wrong one changes nothing', async () => {
+    const vault = await oldVault();
+    vault.server.vaultOf(vault.account).wrappedKey = await wrappedFor(OTHER_PASSWORD);
+    await lookAtAccount(PASSWORD);
+    expect(textOf(banner())).toContain('Your synced notes were upgraded on another device. Enter your notes password to carry on syncing.');
+    press('Enter password', banner());
+    await shows('Enter your notes password to carry on syncing.');
+    type(THIRD_PASSWORD);
+    press('Carry on');
+    await shows('That password doesn\'t open your account\'s encryption key. Nothing has changed.');
+    expect(await syncRepository.isJoined()).toBe(false);
+    type(OTHER_PASSWORD);
+    press('Carry on');
+    await isClosed();
+    expect(toast.success).toHaveBeenCalledWith(expect.stringContaining('This device still unlocks with its own password'));
+    // And for as long as there are two
+    expect(textOf(document.body)).toContain('Your account has another notes password');
+    press('Use this device\'s password', document.body);
+    await shows('Your other devices will ask for this password.');
+    type(PASSWORD);
+    press('Use this device\'s password');
+    await isClosed();
+    await openAccount(vault.server, vault.account, PASSWORD);
+    expect(textOf(document.body)).not.toContain('another notes password');
+  });
+});
+
+describe('an emptied server', () => {
+  it('uploads only after the question, with Keep sync paused first', async () => {
+    const vault = await sealedWorld();
+    vault.server.empty(vault.account);
+    await lookAtAccount(PASSWORD);
+    expect(textOf(banner())).toContain('The notes on the server were deleted. Upload this device\'s notes?');
+    expect(buttonsIn(banner()).map(({ textContent }) => textContent?.trim())).toEqual(['Keep sync paused', 'Upload']);
+    press('Keep sync paused', banner());
+    await vi.waitFor(() => expect(banner()).toBeNull());
+    expect(vault.server.vaultOf(vault.account).state).toBe('empty');
+    press('Upload', document.body);
+    type(PASSWORD);
+    press('Upload');
+    await isClosed();
+    expect(vault.server.vaultOf(vault.account).state).toBe('ready');
+  });
+
+  it('that another device was first with leads to its password', async () => {
+    const vault = await sealedWorld();
+    vault.server.empty(vault.account);
+    await lookAtAccount(PASSWORD);
+    press('Upload', banner());
+    Object.assign(vault.server.vaultOf(vault.account), { state: 'ready', keyId: OTHER_KEY_ID, wrappedKey: await wrappedFor(OTHER_PASSWORD, undefined, 2) });
+    type(PASSWORD);
+    press('Upload');
+    await vi.waitFor(() => { flushSync(); expect(named(dialog(), 'Carry on')).toBeDefined(); }, { timeout: 3000 });
+  });
+});
+
+describe('a new encryption key', () => {
+  it('offers to keep the password only after that was checked', async () => {
+    const vault = await sealedWorld();
+    await lookAtAccount(PASSWORD);
+    press('Replace encryption key', document.body);
+    await shows('Copies that someone already has can still be read, and each device\'s own storage keeps its key.');
+    expect(textOf(dialog())).not.toContain('Keep my current password');
+    type(OTHER_PASSWORD);
+    press('Continue');
+    await shows('That isn\'t the password that unlocks this device');
+    type(PASSWORD);
+    press('Continue');
+    await shows('Keep my current password');
+    expect(named(dialog(), 'Replace key')?.disabled).toBe(true);
+    dialog()!.querySelector<HTMLInputElement>('input[value="keep"]')!.click();
+    press('Replace key');
+    await shows('Your encryption key is replaced');
+    expect(vault.server.vaultOf(vault.account).generation).toBe(2);
+  });
+
+  it('takes a new password by the rules of changing it', async () => {
+    const vault = await sealedWorld();
+    await lookAtAccount(PASSWORD);
+    press('Replace encryption key', document.body);
+    type(PASSWORD);
+    press('Continue');
+    await shows('Choose a new password');
+    dialog()!.querySelector<HTMLInputElement>('input[value="change"]')!.click();
+    type('short');
+    type('short', 1);
+    expect(named(dialog(), 'Replace key')?.disabled).toBe(true);
+    type(OTHER_PASSWORD);
+    type(THIRD_PASSWORD, 1);
+    expect(named(dialog(), 'Replace key')?.disabled).toBe(true);
+    type(OTHER_PASSWORD, 1);
+    press('Replace key');
+    await shows('Your encryption key is replaced');
+    await openAccount(vault.server, vault.account, OTHER_PASSWORD);
+  });
+});
+
+it.each<[string, MoveView, string[], string[]]>([
+  ['another device that has just done something', { purpose: 'upgrade', step: 'elsewhere', device: 'Phone', lastActivity: '2026-12-30T10:00:00Z', canTakeOver: false }, ['Phone is preparing your synced notes.', 'once it has done nothing for 15 minutes', 'Last heard of: '], ['Close']],
+  ['another device that went quiet', { purpose: 'upgrade', step: 'elsewhere', device: null, lastActivity: 'nonsense', canTakeOver: true }, ['no longer on your account', 'the other one stops'], ['Close', 'Take over']],
+  ['another device that took over', { purpose: 'upgrade', step: 'lost', device: null }, ['Another device is preparing your synced notes now. Nothing is lost here.'], ['Close']],
+  ['a server that can\'t be reached', { purpose: 'upgrade', step: 'stopped', reason: 'offline' }, ['The server can\'t be reached', 'Your notes are safe on this device.', 'Nothing has been switched over'], ['Close']],
+  ['an end that isn\'t known', { purpose: 'replaceKey', step: 'stopped', reason: 'offline', mayBeDone: true }, ['It isn\'t certain yet'], ['Close']],
+  ['a full account', { purpose: 'upgrade', step: 'stopped', reason: 'overQuota', copyBytes: 5 * 1024 * 1024 }, ['Your account is full', 'So far it takes 5'], ['Close']],
+  ['a move that waits for the server', { purpose: 'upgrade', step: 'running', progress: { read: 3, of: 12, sent: 2, files: 1 }, waiting: { seconds: 30 } }, ['Read: 3 of 12', 'Uploaded: 2', 'Files uploaded: 1', 'Trying again in 30 seconds', 'You can stop at any time'], ['Stop', 'Hide']],
+  ['what was left behind', { purpose: 'upgrade', step: 'done', leftBehind: 4, mayHoldOldCopies: true, passwordDiffers: true }, ['Left behind: 4', 'still removing earlier copies', 'its own password'], ['Close']],
+])('shows %s', async (_name, view, texts, buttons) => {
+  const { accountDialog } = await import('../../services/accountScreens');
+  moveView.set(view);
+  accountDialog.set('move');
+  flushSync();
+  for (const text of texts) expect(textOf(dialog())).toContain(text);
+  // That is never said where it isn't so, or isn't known
+  if (view.step !== 'stopped' || view.mayBeDone) expect(textOf(dialog())).not.toContain('Nothing has been switched');
+  expect(buttonsIn(dialog()).map(({ textContent }) => textContent?.trim())).toEqual(buttons);
+});
+
+it('a reason that needs somebody is shown with the word that the notes are safe', () => {
+  syncStopped.set({ reason: 'revoked' });
+  expect(textOf(banner())).toContain('This device isn\'t connected any more');
+  expect(textOf(banner())).toContain('Your notes are safe on this device.');
+  expect(ID(1)).toBeTruthy();
+});
