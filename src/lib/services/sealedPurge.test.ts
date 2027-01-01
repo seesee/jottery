@@ -124,6 +124,7 @@ describe('the bin of a device that hasn\'t joined, emptied at an unlock before i
   it.each([
     ['as it was binned', BINNED],
     ['changed in the bin since, which both know', EARLIER],
+    ['binned by a client whose times are finer than this one\'s', '2026-10-01T10:00:00.123456789+00:00'],
   ])('deletes one for good everywhere that nobody has taken out: %s', async (_what, modifiedAt) => {
     await isBinned(modifiedAt);
     expect(await noteService.purgeOldDeletedNotes()).toBe(1);

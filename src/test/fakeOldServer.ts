@@ -17,7 +17,11 @@ import { wire } from './sealedVault';
 
 type Held<Of> = Of & { seq: number };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
-const isLater = (one: string, other: string) => Date.parse(one) > Date.parse(other);
+/** To the nanosecond, as the server does. Date.parse stops at the millisecond */
+const isLater = (one: string, other: string) => {
+  const rest = (date: string) => /\.(\d+)/.exec(date)?.[1].padEnd(9, '0') ?? '0'.repeat(9);
+  return Date.parse(one) > Date.parse(other) || (Date.parse(one) === Date.parse(other) && rest(one) > rest(other));
+};
 const without = <Of extends { seq: number }>({ seq: _seq, ...rest }: Of) => rest;
 
 export class FakeOldServer {

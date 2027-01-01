@@ -175,8 +175,8 @@ describe('joined, a change to a note is recorded with a new token:', () => {
       case 'gone': {
         expect(note).toBeNull();
         const { token, chain: stack, ...rest } = (await deletion(id))!;
-        // The purge at an unlock knows nothing newer than what it was then
-        expect(rest).toEqual({ id, deletedAt: name === 'purge' ? BEFORE : NOW, synced: false, kind: 'note', acceptedToken: accepted });
+        // The purge at an unlock knows nothing newer than what it was then, and comes right after that
+        expect(rest).toEqual({ id, deletedAt: name === 'purge' ? BEFORE.replace('.000Z', '.001Z') : NOW, synced: false, kind: 'note', acceptedToken: accepted });
         expect(token).toMatch(TOKEN);
         expect(stack).toEqual([token, ...chain]);
         expect(await versionRepository.getVersionsForNote(id)).toEqual([]);

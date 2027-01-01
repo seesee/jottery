@@ -560,10 +560,12 @@ function deletionOf(
  * if nothing was changed in it there. The purge runs before the first sync after an unlock, so with the
  * date of now it would win over another device that has taken the note out of the bin since, and
  * delete it everywhere. The server of version 1 refuses this one, and the next pull brings the note.
+ * It is a millisecond later, as another client can have written a finer time, which is cut here: dated
+ * before the note's own last change, it would be refused too.
  */
 function lastTouched({ deletedAt, modifiedAt }: Note): string {
   const known = [deletedAt, modifiedAt].map(date => Date.parse(asTimestampString(date ?? ''))).filter(time => !Number.isNaN(time));
-  return new Date(known.length ? Math.min(Math.max(...known), Date.now()) : Date.now()).toISOString();
+  return new Date(known.length ? Math.min(Math.max(...known) + 1, Date.now()) : Date.now()).toISOString();
 }
 
 /**
