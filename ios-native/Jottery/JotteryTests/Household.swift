@@ -81,8 +81,8 @@ final class Household: @unchecked Sendable {
     private var takenBack: Set<String> = []
     /// Files that were only on a device that was lost: a note can go up before its file has.
     private(set) var lostFiles: Set<String> = []
-    /// Files that somebody deleted with their note before they had gone up. If the note or a version that
-    /// names one had, and another device brings the note back, nobody has the file.
+    /// Files that somebody deleted with their note, or removed from it, before they had gone up. If the note or a
+    /// version that names one had, and another device brings the note back or has it too, nobody has the file.
     private(set) var deletedFiles: Set<String> = []
     /// Files that somebody removed from their note as it was being sent, by the versions that name them:
     /// it was sealed already, and that state's version not made yet. They were nowhere else.
@@ -621,11 +621,11 @@ final class Household: @unchecked Sendable {
         try restore(backup, to: member.device)
         if !isJoinedFirst, !isFromBefore { try member.device.join() }
         // A new vault that never synced has nothing to say against a deletion, unless it's in the account already,
-        // but for what was unsent as the backup was made
+        // but for what was unsent as the backup was made, or that no server had then
         if isJoinedFirst || !isFromBefore {
             try putsBack(all: member)
         } else {
-            putsBack(try notes(member, { $0.needsSync && !$0.isOnlyLacked }).map { "note \($0.id)" })
+            putsBack(try notes(member, { $0.isMarkedUnsent && !$0.isOnlyLacked }).map { "note \($0.id)" })
         }
         behind[member.name] = member.backupBehind
         lostFiles.formUnion(try had.subtracting(members.flatMap(storedFiles)).subtracting(serverFiles()))
@@ -1656,6 +1656,8 @@ final class Household: @unchecked Sendable {
         let had = try storedFiles(member).contains(file)
         try change()
         if isActing, had, !isInVersion, try isNowhere(file) { removing.append((file, noteId)) }
+        // Two devices' copies of a note that couldn't be moved name one file, and the first was made before the file had arrived
+        if had, try isNowhere(file), try members.contains(where: { try $0 !== member && files($0).inNotes[file] != nil }) { deletedFiles.insert(file) }
     }
 
     /// Those of the sync that has ended. A version that names one now was made after it had gone, from what
