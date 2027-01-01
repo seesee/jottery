@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { hash, oldNote, oldVault, putRows, reopen, type OldRows } from '../../test/oldVault';
 import { openInTab } from '../../test/editorTab';
+import { quickPasswords } from '../../test/movingVault';
 import { actAt, closeAt, points, reset, worthActingAt, type Point } from '../../test/points';
 import type { TestAccount, WireItem } from '../../test/sealedAcceptance';
 import {
@@ -36,7 +37,10 @@ vi.setConfig({ testTimeout: 60_000 });
 
 const LATER = '2026-11-20T10:00:00.000Z';
 let vault: JoinedVault;
-beforeEach(async () => { vault = await oldVault(); });
+beforeEach(async () => {
+  quickPasswords();
+  vault = await oldVault();
+});
 afterEach(async () => {
   reset();
   vi.restoreAllMocks();

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { FakeRequest } from '../../test/fakeSealedServer';
 import { oldNote, oldVault, putRows, reopen, rowsOf, setPassword, USER, wrappedFor } from '../../test/oldVault';
+import { quickPasswords } from '../../test/movingVault';
 import { KEY_ID, LOCAL_KEY, OTHER_KEY_ID, OTHER_PASSWORD, OTHER_SYNC_KEY, PASSWORD, SYNC_KEY, THIRD_PASSWORD } from '../../test/secrets';
 import { closeVault, encrypt, ID, type JoinedVault } from '../../test/sealedVault';
 import { settings } from '../stores/appStore';
@@ -23,8 +24,6 @@ import { alone, besideOthers } from './syncLock';
 import { startMoveIn, storedKeyOf, syncRepository } from './syncRepository';
 import { syncService } from './syncService';
 
-// Each password takes as long as an unlock, and longer on a busy machine
-vi.setConfig({ testTimeout: 60_000 });
 
 let vault: JoinedVault;
 const theirs = () => vault.server.vaultOf(vault.account);
@@ -36,6 +35,7 @@ const lost = () => { throw new TypeError('lost'); };
 const opensWith = async (password: string) => unwrapSyncKey(theirs().wrappedKey, password, USER, theirs().generation);
 
 beforeEach(async () => {
+  quickPasswords();
   vault = await oldVault();
   settings.set({ ...get(settings), syncEnabled: true });
   await putRows({ notes: [await oldNote(1)] });
@@ -108,7 +108,7 @@ describe('a key that no password opens', () => {
     ['another way of wrapping', async () => JSON.stringify({ ...await key(), v: 3 })],
   ])('%s', async (_, wrappedKey) => {
     theirs().wrappedKey = await wrappedKey();
-    const derive = vi.spyOn(crypto.subtle, 'deriveKey');
+    const derive = vi.spyOn(crypto.subtle, 'deriveKey').mockClear();
     const deriveBits = vi.spyOn(crypto.subtle, 'deriveBits');
     await changesNothing(() => join(PASSWORD), { state: 'stopped', reason: 'unreadableKey' });
     expect(derive.mock.calls.length + deriveBits.mock.calls.length).toBe(0);

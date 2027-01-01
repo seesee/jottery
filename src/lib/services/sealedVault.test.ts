@@ -23,13 +23,12 @@ import { syncSealed } from './sealedSync';
 import { checkServerPassword, checkVault, putFirstKey, readSituation, rewrapSyncKey, seenGeneration, sendOwedKey } from './sealedVault';
 import { startMoveIn, storedKeyOf, syncRepository } from './syncRepository';
 import { joinAtOnce } from '../../test/joinAtOnce';
+import { quickPasswords } from '../../test/movingVault';
 import { setPassword } from '../../test/oldVault';
 
 const USER = ID(900);
 const OTHER_USER = ID(902);
 
-// Each password takes as long as an unlock, and longer on a busy machine
-vi.setConfig({ testTimeout: 60_000 });
 
 let vault: JoinedVault;
 /** What the server has, to look at and to change */
@@ -55,7 +54,10 @@ async function connectTo(account: TestAccount, { userId = OTHER_USER } = {}): Pr
   vault.account = account;
 }
 
-beforeEach(async () => { vault = await joinedVault(); });
+beforeEach(async () => {
+  quickPasswords();
+  vault = await joinedVault();
+});
 afterEach(async () => {
   vi.restoreAllMocks();
   await closeVault();
