@@ -347,11 +347,10 @@ describe('the wrapped key of version 1', () => {
     expect(await getDB().getAll(STORES.ENCRYPTION)).toMatchObject([{ envelopeVersion: 1 }]);
   });
 
-  it('stays as it is when the password changes, and that is told', async () => {
+  it('of version 1 stays as it is when the password changes', async () => {
     await tryMigrateToEnvelope(PASSWORD, LOCAL_KEY);
-    expect(await changePassword(PASSWORD, OTHER_PASSWORD)).toEqual({ serverKeyUpdated: false });
-    expect(vault.server.requests).toEqual([]);
-    expect(await syncRepository.getMetadata()).toMatchObject({ serverKeyStale: true });
+    await changePassword(PASSWORD, OTHER_PASSWORD);
+    expect(vault.server.requests.map(({ path }) => path)).toEqual(['/api/v2/vault/key']); // see sealedVault.test.ts
     expect(pushes(vault)).toEqual([]);
   });
 });

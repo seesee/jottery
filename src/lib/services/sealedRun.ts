@@ -11,15 +11,16 @@ import { AppError, ApplicationLockedError } from '../errors';
 import type { HeldBackItem, SealedKind, SealedSyncRecord, SyncMetadata, UnverifiedItem } from '../types';
 import { readTogether, STORES, writeTogether, type JotteryDB } from './db';
 import { keyManager } from './keyManager';
-import { getVault, SealedSyncError, type SealedServer, type SealedSyncReason, type VaultRef } from './sealedClient';
+import { SealedSyncError, type SealedServer, type SealedSyncReason, type VaultRef } from './sealedClient';
 import { deriveSyncKeys, type SyncKeys } from './sealedFormat';
 import { joiningIn, syncRepository } from './syncRepository';
 
 // ---------------------------------------------------------------- Why a sync stops
 
 export type StopReason =
-  // The account is not what this device joined
+  // The account is not what this device joined, see `situation` in sealedJoinRules.ts
   | 'lowerGeneration' // the server was put back to before a move. Comes before every other reason
+  | 'committed' // this device changed the key, and hasn't joined with it yet
   | 'needsKey' // another device changed the key
   | 'needsUpgrade' // the server has only notes from before sealed sync
   | 'serverEmpty'
@@ -139,6 +140,8 @@ export interface SealedOutcome {
   lackingFiles?: { noteId: string; attachmentIds: string[] }[];
   /** Unknown if no page was pulled */
   inboxCount?: number;
+  /** The server's key opens with a password that another device has chosen, and no longer with this vault's. True until that is settled */
+  passwordChangedElsewhere?: true;
 }
 
 /** An item by the token that it had. What it holds is read again when it is needed, as it can be large and change */
@@ -220,18 +223,6 @@ export const emptyOutcome = (): SealedOutcome => ({
   pushed: 0, pulled: 0, changedNoteIds: [], arrivedFiles: [], conflictNoteIds: [], heldDeletions: 0, lostByServer: [],
   unverified: [], unverifiedMore: 0, heldBack: [], nameless: 0,
 });
-
-/**
- * Ask for the vault, and go on only if it is the one that this device has joined. A server that
- * is behind this device comes first: whatever else it says is from before what is known here.
- */
-export async function checkVault({ server, vault }: Pick<SealedRun, 'server' | 'vault'>): Promise<void> {
-  const now = await getVault(server);
-  if (now.generation < vault.generation) throw new SyncStopped('lowerGeneration');
-  if (now.state === 'legacy') throw new SyncStopped('needsUpgrade');
-  if (now.state === 'empty') throw new SyncStopped('serverEmpty');
-  if (now.generation !== vault.generation || now.keyId !== vault.keyId) throw new SyncStopped('needsKey');
-}
 
 // ---------------------------------------------------------------- Storing
 

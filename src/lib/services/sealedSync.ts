@@ -7,12 +7,13 @@
  * doesn't keep the pull from being made, unless the reason is the account or this device.
  */
 
-import { SyncStopped, checkVault, emptyOutcome, goOnWithout, isPassing, startRun, stopFor, type SealedOutcome, type SealedRun } from './sealedRun';
+import { SyncStopped, emptyOutcome, goOnWithout, isPassing, startRun, stopFor, type SealedOutcome, type SealedRun } from './sealedRun';
 import { SealedSyncError, type SealedServer } from './sealedClient';
 import { fetchFiles, removeFreed } from './sealedFiles';
 import { askForSkipped, pull } from './sealedPull';
 import { push, sendMissing } from './sealedPush';
 import { gotThrough, readRecords } from './sealedRecords';
+import { checkVault, sendOwedKey } from './sealedVault';
 import { alone } from './syncLock';
 
 const MAX_ROUNDS = 3;
@@ -79,6 +80,8 @@ async function got(run: SealedRun, step: (run: SealedRun) => Promise<void>): Pro
 
 async function rounds(run: SealedRun, onPage?: OnPage): Promise<void> {
   await checkVault(run);
+  // Before anything else, as until then another device has to be given the old password
+  await got(run, async () => { await sendOwedKey(run); });
   for (let round = 1; round <= MAX_ROUNDS; round++) {
     run.hasMoreToPush = false;
     const isPushed = await got(run, push);

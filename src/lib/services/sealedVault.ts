@@ -1,0 +1,316 @@
+/**
+ * What a sealed account is to this device, and the account's key: its first one, and its
+ * wrapping again after a change of the password. docs/sync-protocol.md, "The account's state and
+ * generation" and "The wrapped key".
+ *
+ * No password is stored. What has to reach the server is wrapped at once and stored as that, and
+ * whether it got there is told from the vault, not from a reply that can be lost.
+ *
+ * Only the sync of a joined device and a change of the password there call any of this until
+ * sealed sync is switched on (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
+ */
+
+import type { IDBPTransaction } from 'idb';
+import { CryptoError } from '../errors';
+import type { MoveRecord, OwedKey, SealedDevice, SyncMetadata } from '../types';
+import { cryptoService } from './crypto';
+import { readTogether, STORES, writeTogether, type JotteryDB } from './db';
+import { requireMasterKey } from './keyManager';
+import { getVault, putVaultKey, SealedSyncError, type KeyCondition, type SealedServer, type Vault } from './sealedClient';
+import { deriveSyncKeys, generateSyncKey, wrapSyncKey } from './sealedFormat';
+import { situation as situationOf, type Situation } from './sealedJoinRules';
+import { SyncStopped, type StopReason } from './sealedRun';
+import {
+  connectedIn, deviceIn, moveIn, putDeviceIn, seeIn, startMoveIn, storedKeyOf, syncRepository, type Connection,
+} from './syncRepository';
+
+// ---------------------------------------------------------------- The account that is asked about
+
+/** A server and the connection that it was asked for. A run of the sync is one too */
+export interface Asker extends Connection {
+  server: SealedServer;
+}
+
+/** This device's own connection. @throws SyncStopped if it has none, or sync is off */
+export async function ownConnection(): Promise<Asker & { userId?: string }> {
+  // The joining first: if the rest is of another account by then, this one is over, and nothing is stored for it
+  const joining = await syncRepository.getJoining();
+  const metadata = await syncRepository.getMetadata();
+  if (!metadata?.syncEnabled || !metadata.apiKey || !metadata.syncEndpoint) throw new SyncStopped('left');
+  // From a backup, and still those of the device that made it. The next unlock asks for its own
+  if (metadata.apiKey.startsWith('RESTORE:')) throw new SyncStopped('left');
+  const apiKey = await cryptoService.decryptText(JSON.parse(metadata.apiKey), requireMasterKey());
+  return { server: { endpoint: metadata.syncEndpoint, apiKey }, apiKey: metadata.apiKey, joining, userId: metadata.userId };
+}
+
+type AccountStore = 'sync_metadata' | 'sealed_sync' | 'seen_accounts' | 'sealed_move';
+type AccountTransaction = IDBPTransaction<JotteryDB, AccountStore[], 'readwrite'>;
+
+/**
+ * Store what a server said of the account, unless this device has left it since. It can also
+ * have joined another way, for which an answer from before says nothing.
+ */
+function storeFor<Result>(asker: Connection, write: (tx: AccountTransaction, account: SyncMetadata) => Promise<Result>): Promise<Result> {
+  return writeTogether([STORES.SYNC_METADATA, STORES.SEALED_SYNC, STORES.SEEN_ACCOUNTS, STORES.SEALED_MOVE] as AccountStore[], async tx => {
+    const account = await connectedIn(tx, asker);
+    if (!account) throw new SyncStopped('left');
+    return write(tx, account);
+  });
+}
+
+async function changeDevice(asker: Connection, change: (device: SealedDevice) => SealedDevice): Promise<SealedDevice> {
+  return storeFor(asker, async tx => {
+    const before = await deviceIn(tx);
+    if (!before) throw new SyncStopped('left');
+    const device = change(before);
+    if (device !== before) await putDeviceIn(tx, device);
+    return device;
+  });
+}
+
+// ---------------------------------------------------------------- The situation
+
+export interface AccountSituation {
+  situation: Situation;
+  /** Null from a server without version 2 */
+  vault: Vault | null;
+  /** The highest that this device has ever seen for this account. 0 if it was never sealed, as far as is known here */
+  highestGeneration: number;
+}
+
+/** The highest generation that a server has named for this account, 0 for none */
+export async function seenGeneration(userId: string): Promise<number> {
+  return (await syncRepository.getSeenAccount(userId)).generation;
+}
+
+/**
+ * Ask the server for the vault, and tell what that means for this device. The only place where it
+ * is decided, for the sync as well as for whatever asks the person.
+ * @throws SealedSyncError if the server doesn't say, SyncStopped if this device has left the account
+ */
+export async function readSituation(from?: Asker): Promise<AccountSituation> {
+  const asker = from ?? await ownConnection();
+  const vault = await getVault(asker.server).catch((error: unknown) => {
+    if (error instanceof SealedSyncError && error.reason === 'old_server') return null;
+    throw error;
+  });
+
+  return storeFor(asker, async (tx, { userId, lastSyncAt }) => {
+    const device = await deviceIn(tx);
+    const seen = await seeIn(tx, userId, { generation: vault?.state === 'ready' ? vault.generation : 0 });
+    const situation = situationOf(vault, {
+      hasSynced: !!lastSyncAt || !!seen.hasJoined || !!device,
+      generation: device?.generation ?? null,
+      keyId: device?.keyId ?? null,
+      highestGeneration: seen.generation,
+      pendingKeyId: (await moveIn(tx))?.keyId ?? null,
+    });
+    if (situation === 'current' && device && vault?.keyUpdatedAt && device.keyUpdatedAt !== vault.keyUpdatedAt) {
+      await putDeviceIn(tx, { ...device, keyUpdatedAt: vault.keyUpdatedAt });
+    }
+    return { situation, vault, highestGeneration: Math.max(seen.generation, device?.generation ?? 0) };
+  });
+}
+
+const STOPS: Record<Exclude<Situation, 'current'>, StopReason> = {
+  oldServer: 'oldServer',
+  lowerGeneration: 'lowerGeneration',
+  committed: 'committed',
+  needsKey: 'needsKey',
+  needsUpgrade: 'needsUpgrade',
+  serverEmpty: 'serverEmpty',
+  newAccount: 'serverEmpty', // of a device that has joined it there is none
+};
+
+/** Go on with a sync only if the vault is the one that this device has joined */
+export async function checkVault(run: Asker): Promise<void> {
+  const { situation } = await readSituation(run);
+  if (situation !== 'current') throw new SyncStopped(STOPS[situation]);
+}
+
+// ---------------------------------------------------------------- The first key
+
+/** With the key, for this device to join with; or, if the account isn't empty, what it is */
+export type FirstKey =
+  | { isStored: true; syncKey: Uint8Array; generation: number; keyId: string }
+  | { isStored: false; situation: Situation };
+
+/**
+ * Give an empty account its first key. If this is done again after it was stopped anywhere, it
+ * goes on with the key that it had made. For the caller to have asked the person where
+ * `readSituation` says that the account was emptied, or is behind this device.
+ * @throws SealedSyncError if the server refused it, or didn't say
+ */
+export async function putFirstKey(password: string): Promise<FirstKey> {
+  const { userId, ...asker } = await ownConnection();
+  if (!userId) throw new SyncStopped('left');
+  const found = await readSituation(asker);
+  if (found.vault?.state !== 'empty') return own(found);
+  if (!found.vault.sealedSync) throw new SealedSyncError('sealed_sync_off');
+
+  const { generation: emptied } = found.vault;
+  const generation = found.highestGeneration > emptied ? found.highestGeneration + 1 : Math.max(emptied, 1);
+  const { syncKey, record: { keyId } } = await pendingFirstKey(asker, generation);
+  const wrappedKey = await wrapSyncKey(syncKey, password, userId, generation);
+  try {
+    await putVaultKey(asker.server, { generation, keyId, wrappedKey }, { replace: false });
+  } catch (error) {
+    if (!(error instanceof SealedSyncError)) throw error;
+    // Whatever the answer was, or if there was none, the vault says whether it is there
+    const now = await readSituation(asker);
+    if (now.vault?.state === 'empty') throw error;
+    return own(now);
+  }
+  await storeFor(asker, tx => seeIn(tx, userId, { generation }));
+  return { isStored: true, syncKey, generation, keyId };
+}
+
+/** The first key that this device made, if the vault has it by now */
+async function own({ situation }: AccountSituation): Promise<FirstKey> {
+  const made = situation === 'committed' ? await syncRepository.openMove() : null;
+  if (made?.record.purpose !== 'firstKey') return { isStored: false, situation };
+  const { syncKey, record: { generation, keyId } } = made;
+  return { isStored: true, syncKey, generation, keyId };
+}
+
+/** The key to send, once it is stored here: one from before, if it was for this generation, as that may still arrive */
+async function pendingFirstKey(asker: Asker, generation: number): Promise<{ record: MoveRecord; syncKey: Uint8Array }> {
+  const fits = (record: MoveRecord) => record.purpose === 'firstKey' && record.generation === generation;
+  const before = await syncRepository.getMove();
+  const held = await syncRepository.openMove().catch((error: unknown) => {
+    if (error instanceof CryptoError) return null; // damaged, so no use to anybody
+    throw error;
+  });
+  if (held && fits(held.record)) return held;
+
+  const syncKey = generateSyncKey();
+  const { keyId } = await deriveSyncKeys(syncKey);
+  const record: MoveRecord = { wrappedPendingKey: await storedKeyOf(syncKey), generation, keyId, purpose: 'firstKey' };
+  const isMine = await storeFor(asker, async tx => {
+    // Another tab may have made one since. It is the same account, so both send that
+    const now = await moveIn(tx);
+    if (now && fits(now) && now.wrappedPendingKey !== before?.wrappedPendingKey) return false;
+    await startMoveIn(tx, record);
+    return true;
+  });
+  return isMine ? { record, syncKey } : pendingFirstKey(asker, generation);
+}
+
+// ---------------------------------------------------------------- The key under another password
+
+/** `inStep`: the server's key opens with this vault's password, as far as is known here */
+export type KeyStanding = 'inStep' | 'changedElsewhere';
+
+/**
+ * Wrap the key of a joined device with a password, for the server to have.
+ * @param replaces - The server's time of the key that it is to replace. Without it, that which was last seen
+ * @returns What stores it as owed, in the transaction in which the password comes to count. That
+ * says false, and has stored nothing, if this device has left or joined meanwhile: wrap it again
+ */
+export async function wrapForServer(password: string, replaces?: KeyCondition): Promise<(tx: OweTransaction) => Promise<boolean>> {
+  const joining = await syncRepository.getJoining(); // first, as in `ownConnection`
+  if (joining === undefined) return async tx => await deviceIn(tx) === undefined;
+  const userId = (await syncRepository.getMetadata())?.userId;
+
+  let wrappedKey: string | undefined;
+  try {
+    const opened = await syncRepository.openDevice();
+    if (opened && userId) wrappedKey = await wrapSyncKey(opened.syncKey, password, userId, opened.device.generation);
+  } catch (error) {
+    // The password can be changed all the same. This device could do nothing for the server's key with either
+    if (!(error instanceof CryptoError)) throw error;
+  }
+
+  return async tx => {
+    const device = await deviceIn(tx);
+    if (device?.wrappedSyncKey !== joining) return false;
+    await putDeviceIn(tx, wrappedKey ? { ...device, owedKey: owedAfter(device, wrappedKey, replaces) } : { ...device, passwordChangedElsewhere: true });
+    return true;
+  };
+}
+
+type OweTransaction = Pick<IDBPTransaction<JotteryDB, ['sealed_sync'], 'readwrite'>, 'objectStore'>;
+
+function owedAfter({ owedKey: before, keyUpdatedAt }: SealedDevice, wrappedKey: string, replaces?: KeyCondition): OwedKey {
+  // What was seen since the one before is newer than what that one may replace, and perhaps another device's
+  const seen = before ? before.keyUpdatedAt : keyUpdatedAt;
+  const time = replaces ? ('ifUpdatedAt' in replaces ? replaces.ifUpdatedAt : undefined) : seen;
+  return {
+    wrappedKey,
+    ...(time !== undefined && { keyUpdatedAt: time }),
+    ...(before && { earlier: [...before.earlier ?? [], before.wrappedKey] }),
+  };
+}
+
+const withoutOwed = ({ owedKey: _owed, ...device }: SealedDevice): SealedDevice => device;
+
+/** The server has this text by now, since that time. What is owed after it can replace that */
+function settled(device: SealedDevice, text: string, keyUpdatedAt: string): SealedDevice {
+  const { owedKey, passwordChangedElsewhere: _told, ...rest } = device;
+  const isNewer = owedKey && owedKey.wrappedKey !== text;
+  return { ...rest, keyUpdatedAt, ...(isNewer && { owedKey: { wrappedKey: owedKey.wrappedKey, keyUpdatedAt } }) };
+}
+
+/**
+ * Send the server what a change of the password owes it, if anything is owed. It gives way to a
+ * key that another device has written since, and that is remembered until it is settled.
+ * @throws SealedSyncError if it can't be sent now, and it stays owed. Or if the account has
+ * another key by now: then it isn't owed any more, as this device has to join
+ */
+export async function sendOwedKey(from?: Asker): Promise<KeyStanding> {
+  const asker = from ?? await ownConnection();
+  for (;;) {
+    const { owedKey, generation, keyId, passwordChangedElsewhere } = await heldBy(asker);
+    if (!owedKey) return passwordChangedElsewhere ? 'changedElsewhere' : 'inStep';
+    const { wrappedKey, keyUpdatedAt: replaces, earlier = [] } = owedKey;
+    let refusal: unknown;
+
+    try {
+      const { keyUpdatedAt } = await putVaultKey(
+        asker.server, { generation, keyId, wrappedKey }, replaces === undefined ? { replace: true } : { ifUpdatedAt: replaces }
+      );
+      await changeDevice(asker, device => settled(device, wrappedKey, keyUpdatedAt));
+      continue; // the password may have been changed again meanwhile
+    } catch (error) {
+      const reason = error instanceof SealedSyncError ? error.reason : undefined;
+      if (reason === 'vault_changed') await changeDevice(asker, withoutOwed);
+      if (reason !== 'key_changed') throw error;
+      refusal = error;
+    }
+
+    // Something was written since: by this device, if a reply was lost, or by another
+    const { situation, vault } = await readSituation(asker);
+    if (situation !== 'current' || vault?.state !== 'ready') {
+      await changeDevice(asker, withoutOwed);
+      throw refusal;
+    }
+    const written = vault.wrappedKey;
+    const isOwn = written === wrappedKey || earlier.includes(written);
+    await changeDevice(asker, device => {
+      if (isOwn) return settled(device, written, vault.keyUpdatedAt); // and what is owed after it goes in its place
+      return device.owedKey?.wrappedKey === wrappedKey ? { ...withoutOwed(device), passwordChangedElsewhere: true } : device;
+    });
+  }
+}
+
+/** What is stored of the joining that something was started with */
+function heldBy(asker: Connection): Promise<SealedDevice> {
+  return readTogether([STORES.SYNC_METADATA, STORES.SEALED_SYNC], async tx => {
+    const device = await connectedIn(tx, asker) && await deviceIn(tx);
+    if (!device) throw new SyncStopped('left');
+    return device;
+  });
+}
+
+/**
+ * Wrap the server's key with this password: a repair, for which the person was asked, as another
+ * device may have changed the password. It is owed from then on, like after a change of the password.
+ * @throws As `sendOwedKey`
+ */
+export async function rewrapSyncKey(password: string, condition: { ifUpdatedAt: string } | { replace: true }): Promise<KeyStanding> {
+  const asker = await ownConnection();
+  if (asker.joining === undefined) throw new SyncStopped('left');
+  const owe = await wrapForServer(password, condition);
+  await storeFor(asker, async tx => { if (!await owe(tx)) throw new SyncStopped('left'); });
+  return sendOwedKey(asker);
+}

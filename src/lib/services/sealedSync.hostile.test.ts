@@ -62,7 +62,8 @@ type Mends =
   | 'fetched again' // once the person asks for it in vault health, where it is listed
   | 'in the monthly pull' // when everything is pulled again. Until then nobody can tell
   | 'edited' // for what was accepted and dropped: not before it is changed again
-  | 'not the same'; // the person has more to settle than there would have been. `then` checks it
+  | 'not the same' // the person has more to settle than there would have been. `then` checks it
+  | 'not by itself'; // the server has named a generation that it is behind from then on. The person is asked what to do
 
 interface Case {
   turn: (vault: HostileVault) => unknown;
@@ -132,8 +133,19 @@ async function plays({ turn, unverified = () => [], stopped, says, replaced = []
   server.before = server.after = undefined;
   server.isBad = () => false;
   server.isFull = false;
-  const honest = async () => { for (let n = 0; n < 2; n++) await synced(vault); return endOf(vault); };
+  const honest = async () => {
+    for (let n = 0; n < 2; n++) {
+      if (mends === 'not by itself') expect((await syncSealed(vault.account)).stopped).toBe('lowerGeneration');
+      else await synced(vault);
+    }
+    return endOf(vault);
+  };
   let end = await honest();
+  if (mends === 'not by itself') {
+    await expectNothingLost(vault, replaced);
+    await expectOnlyWrittenSent(vault, server.requests);
+    return expectNoSecretOut(vault, outcome);
+  }
   if (mends !== 'by itself' && mends !== 'not the same') {
     expect(end, 'it is mended sooner').not.toEqual(honestEnd);
     await mend(mends, vault);
@@ -404,17 +416,17 @@ describe('a server whose vault is another all of a sudden: it', () => {
     answering(vault, which, () => json({ code: 'vault_changed' }, 409));
   };
   const KEY = 'AAAAAAAAAAAAAAAAAAAAAA';
-  const changes: [string, Partial<Vault>, SealedOutcome['stopped']][] = [
+  const changes: [string, Partial<Vault>, SealedOutcome['stopped'], Mends?][] = [
     ['an older one', { generation: 0, state: 'empty' }, 'lowerGeneration'],
-    ['a newer one', { generation: 2 }, 'needsKey'],
+    ['a newer one', { generation: 2 }, 'needsKey', 'not by itself'],
     ['one with another key', { keyId: KEY }, 'needsKey'],
     ['empty', { state: 'empty' }, 'serverEmpty'],
     ['one from before sealed sync', { state: 'legacy' }, 'needsUpgrade'],
   ];
-  cases(Object.fromEntries(changes.map(([name, change, stopped]) => [`says that it is ${name}, at once`, { turn: says(change), stopped }])));
+  cases(Object.fromEntries(changes.map(([name, change, stopped, mends]) => [`says that it is ${name}, at once`, { turn: says(change), stopped, mends }])));
   for (const which of ['push', 'pull', 'getFile', 'putFile'] as const) {
     cases(Object.fromEntries([...changes, ['the same as before', {}, 'moving'] as typeof changes[number]]
-      .map(([name, change, stopped]) => [`refuses a ${which}, and says that it is ${name}`, { turn: later(which, change), stopped }])));
+      .map(([name, change, stopped, mends]) => [`refuses a ${which}, and says that it is ${name}`, { turn: later(which, change), stopped, mends }])));
   }
   it('sends nothing at all to a vault that isn\'t the one it joined', async () => {
     const vault = await arrange();

@@ -169,6 +169,8 @@ async function hasNothingToSend(tx: ReadTransaction, kind: SealedKind | 'file', 
 export async function readRecords(run: SealedRun): Promise<void> {
   await dropSettled(run);
   run.outcome.unverified = await syncRepository.getUnverified();
-  run.outcome.unverifiedMore += (await syncRepository.getSealedDevice())?.unverifiedMore ?? 0;
+  const device = await syncRepository.getSealedDevice();
+  run.outcome.unverifiedMore += device?.unverifiedMore ?? 0;
+  if (device?.passwordChangedElsewhere) run.outcome.passwordChangedElsewhere = true;
   run.outcome.heldBack = await syncRepository.getHeldBack();
 }

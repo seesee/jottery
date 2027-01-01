@@ -10,8 +10,9 @@ import { closeDB, getDB, STORES } from './db';
 import { keyManager } from './keyManager';
 import { getVault, SealedSyncError, type SealedSyncReason } from './sealedClient';
 import { legacyToken } from './sealedFormat';
-import { checkVault, putRecords, startRun, stopFor, storeIn, SyncStopped, type SealedRun } from './sealedRun';
+import { putRecords, startRun, stopFor, storeIn, SyncStopped, type SealedRun } from './sealedRun';
 import { asRemote, change, markVersionsUnsent, noteAsLocal, noteIn, putNote, removeNote, searchAsLocal, searchIn } from './sealedState';
+import { checkVault } from './sealedVault';
 import { sentKey, syncRepository } from './syncRepository';
 
 let vault: JoinedVault;

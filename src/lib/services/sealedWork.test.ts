@@ -65,8 +65,9 @@ describe('the vault is read', () => {
     const { reads, writing } = watched();
     await synced(vault);
     expect(pushes(vault)).toEqual([]);
-    // Only where the pull has got to
-    expect(writing).toHaveLength(1);
+    // Only what the vault says of the account, and where the pull has got to
+    expect(writing).toHaveLength(2);
+    expect(writing[0]).not.toContain('notes');
     expect(reads.filter(({ store }) => store === 'getAll notes').reduce((sum, { found }) => sum + found, 0)).toBeGreaterThanOrEqual(1001);
     for (const { store, count, found } of reads) {
       if (/notes|versions|deletions/.test(store)) expect(count, store).toBeDefined();

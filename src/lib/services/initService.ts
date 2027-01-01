@@ -22,7 +22,8 @@ import { CRYPTO_PBKDF2_ITERATIONS, CRYPTO_WRAPPING_ITERATIONS, CRYPTO_WRAPPING_K
 import type { EncryptionResult } from '../types/crypto';
 import { restoreFromBackup as restoreBackupData, verifyBackupContents, verifyBackupPassword } from './backupService';
 import { backupSchedulerService } from './backupSchedulerService';
-import { clearAllStores, deleteDB, initDB } from './db';
+import { clearAllStores, deleteDB, initDB, STORES, writeTogether } from './db';
+import { sendOwedKey, wrapForServer } from './sealedVault';
 import { syncService } from './syncService';
 import { pendingSyncSetup, restrictConnections, serverToAllow } from './cspService';
 import { searchService } from './searchService';
@@ -403,12 +404,14 @@ export async function applyConnectionPolicy(): Promise<void> {
  * Change the password (enabled by envelope encryption — no re-encryption needed)
  *
  * The local change always stands. `serverKeyUpdated` is false if the server's copy
- * couldn't be updated, in which case the upload is retried at the next unlock.
+ * couldn't be updated, in which case the upload is retried at the next unlock, or for a sealed
+ * account with the next sync. `passwordChangedElsewhere` says that this won't happen, as
+ * another device has given the server's copy another password meanwhile.
  */
 export async function changePassword(
   currentPassword: string,
   newPassword: string
-): Promise<{ serverKeyUpdated: boolean }> {
+): Promise<{ serverKeyUpdated: boolean; passwordChangedElsewhere?: true }> {
   if (!isNotesPasswordLongEnough(newPassword)) {
     throw new ValidationError(`Password must be at least ${MIN_NOTES_PASSWORD_LENGTH} characters`, 'newPassword');
   }
@@ -448,25 +451,36 @@ export async function changePassword(
   });
   const newLocalWrapped = await cryptoService.wrapMasterKey(newDeviceKey, currentMasterKey.keyBytes);
 
-  // Update local encryption metadata
-  await encryptionRepository.setMetadata({
-    ...metadata,
-    envelopeVersion: 1,
-    deviceSalt: arrayBufferToBase64(newDeviceSalt),
-    localWrappedMaster: JSON.stringify(newLocalWrapped),
-    wrappingKdfVersion: CRYPTO_WRAPPING_KDF_VERSION,
-    // Clear legacy fields
-    salt: undefined,
-    iterations: undefined,
-  });
+  // Update local encryption metadata. The server of a sealed account is owed its key under the
+  // new password from the same moment, so that nothing between the two can lose that
+  for (let isStored = false; !isStored;) {
+    const oweServer = await wrapForServer(newPassword);
+    isStored = await writeTogether([STORES.ENCRYPTION, STORES.SEALED_SYNC], async tx => {
+      if (!await oweServer(tx)) return false; // it has left or joined since
+      await encryptionRepository.setMetadataIn(tx, {
+        ...metadata,
+        envelopeVersion: 1,
+        deviceSalt: arrayBufferToBase64(newDeviceSalt),
+        localWrappedMaster: JSON.stringify(newLocalWrapped),
+        wrappingKdfVersion: CRYPTO_WRAPPING_KDF_VERSION,
+        // Clear legacy fields
+        salt: undefined,
+        iterations: undefined,
+      });
+      return true;
+    });
+  }
 
   // Re-wrap master key for server (if sync configured)
   let serverKeyUpdated = true;
   const syncMetadata = await syncRepository.getMetadata();
   if (await syncRepository.isJoined()) {
-    // A sealed account keeps another key, which nothing re-wraps yet. A new device needs the old password
-    serverKeyUpdated = false;
-    await syncRepository.updateMetadata({ serverKeyStale: true });
+    // What can't be sent now goes with the next sync
+    const standing = await sendOwedKey().catch((error: unknown) => {
+      console.warn('[ChangePassword] The server\'s key is to be updated later:', error);
+      return 'owed' as const;
+    });
+    return { serverKeyUpdated: standing === 'inStep', ...(standing === 'changedElsewhere' && { passwordChangedElsewhere: true }) };
   } else if (syncMetadata?.syncEnabled && syncMetadata.userId && syncMetadata.apiKey && syncMetadata.syncEndpoint) {
     try {
       await uploadWrappedKey(newPassword, currentMasterKey.keyBytes, { replace: true });
@@ -1006,10 +1020,13 @@ export async function restoreFromBackup(
     // Using deleteDB instead of clearAllStores because IndexedDB doesn't
     // immediately reclaim space after clear() - only after deleteDatabase()
     console.log('[RestoreFromBackup] Deleting existing database to free space...');
+    // Not in any backup, and needed all the more now that the server may be ahead of this vault
+    const seenAccounts = await syncRepository.getSeenAccounts().catch(() => []);
     try {
       await deleteDB();
       console.log('[RestoreFromBackup] Database deleted, recreating...');
       await initDB();
+      await syncRepository.putSeenAccounts(seenAccounts);
       console.log('[RestoreFromBackup] Database recreated');
     } catch (error) {
       console.warn('[RestoreFromBackup] Failed to delete/recreate database:', error);

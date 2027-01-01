@@ -500,10 +500,13 @@ export function closeDB(): void {
 /**
  * Clear all data from all stores (for restore operations)
  * This is faster than deleting and recreating the database
+ *
+ * What was seen of an account stays: a server put back from a backup mustn't pass as up to
+ * date because the vault was as well.
  */
 export async function clearAllStores(): Promise<void> {
   const db = getDB();
-  const storeNames = Object.values(STORES);
+  const storeNames = Object.values(STORES).filter(store => store !== STORES.SEEN_ACCOUNTS);
 
   console.log('[DB] Clearing all stores:', storeNames);
 
