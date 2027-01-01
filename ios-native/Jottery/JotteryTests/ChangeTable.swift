@@ -78,7 +78,7 @@ struct ChangeVault: Sendable {
     }
 
     func join() throws {
-        try sync.join(syncKey: Self.syncKey, generation: 1, keyId: SyncKeys(syncKey: Self.syncKey).keyId, key: key)
+        try sync.join(syncKey: Self.syncKey, generation: 1, keyId: SyncKeys(syncKey: Self.syncKey).keyId, keyUpdatedAt: nil, key: key)
     }
 
     private static func record(_ start: Start) throws -> NoteRecord {

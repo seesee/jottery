@@ -663,7 +663,7 @@ struct JoinedChangeTests {
 
         if leavesFirst { try vault.sync.leave() }
         let syncKey = hasNewKey ? Data(repeating: 10, count: 32) : ChangeVault.syncKey
-        try vault.sync.join(syncKey: syncKey, generation: 2, keyId: SyncKeys(syncKey: syncKey).keyId, key: key)
+        try vault.sync.join(syncKey: syncKey, generation: 2, keyId: SyncKeys(syncKey: syncKey).keyId, keyUpdatedAt: nil, key: key)
         #expect(try await vault.service.resolveConflict(noteId: noteId, strategy: .keepServer))
 
         let stored = try #require(try vault.note(asStored: noteId))
@@ -809,7 +809,7 @@ struct JoinedChangeTests {
         try state.saveSearch(name: "one", query: "#one")
         try state.saveSearch(name: "two", query: "#two")
         try #require(state.syncRepo).join(syncKey: ChangeVault.syncKey, generation: 1,
-                                          keyId: SyncKeys(syncKey: ChangeVault.syncKey).keyId, key: key)
+                                          keyId: SyncKeys(syncKey: ChangeVault.syncKey).keyId, keyUpdatedAt: nil, key: key)
 
         func expectToken(after name: String, _ action: () async throws -> Void) async throws {
             try await database.write {

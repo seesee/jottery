@@ -2790,7 +2790,7 @@ final class AppState {
             }
 
             // Background: server re-wrap
-            if rewrapped.joining != nil { return sendOwedKey() }
+            if rewrapped.joining != nil { return sendOwedKey(under: newPassword) }
             sendKey(
                 masterKeyData, wrappedWith: newPassword, vault: try encryptionRepo.get(),
                 over: db?.syncTurns.connection
@@ -2841,7 +2841,7 @@ final class AppState {
                     database: db, from: currentKey, to: newKey, newMetadata: newMetadata, owing: rewrapped
                 )
             }
-            if rewrapped.joining != nil { return sendOwedKey() }
+            if rewrapped.joining != nil { return sendOwedKey(under: newPassword) }
 
             // Try envelope migration after legacy password change. Not while the user is asked about the
             // account's key: that is wrapped with the old password until they answer.
@@ -2866,13 +2866,15 @@ final class AppState {
     }
 
     /// Send what the change of the password left the server owed. If that fails, the next sync does it.
-    private func sendOwedKey() {
+    private func sendOwedKey(under newPassword: String) {
         sealedKeySending = nil
         guard settings.syncEnabled else { return }
         keySending = Task { [syncService] in
             do {
                 guard let syncService else { throw SealedSyncStop.offline }
-                sealedKeySending = try await syncService.sealedVault().sendOwedKey()
+                sealedKeySending = try await syncService.sealedVault().sendOwedKey(password: newPassword)
+            } catch SealedSyncStop.left {
+                // Nothing is owed to an account that was left
             } catch {
                 Log.debug("[Sealed] the server is still owed the key under the new password: \(error)")
                 reportError(L.changePasswordServerKeyPending, duration: .seconds(8))

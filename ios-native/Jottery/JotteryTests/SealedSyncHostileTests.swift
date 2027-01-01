@@ -28,9 +28,6 @@ import Testing
         case aDayLater
         /// Not before what the server said that it took is changed again. Nobody can tell.
         case onceEdited
-        /// Not by any sync, as the server is behind what it said before: the user has to decide. Nothing is
-        /// lost, and all is as it was if that had never been said.
-        case neverBySyncing
     }
 
     struct Case: CustomTestStringConvertible, Sendable {
@@ -101,11 +98,6 @@ import Testing
         try vault.expectNoSecretOut(outcome, logged: logged.withLock { $0 })
 
         turnHonest(vault)
-        if one.mends == .neverBySyncing {
-            for _ in 0..<2 { #expect(try await vault.mine.syncing().stop == .lowerGeneration) }
-            try vault.expectNothingLost()
-            try vault.mine.write { try $0.execute(sql: "DELETE FROM sealed_accounts") }
-        }
         func syncTwice() async throws -> HostileVault.End {
             for _ in 0..<2 {
                 // The one before has let go of the lock
@@ -116,10 +108,10 @@ import Testing
             return try vault.end()
         }
         var end = try await syncTwice()
-        if ![.byItself, .neverBySyncing].contains(one.mends) {
+        if one.mends != .byItself {
             #expect(end != honestEnd, "it mends sooner")
             switch one.mends {
-            case .byItself, .neverBySyncing: break
+            case .byItself: break
             case .inAFullPull: vault.mine.clock.pass(days: 31)
             case .aDayLater: vault.mine.clock.pass(days: 1.1)
             case .onceEdited:
@@ -632,6 +624,7 @@ import Testing
     static let otherVaults: [(name: String, stop: SealedSyncStop, change: JSON)] = [
         ("an older one", .lowerGeneration, ["generation": 0, "state": "empty"]),
         ("a newer one", .needsKey, ["generation": 2]),
+        ("one newer than any will ever be", .needsKey, ["generation": .integer(1 << 40)]),
         ("one with another key", .needsKey, ["keyId": .string(SyncKeys.newToken())]),
         ("empty", .serverEmpty, ["state": "empty"]),
         ("one from before sealed sync", .needsUpgrade, ["state": "legacy"]),
@@ -651,13 +644,12 @@ import Testing
     }
 
     static let vaults: [Case] = otherVaults.flatMap { other in
-        let mends = other.change["generation"] == 2 ? Mends.neverBySyncing : .byItself
-        let atOnce = Case("\(other.name), at once", saying(other.change, from: 1)).stops(other.stop).mends(mends)
+        let atOnce = Case("\(other.name), at once", saying(other.change, from: 1)).stops(other.stop)
         return (other.change.isEmpty ? [] : [atOnce]) + [Route.push, .pull, .getFile, .putFile].map { route in
             Case("\(other.name), asked why it refused a \(route)", { vault in
                 saying(other.change, from: 2)(vault)
                 vault.server.change { $0.before = { route.is($0) ? FakeSealedServer.refuse(409, "vault_changed") : nil } }
-            }).stops(other.stop).mends(mends)
+            }).stops(other.stop)
         }
     }
 

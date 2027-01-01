@@ -369,7 +369,8 @@ final class DatabaseManager: Sendable {
         // `unrecorded`: how many items a pull found that can't be verified and have no row of their own.
         // `key_updated_at`: when the server last had the wrapped key written, as it said itself.
         // `owed_*`: the wrapped key that the server is still to get, the time it is to go over, and the
-        // digests of those before it, which may have arrived.
+        // digests of those before it, which may have arrived. `sent_key`: that of the last one that the
+        // server took from this device.
         // `joining`: how far a joining has got: 'prepare', 'pull' or 'compare', and null once it's done.
         // `is_brought`: whether the pull of that joining has brought the item.
         try db.execute(sql: """
@@ -378,6 +379,7 @@ final class DatabaseManager: Sendable {
             ALTER TABLE sealed_sync ADD COLUMN owed_key TEXT;
             ALTER TABLE sealed_sync ADD COLUMN owed_over TEXT;
             ALTER TABLE sealed_sync ADD COLUMN owed_before TEXT;
+            ALTER TABLE sealed_sync ADD COLUMN sent_key TEXT;
             ALTER TABLE sealed_sync ADD COLUMN joining TEXT;
             ALTER TABLE notes ADD COLUMN is_brought INTEGER NOT NULL DEFAULT 0;
             ALTER TABLE saved_searches ADD COLUMN is_brought INTEGER NOT NULL DEFAULT 0;

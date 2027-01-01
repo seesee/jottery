@@ -24,7 +24,7 @@ struct SealedStateTests {
 
     private func join(_ state: AppState) throws {
         if try state.syncRepo?.getMetadata()?.userId == nil { try state.syncRepo?.beginAccount(userId: MadeUp.userId) }
-        try #require(state.syncRepo).join(syncKey: syncKey, generation: 3, keyId: keyId, key: key(state))
+        try #require(state.syncRepo).join(syncKey: syncKey, generation: 3, keyId: keyId, keyUpdatedAt: nil, key: key(state))
     }
 
     /// Synchronous, so GRDB's blocking `write` is used rather than its async overload.
@@ -104,10 +104,10 @@ struct SealedStateTests {
         let repo = try #require(state.syncRepo)
 
         #expect(throws: SealedDataError.unsupportedKey) {
-            try repo.join(syncKey: Data(repeating: 1, count: 16), generation: 1, keyId: "x", key: key(state))
+            try repo.join(syncKey: Data(repeating: 1, count: 16), generation: 1, keyId: "x", keyUpdatedAt: nil, key: key(state))
         }
         #expect(throws: SealedDataError.unsupportedKey) {
-            try repo.join(syncKey: syncKey, generation: 1, keyId: "another", key: key(state))
+            try repo.join(syncKey: syncKey, generation: 1, keyId: "another", keyUpdatedAt: nil, key: key(state))
         }
         #expect(try !repo.isJoined())
     }
@@ -706,7 +706,7 @@ struct SealedStateTests {
 
         // Not possible today, but what's there would be under a key that's gone
         let fresh = try TestVaults.makeState()
-        try fresh.syncRepo?.join(syncKey: syncKey, generation: 1, keyId: keyId, key: SymmetricKey(size: .bits256))
+        try fresh.syncRepo?.join(syncKey: syncKey, generation: 1, keyId: keyId, keyUpdatedAt: nil, key: SymmetricKey(size: .bits256))
         let outcome = try VaultFromBackup.restore(from: url, password: password, into: #require(fresh.db))
         #expect(outcome.result.notes == 1)
         #expect(try fresh.syncRepo?.isJoined() == false)

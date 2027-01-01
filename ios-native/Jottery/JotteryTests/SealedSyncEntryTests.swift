@@ -172,7 +172,7 @@ import Testing
         try await state.createVault(password: "notes-password-correct-horse")
         let (syncRepo, key) = (try #require(state.syncRepo), try #require(state.keyManager.masterKey))
         try syncRepo.beginAccount(userId: "someone")
-        try syncRepo.join(syncKey: ChangeVault.syncKey, generation: 1, keyId: ChangeVault.syncKeys.keyId, key: key)
+        try syncRepo.join(syncKey: ChangeVault.syncKey, generation: 1, keyId: ChangeVault.syncKeys.keyId, keyUpdatedAt: nil, key: key)
         state.settings.syncEnabled = true
         let client = SyncClient(endpoint: account.endpoint, apiKey: account.apiKey, configuration: server.configuration)
         state.syncClient = client

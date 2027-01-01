@@ -156,9 +156,10 @@ extension SyncRepository {
 
     /// Hold `syncKey`, encrypted under the vault's `key`. Whatever an earlier key
     /// or generation left is cleared first, a pending key too: this one is it, or it leads nowhere any
-    /// more. `keyUpdatedAt` is the time of the wrapped key that `syncKey` was in. Throws `SyncIsRunning` while a sync of version 1 is, as
-    /// what its server answers would be taken for the sealed account's.
-    func join(syncKey: Data, generation: Int, keyId: String, keyUpdatedAt: String? = nil, key: SymmetricKey) throws {
+    /// more. `keyUpdatedAt` is the time of the wrapped key that `syncKey` was in: without it, a change of the
+    /// password before the first sync goes over whatever the server has. Throws `SyncIsRunning` while a sync
+    /// of version 1 is, as what its server answers would be taken for the sealed account's.
+    func join(syncKey: Data, generation: Int, keyId: String, keyUpdatedAt: String?, key: SymmetricKey) throws {
         guard try SyncKeys(syncKey: syncKey).keyId == keyId else { throw SealedDataError.unsupportedKey }
         let stored = try CryptoService.serializeEncryptedJSON(CryptoService.encrypt(syncKey, key: key))
         let turns = db.syncTurns

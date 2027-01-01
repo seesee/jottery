@@ -220,7 +220,7 @@ struct PendingEditorFlushTests {
         let key = try #require(state.keyManager.masterKey)
         let syncKey = Data(repeating: 3, count: 32)
         try SyncRepository(db: #require(state.db)).join(
-            syncKey: syncKey, generation: 1, keyId: SyncKeys(syncKey: syncKey).keyId, key: key
+            syncKey: syncKey, generation: 1, keyId: SyncKeys(syncKey: syncKey).keyId, keyUpdatedAt: nil, key: key
         )
         let base = try #require(try state.noteRepo?.getRaw(id: note.id)?.contentHash)
         var older = note

@@ -55,8 +55,9 @@ extension SyncRepository {
         try String.fetchOne(db, sql: "SELECT user_id FROM sync_metadata WHERE id = 1")?.nonEmpty
     }
 
-    /// The highest that a server has named for this account, or 0. A lower one means that the server was
-    /// put back to an earlier day, or makes it up. It stays when this device leaves the account.
+    /// The highest that this device knows the account to have had, or 0: one whose wrapped key has opened, or
+    /// that the server took from this device. 1 if it has only been said to be sealed. A lower one means that
+    /// the server was put back to an earlier day, or makes it up. It stays when this device leaves the account.
     func seenGeneration(userId: String) throws -> Int {
         try db.dbPool.read { try Self.seenGeneration(userId: userId, in: $0) }
     }
@@ -93,24 +94,32 @@ extension SyncRepository {
     }
 
     /// What there is to remember of a reply, whatever the situation. `isNews` says beforehand whether
-    /// that changes anything.
-    static func remember(_ vault: SealedVault, in db: Database) throws {
-        // Any other state can be that of a server which was emptied or put back
+    /// that changes anything. `known` is the key's time that was stored when the server was asked: if there's
+    /// another by now, the answer is older than that.
+    static func remember(_ vault: SealedVault, knowing known: String?, in db: Database) throws {
+        // Any other state can be that of a server which was emptied or put back. A reply alone proves no
+        // generation: one that is made up would stop every sync for good. It only says that the account
+        // has been sealed
         guard vault.state == .ready, let key = vault.key else { return }
-        try hasSeen(vault.generation, in: db)
+        try hasSeen(1, in: db)
         try db.execute(
-            sql: "UPDATE sealed_sync SET key_updated_at = ? WHERE generation = ? AND key_id = ?",
-            arguments: [key.updatedAt, vault.generation, key.id]
+            sql: "UPDATE sealed_sync SET key_updated_at = ? WHERE generation = ? AND key_id = ? AND key_updated_at IS ?",
+            arguments: [key.updatedAt, vault.generation, key.id, known]
         )
     }
 
     static func isNews(_ vault: SealedVault, in db: Database) throws -> Bool {
         guard vault.state == .ready, let key = vault.key else { return false }
-        if let userId = try userId(in: db), try seenGeneration(userId: userId, in: db) < vault.generation { return true }
+        if let userId = try userId(in: db), try seenGeneration(userId: userId, in: db) < 1 { return true }
         return try Bool.fetchOne(
             db, sql: "SELECT key_updated_at IS NOT ? FROM sealed_sync WHERE generation = ? AND key_id = ?",
             arguments: [key.updatedAt, vault.generation, key.id]
         ) == true
+    }
+
+    /// When the wrapped key of the account was written, as far as this device knows.
+    static func keyUpdatedAt(in db: Database) throws -> String? {
+        try String.fetchOne(db, sql: "SELECT key_updated_at FROM sealed_sync")
     }
 
     // MARK: - The pending key
@@ -165,9 +174,14 @@ extension SyncRepository {
         try setOwed(OwedKey(
             wrapped: wrapped,
             // One that waits hasn't gone over anything that was written later, and neither may this
-            over: try waiting.map(\.over) ?? String.fetchOne(db, sql: "SELECT key_updated_at FROM sealed_sync"),
+            over: try waiting.map(\.over) ?? keyUpdatedAt(in: db),
             earlier: waiting.map { $0.earlier + [OwedKey.digest(of: $0.wrapped)] } ?? []
         ), in: db)
+    }
+
+    /// Whether the server took this very text from this device, as the last one.
+    static func hasSent(_ wrapped: String, in db: Database) throws -> Bool {
+        try String.fetchOne(db, sql: "SELECT sent_key FROM sealed_sync") == OwedKey.digest(of: wrapped)
     }
 
     static func setOwed(_ owed: OwedKey?, in db: Database) throws {

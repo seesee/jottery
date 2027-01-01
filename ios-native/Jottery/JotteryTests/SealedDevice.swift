@@ -99,7 +99,7 @@ struct SealedDevice: Sendable {
     func join(generation: Int? = nil) throws {
         try sync.join(
             syncKey: ChangeVault.syncKey, generation: generation ?? account.generation, keyId: ChangeVault.syncKeys.keyId,
-            key: key
+            keyUpdatedAt: nil, key: key
         )
     }
 
