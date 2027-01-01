@@ -11,8 +11,7 @@
  *
  * It can be stopped anywhere, and called again: what is stored says where it was.
  *
- * Nothing calls this until sealed sync is switched on
- * (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
+ * Only for accounts on a server that is run with `SEALED_SYNC`.
  */
 
 import type { IDBPTransaction } from 'idb';

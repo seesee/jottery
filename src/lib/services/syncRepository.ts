@@ -569,8 +569,7 @@ class IndexedDBSyncRepository {
   }
 
   // ===========================================================================
-  // Sealed sync. Nothing in the app joins until it is switched on
-  // (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md)
+  // Sealed sync. Only an account on a server that is run with SEALED_SYNC can be joined
   // ===========================================================================
 
   /** Whether this device holds a sync key, which it can say while locked */

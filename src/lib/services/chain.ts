@@ -6,9 +6,8 @@
  * Everything here is pure. The random part, a new token, is an argument: make it with
  * `newToken()` in sealedFormat.ts.
  *
- * Only called once this device has joined a sealed account.
- * Nothing does that until sealed sync is switched on
- * (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
+ * Only called once this device has joined a sealed account, which takes a server that is run with
+ * `SEALED_SYNC`, and as an account is moved to one.
  */
 
 import { MAX_HASH_CHAIN_LENGTH } from './crypto';

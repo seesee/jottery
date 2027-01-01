@@ -6,8 +6,8 @@
  * No password is stored. What has to reach the server is wrapped at once and stored as that, and
  * whether it got there is told from the vault, not from a reply that can be lost.
  *
- * Only the sync of a joined device and a change of the password there call any of this until
- * sealed sync is switched on (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
+ * Most of it is only for accounts on a server that is run with `SEALED_SYNC`. Every connected device
+ * asks `readSituation`, which finds out whether it is.
  */
 
 import type { IDBPTransaction } from 'idb';

@@ -6,8 +6,7 @@
  *
  * Nothing here reads or writes storage, or draws a random token: both are for the caller.
  *
- * Nothing calls this until sealed sync is switched on
- * (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
+ * Only for accounts on a server that is run with `SEALED_SYNC`.
  */
 
 import { extendChain, repairChain, storedTokens, type ChainItem, type Revision } from './chain';

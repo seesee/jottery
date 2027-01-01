@@ -7,8 +7,7 @@
  *
  * All of it is done in the turn of a sync, so nothing of version 1 is under way (syncLock.ts).
  *
- * Nothing in the interface calls this until sealed sync is switched on
- * (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
+ * Only for accounts on a server that is run with `SEALED_SYNC`.
  */
 
 import { CryptoError } from '../errors';
