@@ -2867,6 +2867,7 @@ final class AppState {
 
     /// Send what the change of the password left the server owed. If that fails, the next sync does it.
     private func sendOwedKey() {
+        sealedKeySending = nil
         guard settings.syncEnabled else { return }
         keySending = Task { [syncService] in
             do {

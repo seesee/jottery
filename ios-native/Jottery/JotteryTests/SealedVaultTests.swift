@@ -507,6 +507,26 @@ struct SealedVaultTests {
         #expect(try device.sync.owedKey() == nil && writes(device).isEmpty)
     }
 
+    /// Closed in between, the app would take its own key for another device's at the next change.
+    @Test func aKeyThatWasSentIsSettledTogetherWithItsTimeOrNotAtAll() async throws {
+        let device = try SealedDevice()
+        try await device.synced()
+        let state = try await app(device)
+        try device.write {
+            try $0.execute(sql: """
+                CREATE TRIGGER stuck BEFORE UPDATE OF key_updated_at ON sealed_sync BEGIN SELECT RAISE(ABORT, 'disk full'); END
+                """)
+        }
+        try await change(state)
+        #expect(await serverOpens(with: MadeUp.nextPassword, device))
+        #expect(try device.sync.owedKey() != nil)
+        try device.write { try $0.execute(sql: "DROP TRIGGER stuck") }
+        #expect(try await device.synced().keySending == .sent)
+        try await change(state, to: MadeUp.thirdPassword, from: MadeUp.nextPassword)
+        #expect(state.sealedKeySending == .sent)
+        #expect(await serverOpens(with: MadeUp.thirdPassword, device))
+    }
+
     /// What was wrapped is for the account of then.
     @Test func anAccountLeftDuringTheChangeIsOwedNothing() throws {
         let device = try SealedDevice()

@@ -102,8 +102,8 @@ struct SealedVaultService: Sendable {
     }
 
     /// Give an empty account its first key: a new one, or that of an earlier try whose answer was lost. It's
-    /// stored as pending before it's sent. Whether an account that this device has synced before should get
-    /// one, the user has to be asked first. Throws a `SealedSyncError` if it may not have arrived. The key
+    /// stored as pending before it's sent. For anything but a `newAccount`, the user has to have been asked:
+    /// this device has synced the account, or has seen it at a higher generation. Throws a `SealedSyncError` if it may not have arrived. The key
     /// then goes on waiting, and calling this again carries on.
     func putFirstKey(password: String) async throws -> FirstKey {
         let standing = try await readSituation()
@@ -221,13 +221,14 @@ struct SealedVaultService: Sendable {
         throw SealedSyncError.keyChanged
     }
 
-    /// The server is owed `owed` no more. A later one still waits.
+    /// The server is owed `owed` no more. A later one still waits. Both in one step: with the time of before,
+    /// the next change of the password would take this device's own key for another's.
     private func settle(_ owed: OwedKey, of joining: SealedJoining, writtenAt time: String?) throws {
-        try change(owed, of: joining) { try SyncRepository.setOwed(nil, in: $0) }
-        guard let time else { return }
         try write { db in
             guard try SyncRepository.joining(in: db) == joining else { return }
-            try db.execute(sql: "UPDATE sealed_sync SET key_updated_at = ?", arguments: [time])
+            if let time { try db.execute(sql: "UPDATE sealed_sync SET key_updated_at = ?", arguments: [time]) }
+            guard try SyncRepository.owedKey(in: db)?.isSame(as: owed.wrapped) == true else { return }
+            try SyncRepository.setOwed(nil, in: db)
         }
     }
 
