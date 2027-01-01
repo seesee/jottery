@@ -379,10 +379,17 @@ impl NoteRepository<'_> {
     /// `older_than`, telling the server. The date is this device's own. A note that came
     /// here deleted has `remote_deleted_at` instead, and doesn't get this far, because a
     /// date from the server shouldn't be able to empty the bin.
+    ///
+    /// Nothing goes while this device joins an account. Another device may have taken a note out of
+    /// the bin under version 1, and only the end of the joining's pull tells. The next unlock asks
+    /// again.
     pub fn purge_expired_bin(&self, older_than: DateTime<Utc>, key: &[u8; 32]) -> Result<usize> {
         const EXPIRED: &str = "deleted = 1 AND remote_deleted_at IS NULL AND deleted_at < ?1";
         let cutoff = older_than.to_rfc3339();
         atomically(self.conn, || {
+            if self.sealed().is_joining()? {
+                return Ok(0);
+            }
             self.record_deletions(EXPIRED, params![&cutoff], key)?;
             self.remove_for_good(EXPIRED, params![&cutoff])
         })
@@ -390,13 +397,16 @@ impl NoteRepository<'_> {
 
     /// Permanently remove notes deleted elsewhere that have been in the bin long enough.
     /// Only a sealed account has to be told: some of them may be merely in the bin there. Its
-    /// sync also sees to their files, at its end.
+    /// sync also sees to their files, at its end. Nothing goes while this device joins, as above.
     pub fn purge_remote_deletions(&self, older_than: DateTime<Utc>, key: &[u8; 32]) -> Result<usize> {
         const EXPIRED: &str = "remote_deleted_at < ?1";
         let cutoff = older_than.to_rfc3339();
         atomically(self.conn, || {
             if !self.is_joined()? {
                 return self.remove_for_good(EXPIRED, params![&cutoff]);
+            }
+            if self.sealed().is_joining()? {
+                return Ok(0);
             }
             self.record_deletions(EXPIRED, params![&cutoff], key)?;
             let (count, files) = self.remove_but_for_files(EXPIRED, params![&cutoff])?;

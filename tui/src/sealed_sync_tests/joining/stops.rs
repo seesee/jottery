@@ -6,15 +6,16 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
-use serde_json::json;
+use chrono::Utc;
+use serde_json::{json, Value};
 
 use super::items::{one_of_each, EXPECTED};
-use super::vault::{assert_joined, join, old, try_to_join, Old};
+use super::vault::{assert_joined, join, old, old_device, try_to_join, Old};
 use crate::change_tests::vault::{token, Vault};
 use crate::repository::sealed::ItemKind;
 use crate::sealed_sync::run::{Point, StopReason};
 use crate::sealed_sync::{replace_with_own, JoinResult};
-use crate::sealed_sync_tests::device::{id, note_body, save, Account, Device, Kept};
+use crate::sealed_sync_tests::device::{id, note_body, save, Account, Device, Kept, LONG_AGO};
 use crate::sealed_sync_tests::server::{self, Answer, WireItem};
 use crate::sealed_sync_tests::stops::purge;
 
@@ -482,5 +483,77 @@ fn a_server_that_is_emptied_or_put_back_at_any_point_takes_nothing_away() {
             assert!(before.is_subset(&now), "at {nth}");
             assert!(old.account.server.vault(&old.account.on_server, |vault| vault.all().is_empty()), "at {nth}");
         }
+    }
+}
+
+/// A note that has been in the bin here for long, and that another device had taken out of it under
+/// version 1, which moves no hash for that. What the account has of it isn't known here until the
+/// joining has ended, so until then nothing goes for good that nobody asked for.
+#[test]
+fn a_bin_that_is_cleared_by_itself_during_a_joining_takes_no_note_that_is_wanted_elsewhere() {
+    type Columns = fn() -> Value;
+    let bins: [(&str, Columns); 2] = [
+        ("binned here", || json!({ "deleted": true, "deleted_at": LONG_AGO })),
+        ("deleted elsewhere", || json!({ "deleted": true, "deleted_at": LONG_AGO, "deleted_elsewhere": true, "remote_deleted_at": LONG_AGO })),
+    ];
+    for (bin, columns) in bins {
+        for has_another_device in [false, true] {
+            for when in ["during", "after"] {
+                let about = format!("{bin}, {when} the joining, another device: {has_another_device}");
+                let old = old();
+                old.note(1, &["a"]);
+                old.there(1, "text 1", &["a"]);
+                let other = has_another_device.then(|| {
+                    let other = Old { account: Account::existing(&old.account.server, old.account.on_server.clone(), old.account.sync_key()), device: old_device(&old.account) };
+                    other.note(1, &["a"]);
+                    join(&other.account, &other.device);
+                    other
+                });
+                old.set_note(1, columns());
+                let clear_the_bin = || {
+                    let (notes, key) = (old.device.notes(), &old.device.key);
+                    notes.purge_expired_bin(Utc::now(), key).unwrap() + notes.purge_remote_deletions(Utc::now(), key).unwrap()
+                };
+                if when == "during" {
+                    old.account.server.before(|seen| seen.is("POST sync/pull").then(|| Answer::refused(500)));
+                    assert!(matches!(try_to_join(&old.account, &old.device), JoinResult::Stopped { is_in: true, .. }), "{about}");
+                    old.account.server.behave();
+                    assert_eq!(clear_the_bin(), 0, "{about}");
+                    old.device.sync();
+                    assert_joined(&old.device);
+                } else {
+                    join(&old.account, &old.device);
+                }
+                assert_eq!(clear_the_bin(), 0, "{about}: it's in no bin any more");
+                old.device.sync();
+                assert_eq!(old.ending(), ["here 1: text 1", "there 1: text 1"], "{about}");
+                if let Some(other) = other {
+                    other.device.sync();
+                    assert_eq!(other.ending(), ["here 1: text 1", "there 1: text 1"], "{about}");
+                }
+            }
+        }
+    }
+}
+
+/// The next unlock does it. Whoever empties the bin decides that, whenever.
+#[test]
+fn a_bin_is_cleared_again_once_the_joining_is_over_and_by_hand_at_any_time() {
+    for is_by_hand in [false, true] {
+        let old = old();
+        old.note(1, &["a"]);
+        old.set_note(1, json!({ "deleted": true, "deleted_at": LONG_AGO }));
+        old.account.server.before(|seen| seen.is("POST sync/pull").then(|| Answer::refused(500)));
+        assert!(matches!(try_to_join(&old.account, &old.device), JoinResult::Stopped { is_in: true, .. }));
+        old.account.server.behave();
+        let (notes, key) = (old.device.notes(), &old.device.key);
+        if is_by_hand {
+            assert_eq!(notes.empty_trash(key).unwrap(), 1);
+        } else {
+            old.device.sync();
+            assert_eq!(notes.purge_expired_bin(Utc::now(), key).unwrap(), 1);
+        }
+        old.device.sync();
+        assert!(old.device.is_deleted_for_good(&id(1)), "by hand: {is_by_hand}");
     }
 }
