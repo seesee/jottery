@@ -136,10 +136,12 @@ async function needOf(asker: Asker, found: AccountSituation, password?: string):
   const metadata = await syncRepository.getMetadata();
   const isJoined = asker.joining !== undefined;
   const move = vault?.move;
+  // Of an account that was never sealed, where that is off: today's sync goes on as it always has
+  const isEmptied = situation === 'serverEmpty' && (!!vault?.sealedSync || isJoined || highestGeneration > 0);
   const notes = await syncRepository.changeAccountNotes(before => ({
     ...before,
-    // An account that has anything again isn't to be waited for
-    emptied: situation === 'serverEmpty' ? before.emptied : undefined,
+    // What isn't asked any more, or has anything again, isn't to be waited for
+    emptied: isEmptied ? before.emptied : undefined,
     movedBy: move && !move.mine && move.device ? shownName(move.device) || undefined : before.movedBy,
   }), asker);
   canReplaceKey.set(situation === 'current' && !!vault?.sealedSync);
@@ -167,8 +169,7 @@ async function needOf(asker: Asker, found: AccountSituation, password?: string):
       await giveFirstKey(password);
       return NONE;
     case 'serverEmpty': {
-      // Of one that was never sealed, where that is off: today's sync goes on as it always has
-      if (!vault?.sealedSync && !isJoined && highestGeneration === 0) return NONE;
+      if (!isEmptied) return NONE;
       const { emptied } = await syncRepository.changeAccountNotes(before => ({ ...before, emptied: before.emptied ?? 'asked' }), asker);
       return { kind: 'emptied', isPaused: emptied === 'paused' };
     }

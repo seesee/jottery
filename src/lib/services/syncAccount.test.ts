@@ -276,6 +276,18 @@ describe('the server\'s notes were deleted', () => {
     expect((await syncService.syncNow()).success).toBe(false);
     expect(asked(world)).toEqual([]);
   });
+
+  it('and goes on if the server no longer offers it, as nothing asks any more', async () => {
+    const world = await oldWorld();
+    await putRows({ notes: [await oldNote(1, { needsSync: true })] });
+    Object.assign(world.server.vaultOf(world.account), { state: 'empty' });
+    await lookAtAccount(PASSWORD);
+    world.server.isSealedSyncOff = true;
+    expect(await lookAtAccount(PASSWORD)).toEqual({ kind: 'none' });
+    world.server.requests = [];
+    await syncService.syncNow();
+    expect(asked(world)).not.toEqual([]);
+  });
 });
 
 describe('a server that is behind, or too old', () => {
