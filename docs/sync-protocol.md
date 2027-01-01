@@ -731,6 +731,8 @@ A note that this device has changed and that meets a copy not built on it is a c
 
 Dates are `createdAt`, `modifiedAt`, `archivedAt`, `lockedAt` and `deletedAt`, and the chain is `contentHash`, `parentHash`, `hashChain` and `version`. Everything else counts, and so do fields that the client doesn't know. A conflict that waits for the person ends in the same way if the server comes to have this device's side of it; the other side goes into the history. `casesOfSameNote` in [sync-rules-fixture.json](sync-rules-fixture.json) has the cases.
 
+The server has come to have this device's side **only if the conflict's other side has another token** than the one that it sends. Version 1 changed no hash for the bin, a pin, a lock or the archive, so both sides of a conflict can have one token, and a complete pull, or one that was cut short, brings it again. If the other side has that very token, the conflict is over only if the two sides are the same note by the comparison above. Otherwise it goes on waiting for the person. The cases are in `casesOfOpenConflict`.
+
 #### Versions that are never sent
 
 A version whose key is `<noteId>:local:<UUID>` stays on the device that made it. No client sends it, by either version of the protocol. Otherwise it is in the note's history like any other. Which versions these are differs:
