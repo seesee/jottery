@@ -170,6 +170,13 @@ enum VaultReKeyService {
                 )
             }
 
+            // Only what the person is shown of what a move would leave behind
+            for row in try Row.fetchAll(db, sql: "SELECT rowid, about FROM sealed_move_items WHERE about IS NOT NULL") {
+                try db.execute(
+                    sql: "UPDATE sealed_move_items SET about = ? WHERE rowid = ?", arguments: [keys.preference(row["about"]), row["rowid"]]
+                )
+            }
+
             for row in try Row.fetchAll(db, sql: """
                 SELECT note_id, conflict_data FROM note_sync_metadata WHERE conflict_data IS NOT NULL
                 """) {

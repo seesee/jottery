@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import GRDB
 import os
@@ -122,6 +123,20 @@ struct SealedMoveLeftTests {
             old.plantDeletion(ID(5))
         }
         #expect(await device.upgrades().said == "asks: note:\(ID(1))")
+    }
+
+    @Test("What is left behind still has its title once the vault has another key") func titlesSurviveAnotherKey() async throws {
+        let device = try SealedDevice.toUpgrade { old in
+            try old.plantNote("my-note", "# Kept")
+            try old.plantNote(ID(61), "undated", created: "then", modified: "some day")
+        }
+        #expect(Set(await device.upgrades().asked.compactMap(\.title)) == ["Kept", "undated"])
+        let key = SymmetricKey(size: .bits256)
+        var lock = try #require(try EncryptionRepository(db: device.db).get())
+        lock.salt = "another"
+        _ = try VaultReKeyService.reKey(database: device.db, from: SealedDevice.key, to: key, newMetadata: lock)
+        let about = try device.read { try SyncRepository.leftBehind(in: $0) }.map { $0.about(key: key) }
+        #expect(Set(about.compactMap(\.title)) == ["Kept", "undated"] && about.contains { $0.date != nil })
     }
 
     // MARK: - Copies
