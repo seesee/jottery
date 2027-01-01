@@ -217,7 +217,18 @@ export async function putFirstKey(password: string): Promise<FirstKey> {
  * What one call has wrapped, by the key that is in it. However often that is sent, it is the same
  * text: each has to be known again, and only so many are
  */
-type WrappedOnce = Map<string, { wrappedKey: string; hash: string }>;
+export type WrappedOnce = Map<string, { wrappedKey: string; hash: string }>;
+
+export async function wrapOnce(
+  wrapped: WrappedOnce, { syncKey, wrappedPendingKey, generation }: { syncKey: Uint8Array; wrappedPendingKey: string; generation: number }, password: string, userId: string
+): Promise<{ wrappedKey: string; hash: string }> {
+  const before = wrapped.get(wrappedPendingKey);
+  if (before) return before;
+  const wrappedKey = await wrapSyncKey(syncKey, password, userId, generation);
+  const made = { wrappedKey, hash: await hashOf(wrappedKey) };
+  wrapped.set(wrappedPendingKey, made);
+  return made;
+}
 
 /**
  * Wrap it and send it. What is sent is known as this device's before that, as the reply can be lost
@@ -227,10 +238,7 @@ async function sendFirstKey(
   asker: Asker & { userId: string }, password: string, { syncKey, record }: PendingKey, condition: KeyCondition, wrapped: WrappedOnce, found?: string
 ): Promise<string> {
   const { generation, keyId, wrappedPendingKey } = record;
-  const before = wrapped.get(wrappedPendingKey);
-  const wrappedKey = before?.wrappedKey ?? await wrapSyncKey(syncKey, password, asker.userId, generation);
-  const hash = before?.hash ?? await hashOf(wrappedKey);
-  wrapped.set(wrappedPendingKey, { wrappedKey, hash });
+  const { wrappedKey, hash } = await wrapOnce(wrapped, { syncKey, wrappedPendingKey, generation }, password, asker.userId);
   await storeFor(asker, async tx => {
     const now = await moveIn(tx);
     if (now?.wrappedPendingKey !== wrappedPendingKey) throw new SealedSyncError('key_changed'); // by another tab
@@ -275,9 +283,10 @@ async function own(asker: Asker & { userId: string }, password: string, found: A
  * See to it that the key which the account got from this device opens with this password, where
  * this device's own text is there. For a move that went through: a first key is for `putFirstKey`.
  * @param found - What `readSituation` has just said
+ * @param wrapped - What the call has wrapped with this password so far
  */
-export const settleOwnKey = (asker: Asker & { userId: string }, password: string, found: AccountSituation): Promise<FirstKey> =>
-  own(asker, password, found, new Map());
+export const settleOwnKey = (asker: Asker & { userId: string }, password: string, found: AccountSituation, wrapped: WrappedOnce): Promise<FirstKey> =>
+  own(asker, password, found, wrapped);
 
 /** Whether the server's key is under a password that this device gave it itself */
 export async function isOwnText(wrappedKey: string): Promise<boolean> {
@@ -289,13 +298,16 @@ export interface CommitText {
   wrappedKey: string;
   /** It is what a change of the password owes the pending key */
   isOwed: boolean;
-  /** What its password opens of this vault. Null if it is another's */
+  /** What its password opened of this vault. Null if it wasn't the vault's: then it is the account's alone */
   envelope: Envelope | null;
 }
 
 /**
- * Know a text again that a commit is about to give the account, as its reply can be lost.
- * @returns False, and nothing is stored, if the vault's password was changed since it was made
+ * Know a text again that a commit is about to give the account, as its reply can be lost. But only
+ * one under this vault's password: to have an own text that doesn't open is to have one from before
+ * a change of that, which is then wrapped again. A password that was chosen for the account, or that
+ * another device gave it, isn't to be replaced like that.
+ * @returns False, and nothing is stored, if it was the vault's and that was changed since it was made
  */
 export async function keepCommitText(
   asker: Asker, wrappedPendingKey: string, { wrappedKey, isOwed, envelope }: CommitText, keyUpdatedAt: string | null
@@ -304,9 +316,10 @@ export async function keepCommitText(
   return storeFor(asker, async tx => {
     const now = await moveIn(tx);
     if (now?.wrappedPendingKey !== wrappedPendingKey) throw new SyncStopped('left');
-    if (now.owedWrappedKey !== (isOwed ? wrappedKey : undefined)) return false;
-    if (!isOwed && envelope && !await isEnvelopeIn(tx, envelope)) return false;
-    await putMoveIn(tx, { ...now, ownKeys: withOwnKey(now.ownKeys, hash), keyUpdatedAt: keyUpdatedAt ?? undefined });
+    const isVaults = isOwed || !!envelope;
+    if (isVaults && now.owedWrappedKey !== (isOwed ? wrappedKey : undefined)) return false;
+    if (envelope && !await isEnvelopeIn(tx, envelope)) return false;
+    await putMoveIn(tx, { ...now, ...(isVaults && { ownKeys: withOwnKey(now.ownKeys, hash) }), keyUpdatedAt: keyUpdatedAt ?? undefined });
     return true;
   });
 }

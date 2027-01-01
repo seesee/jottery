@@ -26,7 +26,7 @@ import { join } from './sealedJoin';
 import { giveUpMove, runMove, type MoveOptions, type MoveOutcome, type MoveProgress } from './sealedMove';
 import { discardMove, nameRows, settleRows, storeRows } from './sealedMoveRecord';
 import { syncSealed } from './sealedSync';
-import { keepCommitText, ownConnection, type CommitText } from './sealedVault';
+import { checkServerPassword, keepCommitText, ownConnection, type CommitText } from './sealedVault';
 import { alone } from './syncLock';
 import { moveItemKey, putMoveIn, syncRepository } from './syncRepository';
 import { envelopeOpenedBy } from './vaultPassword';
@@ -64,6 +64,18 @@ const onceBefore = ({ server }: Pick<JoinedVault, 'server'>, is: (request: FakeR
     server.before = undefined;
     return await act() as Response | undefined;
   };
+};
+
+/** The commit goes through, and this device doesn't hear of it */
+const loseReply = async ({ server }: Pick<JoinedVault, 'server'>, go: () => Promise<MoveOutcome>) => {
+  server.after = async (request, response) => {
+    if (!isCommit(request) || !response.ok) return undefined;
+    server.before = async () => { throw new TypeError('offline'); };
+    return answer(500);
+  };
+  expect(await go()).toMatchObject({ state: 'stopped', reason: 'offline' });
+  server.before = server.after = undefined;
+  server.requests = [];
 };
 
 const done = { state: 'done', join: { state: 'joined' } };
@@ -451,6 +463,21 @@ describe('a sealed account', () => {
     expect(await replaceKey({ newPassword: PASSWORD })).toEqual({ state: 'needsPassword' });
     expect(await replaceKey({ password: THIRD_PASSWORD, newPassword: PASSWORD })).toMatchObject(done);
     await openAccount(world.server, world.account);
+  });
+
+  it('is given the changed password after a lost commit, in one text, however often that is sent', async () => {
+    await loseReply(world, replaceKey);
+    await setPassword(THIRD_PASSWORD);
+    const sent: string[] = [];
+    world.server.before = async ({ method, path, body }) => {
+      if (method !== 'PUT' || path !== '/api/v2/vault/key') return undefined;
+      sent.push((body as { wrappedKey: string }).wrappedKey);
+      return sent.length < 4 ? answer(500) : undefined;
+    };
+    expect(await replaceKey({ password: THIRD_PASSWORD })).toMatchObject(done);
+    expect([sent.length, new Set(sent).size]).toEqual([4, 1]);
+    await openAccount(world.server, world.account, THIRD_PASSWORD);
+    expect(await syncRepository.getSealedDevice()).not.toHaveProperty('passwordChangedElsewhere');
   });
 
   it('is moved by nobody who isn\'t in it, or for whom it is moved already', async () => {
@@ -976,13 +1003,7 @@ describe('the person', () => {
     });
 
     it('but it had gone through: nothing is deleted, and it is finished', async () => {
-      world.server.after = async (request, response) => {
-        if (!isCommit(request) || !response.ok) return undefined;
-        world.server.before = async () => { throw new TypeError('offline'); };
-        return answer(500);
-      };
-      expect(await upgrade()).toMatchObject({ state: 'stopped', reason: 'offline' });
-      world.server.before = world.server.after = undefined;
+      await loseReply(world, upgrade);
       const record = (await syncRepository.getMove())!;
       expect(await giveUpMove(record.moveId!, pace)).toEqual({ state: 'committed' });
       expect(count(world, isEnd)).toBe(0);
@@ -1036,14 +1057,7 @@ describe('a move that went through without this device hearing of it', () => {
   let world: JoinedVault;
   beforeEach(async () => {
     world = await sealedWorld();
-    world.server.after = async (request, response) => {
-      if (!isCommit(request) || !response.ok) return undefined;
-      world.server.before = async () => { throw new TypeError('offline'); };
-      return answer(500);
-    };
-    expect(await replaceKey({ newPassword: OTHER_PASSWORD })).toMatchObject({ state: 'stopped', reason: 'offline' });
-    world.server.before = world.server.after = undefined;
-    world.server.requests = [];
+    await loseReply(world, () => replaceKey({ newPassword: OTHER_PASSWORD }));
   });
 
   it('is finished, and the server asked to finish deleting', async () => {
@@ -1058,12 +1072,6 @@ describe('a move that went through without this device hearing of it', () => {
     expect(await replaceKey({ newPassword: OTHER_PASSWORD })).toMatchObject({ ...done, mayHoldOldCopies: true });
   });
 
-  it('gets the password of now, where the text there is this device\'s own', async () => {
-    await setPassword(THIRD_PASSWORD);
-    expect(await replaceKey({ password: THIRD_PASSWORD })).toMatchObject(done);
-    await openAccount(world.server, world.account, THIRD_PASSWORD);
-    expect(await syncRepository.getSealedDevice()).not.toHaveProperty('passwordChangedElsewhere');
-  });
 
   it('is joined with this device\'s own key, where another has joined it and changed the password', async () => {
     const { server, account } = world;
@@ -1077,5 +1085,62 @@ describe('a move that went through without this device hearing of it', () => {
   it('is joined by the password, where the key that is stored here is damaged', async () => {
     await storeRows((await syncRepository.getMove())!.wrappedPendingKey, async (tx, record) => { await putMoveIn(tx, { ...record, wrappedPendingKey: JSON.stringify({ ciphertext: btoa('x'), iv: btoa('y') }) }); });
     expect(await replaceKey({ newPassword: OTHER_PASSWORD })).toMatchObject({ state: 'done', join: { state: 'joined' } });
+  });
+});
+
+/** What the account was given stays, and this device remembers that its own is another */
+describe.each(['upgrade', 'replaceKey'] as const)('%s under a password that isn\'t this vault\'s', purpose => {
+  let world: JoinedVault;
+  const isOldKey = ({ method, path }: FakeRequest) => method === 'PUT' && path.startsWith('/api/v1/');
+  const go = (over: Partial<MoveOptions> = {}) => run(purpose, { ...(purpose === 'upgrade' ? { password: OTHER_PASSWORD } : { newPassword: OTHER_PASSWORD }), ...over });
+  const expectKept = async (own = PASSWORD) => {
+    await openAccount(world.server, world.account, OTHER_PASSWORD);
+    expect(await checkServerPassword(own)).toBe('changedElsewhere'); // as at the next unlock
+    await openAccount(world.server, world.account, OTHER_PASSWORD);
+    expect(await syncRepository.getSealedDevice()).toMatchObject({ passwordChangedElsewhere: true });
+    expect(await syncRepository.getSealedDevice()).not.toHaveProperty('owedKey');
+  };
+  beforeEach(async () => {
+    world = purpose === 'upgrade' ? await oldWorld() : await sealedWorld();
+    if (purpose !== 'upgrade') return;
+    await plantMuch(world as OldWorld);
+    (world as OldWorld).old.putKey(await wrappedOld(OTHER_PASSWORD));
+  });
+
+  it('isn\'t put under this vault\'s at the next unlock', async () => {
+    expect(await go()).toMatchObject({ ...done, join: { passwordDiffers: true } });
+    await expectKept();
+  });
+
+  it('isn\'t put under this vault\'s when a lost commit is finished with that', async () => {
+    await loseReply(world, go);
+    expect(await join(PASSWORD)).toMatchObject({ state: 'wrongPassword', hasOwnKey: true });
+    await openAccount(world.server, world.account, OTHER_PASSWORD);
+    expect(await run(purpose, {})).toMatchObject({ ...done, join: { passwordDiffers: true } });
+    await expectKept();
+  });
+
+  it('isn\'t put under this vault\'s by a change of that after a lost commit', async () => {
+    await loseReply(world, go);
+    await changePassword(PASSWORD, THIRD_PASSWORD);
+    await openAccount(world.server, world.account, OTHER_PASSWORD);
+    expect(await run(purpose, { password: THIRD_PASSWORD })).toMatchObject({ ...done, join: { passwordDiffers: true } });
+    await expectKept(THIRD_PASSWORD);
+  });
+
+  it.each([['before it is sent', isItems], ['as it is committed', isCommit]])('keeps it though this vault\'s is changed %s', async (_when, is) => {
+    let isChanged = false;
+    world.server.before = async request => {
+      if (isOldKey(request)) return answer(500); // or the account would get that one before it is moved
+      if (isChanged || !is(request)) return undefined;
+      isChanged = true;
+      await changePassword(PASSWORD, THIRD_PASSWORD);
+      return undefined;
+    };
+    expect(await go()).toMatchObject({ ...done, join: { passwordDiffers: true } });
+    world.server.before = undefined;
+    await expectKept(THIRD_PASSWORD);
+    await syncSealed(world.account);
+    await expectKept(THIRD_PASSWORD);
   });
 });

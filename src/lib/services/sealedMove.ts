@@ -26,7 +26,7 @@ import {
   commitMove, countedSize, endMove, getOldWrappedKey, listMove, putMoveBlob, putMoveItems, SealedSyncError, startMove,
   type HeldName, type MoveCommit, type SealedServer, type StartedMove, type Vault,
 } from './sealedClient';
-import { deriveSyncKeys, generateSyncKey, wrapSyncKey, type SyncKeys } from './sealedFormat';
+import { deriveSyncKeys, generateSyncKey, type SyncKeys } from './sealedFormat';
 import { bodyOfNote, bodyOfSearch, bodyOfVersion, noteFrom, sealBody, sealFile, versionFrom } from './sealedItems';
 import { inThisTurn, join, joinWith, joinWithOwnKey, type JoinResult, type JoinStop } from './sealedJoin';
 import {
@@ -38,12 +38,13 @@ import {
 } from './sealedMoveRecord';
 import { stopFor, SyncStopped, type StopReason } from './sealedRun';
 import {
-  isOwnText, keepCommitText, opensWith, ownConnection, readSituation, settleOwnKey, STOPS, storeFor, type AccountSituation, type Asker, type CommitText,
+  isOwnText, keepCommitText, opensWith, ownConnection, readSituation, settleOwnKey, STOPS, storeFor, wrapOnce,
+  type AccountSituation, type Asker, type CommitText, type WrappedOnce,
 } from './sealedVault';
 import { alone } from './syncLock';
 import { moveItemKey, startMoveIn, storedKeyOf, syncRepository } from './syncRepository';
 import { syncService } from './syncService';
-import { envelopeOpenedBy } from './vaultPassword';
+import { envelopeOpenedBy, type Envelope } from './vaultPassword';
 
 // ---------------------------------------------------------------- What is asked, and what comes of it
 
@@ -216,9 +217,14 @@ interface Run {
   /** When the server last took something */
   activeAt: number;
   copiedNoteIds: string[];
-  /** Wrapped once for a call */
-  text: CommitText | undefined;
+  /** What the password that the new key is for opened of this vault as the call began. Null if it wasn't the vault's */
+  envelope: Envelope | null;
+  /** Each key once in a call, with that password */
+  wrapped: WrappedOnce;
 }
+
+/** The password that the new key is for */
+const chosenIn = ({ purpose, password, newPassword }: MoveOptions): string => purpose === 'replaceKey' ? newPassword ?? password : password;
 
 /** A run that has a move */
 interface Moving extends Run {
@@ -240,6 +246,8 @@ export async function runMove(options: MoveOptions): Promise<MoveOutcome> {
   const copiedNoteIds: string[] = [];
   const result = await resultOf(async () => {
     const run = await startRun(options, copiedNoteIds);
+    run.envelope = await envelopeOpenedBy(chosenIn(options));
+    requireMasterKey(); // locked, it would open nothing
     const found = await readAccount(run);
     if (found.situation !== 'committed' && !misfitOf(options.purpose, found)) {
       await openPresent(run, found.vault);
@@ -260,7 +268,7 @@ async function startRun(options: MoveOptions, copiedNoteIds: string[]): Promise<
   return {
     options, pace, asker: { ...asker, userId }, server: { ...asker.server, ...(options.signal && { signal: options.signal }) }, failures: 0,
     present: undefined, agreed: new Set(options.agreed), progress: { read: 0, sent: 0, files: 0 }, toldAt: -Infinity, activeAt: pace.now(),
-    copiedNoteIds, text: undefined,
+    copiedNoteIds, envelope: null, wrapped: new Map(),
   };
 }
 
@@ -564,20 +572,20 @@ async function openChangedKey(run: Moving): Promise<void> {
   }
 }
 
-/** What the new copy's key is given to the account as, which this device knows again from here on */
+/**
+ * What the new copy's key is given to the account as. One under this vault's password is known
+ * again from here on. If that was changed since the move began, what it owes the key goes instead,
+ * but not in place of a password that never was this vault's: the person named that for the account.
+ */
 async function textFor(run: Moving): Promise<CommitText> {
-  const { asker, options: { purpose, password, newPassword }, pending: { syncKey, generation, wrappedPendingKey }, present } = run;
+  const { asker, options, pending, present, envelope, wrapped } = run;
+  const isChosen = options.purpose === 'replaceKey' && options.newPassword !== undefined;
+  const isAccounts = !envelope && (isChosen || !await isOwnText(present!.wrappedKey ?? ''));
   for (let tries = 1; tries <= MAX_TEXTS; tries++) {
-    const owed = (await syncRepository.getMove())?.owedWrappedKey;
-    let text: CommitText;
-    if (owed !== undefined) {
-      text = { wrappedKey: owed, isOwed: true, envelope: null }; // the password was changed here since the move began
-    } else {
-      const chosen = purpose === 'replaceKey' ? newPassword ?? password : password;
-      run.text ??= { envelope: await envelopeOpenedBy(chosen), isOwed: false, wrappedKey: await wrapSyncKey(syncKey, chosen, asker.userId, generation) };
-      text = run.text;
-    }
-    if (await keepCommitText(asker, wrappedPendingKey, text, present!.keyUpdatedAt)) return text;
+    const owed = isAccounts ? undefined : (await syncRepository.getMove())?.owedWrappedKey;
+    const text: CommitText = owed !== undefined ? { wrappedKey: owed, isOwed: true, envelope: null }
+      : { wrappedKey: (await wrapOnce(wrapped, pending, chosenIn(options), asker.userId)).wrappedKey, isOwed: false, envelope };
+    if (await keepCommitText(asker, pending.wrappedPendingKey, text, present!.keyUpdatedAt)) return text;
     if (owed === undefined && !(await syncRepository.getMove())?.owedWrappedKey) break;
   }
   throw new Ended({ state: 'needsPassword' });
@@ -953,18 +961,17 @@ async function keepFile(run: Moving, from: string, to: string): Promise<boolean>
  * @param isConfirmed - The server answered the commit, so the copies from before are deleted too
  */
 async function finish(run: Run, found: AccountSituation, { leftBehind = 0, isConfirmed = false } = {}): Promise<Result> {
-  const { asker, options: { purpose, password, newPassword } } = run;
+  const { asker, envelope, wrapped } = run;
   const record = await syncRepository.getMove();
   const { vault } = found;
   if (!record || vault?.state !== 'ready' || vault.generation !== record.generation) throw new SealedSyncError('unreadable_reply');
   const mayHoldOldCopies = record.purpose === 'replaceKey' && !isConfirmed && !await commitAgain(run, record, vault.wrappedKey);
-  const chosen = purpose === 'replaceKey' ? newPassword ?? password : password;
+  const chosen = chosenIn(run.options);
   const done = (joined: JoinResult): Result => ({ state: 'done', join: joined, leftBehind, ...(mayHoldOldCopies && { mayHoldOldCopies: true }) });
 
-  const isVaults = !!(run.text?.envelope ?? await envelopeOpenedBy(chosen));
   let made: Awaited<ReturnType<typeof settleOwnKey>>;
   try {
-    made = await patiently(run, () => settleOwnKey(asker, chosen, found));
+    made = await patiently(run, () => settleOwnKey(asker, chosen, found, wrapped));
   } catch (error) {
     if (!(error instanceof CryptoError)) throw error;
     return done(await join(chosen, inThisTurn)); // the key that is stored here is damaged, and the account's is the same
@@ -976,7 +983,7 @@ async function finish(run: Run, found: AccountSituation, { leftBehind = 0, isCon
     throw new SyncStopped('moving');
   }
   // It was this vault's, and has been changed since. What the account has can be under the new one already, and only that says so
-  if (isVaults && !await envelopeOpenedBy(chosen) && !(await syncRepository.getMove())?.owedWrappedKey) {
+  if (envelope && !await envelopeOpenedBy(chosen) && !(await syncRepository.getMove())?.owedWrappedKey) {
     return done({ state: 'needsPassword', isIn: await syncRepository.isJoined(), hasOwnKey: true });
   }
   // Under a password that isn't this vault's. That stays, and this device remembers that they differ
