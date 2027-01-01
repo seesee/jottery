@@ -155,6 +155,11 @@ secret-service = { version = "6", optional = true, features = ["crypto-rust"] }
 # through the crypto crates
 rand = "0.10"
 
+# Nearly every test derives a key from a password, a million rounds of SHA-256 that are
+# some twenty times slower unoptimised. Overflow checks and debug assertions stay on.
+[profile.test]
+opt-level = 1
+
 [profile.release]
 opt-level = 3
 lto = true
