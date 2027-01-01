@@ -111,7 +111,8 @@ struct SealedSyncDevicesTests {
             if !removed.isEmpty { Household.count("allowed: files that were removed as their note was being sent", removed.count) }
             let deleted = nowhere.intersection(home.deletedFiles)
             if !deleted.isEmpty { Household.count("allowed: files that were deleted with their note before they had gone up", deleted.count) }
-            // Of one from before, nobody knows whether the server has it until it's sent or fetched. The app's tidying up takes it
+            // Of one from before, nobody knows whether the server has it until it's sent or fetched, and the sync only
+            // removes those that the server has. So these stay for good, and cost their room. Nothing names them
             let strays = member.strays.subtracting(try member.device.read { try String.fetchAll($0, sql: "SELECT id FROM attachments WHERE uploaded = 1") })
             let unneeded = files.stored.subtracting(files.inNotes.values).subtracting(files.inVersions.values)
             let unnamed = unneeded.subtracting(strays)
