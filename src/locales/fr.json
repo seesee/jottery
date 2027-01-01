@@ -1731,6 +1731,7 @@
       "sent": "Envoyé : {sent}",
       "files": "Fichiers envoyés : {files}",
       "keepOpen": "Laissez Jottery ouvert. Vous pouvez continuer à écrire : ce que vous écrivez sera envoyé ensuite.",
+      "mayLock": "Si Jottery se verrouille entre-temps, saisissez le mot de passe de vos notes et l'opération reprendra où elle en était.",
       "stopHint": "Vous pouvez arrêter à tout moment. Rien n'est perdu, et vous pourrez continuer plus tard.",
       "waiting": "Le serveur ne peut pas continuer pour l'instant. Nouvel essai dans {seconds} secondes.",
       "retrying": "Nouvel essai…",

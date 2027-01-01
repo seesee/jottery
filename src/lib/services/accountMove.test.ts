@@ -198,6 +198,20 @@ describe('upgrading', () => {
     expect(await syncRepository.isJoined()).toBe(true);
   });
 
+  it('goes on after the unlock if the app locked itself in the middle, as its screen says', async () => {
+    const world = await oldWorld();
+    await plantMuch(world);
+    const { isHeld, go } = hold(world, isItems);
+    await startMove('upgrade', PASSWORD);
+    await isHeld;
+    forgetMove(); // what a lock calls
+    go();
+    await whenIdle();
+    expect(get(moveView)).toBeNull();
+    await followUp(PASSWORD);
+    await until('done');
+  });
+
   it('says that it is done if the app was closed just as the server switched', async () => {
     const world = await oldWorld();
     await plantMuch(world);

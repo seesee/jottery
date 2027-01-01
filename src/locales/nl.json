@@ -1731,6 +1731,7 @@
       "sent": "Geüpload: {sent}",
       "files": "Geüploade bestanden: {files}",
       "keepOpen": "Houd Jottery open. Je kunt doorschrijven: wat je schrijft, wordt daarna geüpload.",
+      "mayLock": "Als Jottery zichzelf intussen vergrendelt, voer dan je notitiewachtwoord in en het gaat vanaf daar verder.",
       "stopHint": "Je kunt altijd stoppen. Er gaat niets verloren en je kunt later doorgaan.",
       "waiting": "De server kan nu even niet verder. Nieuwe poging over {seconds} seconden.",
       "retrying": "Nieuwe poging…",

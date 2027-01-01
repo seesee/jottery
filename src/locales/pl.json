@@ -1731,6 +1731,7 @@
       "sent": "Przesłano: {sent}",
       "files": "Przesłane pliki: {files}",
       "keepOpen": "Nie zamykaj Jottery. Możesz dalej pisać: to, co napiszesz, zostanie przesłane potem.",
+      "mayLock": "Jeśli Jottery w tym czasie się zablokuje, wpisz hasło do notatek, a operacja będzie kontynuowana od tego miejsca.",
       "stopHint": "Możesz zatrzymać w każdej chwili. Nic nie przepadnie i możesz kontynuować później.",
       "waiting": "Serwer nie może teraz kontynuować. Ponowna próba za {seconds} s.",
       "retrying": "Ponowna próba…",
