@@ -67,13 +67,6 @@ enum PullRules {
         return mine == other
     }
 
-    /// Whether a conflict is over as the server sends a live item under the token that this device's side has. The server took
-    /// this side if the other one has another token. If that has this very one, as version 1 gave a note no new one for the bin,
-    /// a pin, a lock or the archive, it may only have been sent again. Then it's over if the two are the same note.
-    static func isConflictOver(otherSide: String?, server: String?, isSameNote: Bool) -> Bool {
-        otherSide != server || isSameNote
-    }
-
     /// An unsent edit beats a deletion; putting the note in the bin, if that is
     /// all, doesn't. Taking it out again is an edit, or a note just restored
     /// would be deleted.

@@ -99,12 +99,15 @@ extension SealedDevice {
     }
 
     /// A conflict that version 1 left open, with this on the other side.
-    func oldConflict(_ id: String, with text: String, hash: String? = "other", at time: String = "2026-05-09T10:00:00.000Z") throws {
+    func oldConflict(
+        _ id: String, with text: String, hash: String? = "other", at time: String = "2026-05-09T10:00:00.000Z",
+        files: [AttachmentRef] = []
+    ) throws {
         let note = try #require(try stored(id))
         let conflict = ConflictInfo(
             id: id, localContent: try ChangeVault.opened(note.content), localTags: [], localModifiedAt: note.modifiedAt,
             localAttachments: [], serverContent: text, serverTags: [], serverModifiedAt: time,
-            serverEncryptedContent: try ChangeVault.sealed(text), serverEncryptedTags: [], serverVersion: 2, serverAttachments: [],
+            serverEncryptedContent: try ChangeVault.sealed(text), serverEncryptedTags: [], serverVersion: 2, serverAttachments: files,
             serverPinned: false, serverSyntaxLanguage: nil, serverWordWrap: nil, serverShowPreview: nil,
             serverContentHash: hash.map(Self.hash), serverParentHash: nil, serverHashChain: hash.map { [Self.hash($0)] }
         )

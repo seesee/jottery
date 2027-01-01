@@ -538,6 +538,134 @@ struct SealedJoinItemsTests {
         #expect(try device.textOnServer(Self.id) == "mine")
     }
 
+    // MARK: - Two sides under one token
+
+    /// Version 1 gave a note no new hash for the bin, and the app once none for a file.
+    enum Differs: CaseIterable, Sendable { case bin, file }
+
+    /// What becomes of the conflict once this device is in the account.
+    enum Next: CaseIterable, Sendable { case again, edited, editedBefore, goesOn, wentOnBefore, nextKey, isOurs }
+
+    /// This device's side of a conflict from version 1, and the server's under the same token.
+    private func oneToken(_ differs: Differs, chain: [String], wentOn: Bool = false, editedBefore: Bool = false) async throws -> (SealedDevice, AttachmentRef, AttachmentRef) {
+        let device = try SealedDevice.before()
+        let (mine, theirs) = (try device.file("mine"), try device.file("theirs"))
+        try device.old("base", id: Self.id, chain: chain) {
+            $0.needsSync = true
+            if differs == .bin { try SealedDevice.bins()(&$0) } else { $0.attachments = try SealedDevice.named([mine]) }
+            if editedBefore { try SealedDevice.types("mine")(&$0) }
+        }
+        let files = differs == .file ? [theirs] : []
+        try device.oldConflict(Self.id, with: "base", hash: chain[0], files: files)
+        try device.plant(Self.id, wentOn ? "theirs" : "base", chain: ((wentOn ? ["three"] : []) + chain).map(SealedDevice.hash)) {
+            $0.attachments = try SealedDevice.named(files)
+        }
+        try await device.joins()
+        return (device, mine, theirs)
+    }
+
+    @Test("A note comes out of the bin, or a file is gone, as a conflict ends that nobody was asked about", arguments: Differs.allCases, Next.allCases)
+    func twoSidesUnderOneToken(_ differs: Differs, _ next: Next) async throws {
+        for chain in [["one", "zero"], ["one"]] {
+            let (device, mine, theirs) = try await oneToken(differs, chain: chain, wentOn: next == .wentOnBefore, editedBefore: next == .editedBefore)
+            func files(_ refs: [AttachmentRef]?) -> [String] { (refs ?? []).map(\.id) }
+            func planted(_ text: String, _ tokens: [String], on other: SealedDevice) throws {
+                try other.plant(Self.id, text, chain: tokens) {
+                    if differs == .file { $0.attachments = try SealedDevice.named([theirs]) }
+                }
+            }
+            let hashes = chain.map(SealedDevice.hash)
+            switch next {
+            case .again, .editedBefore, .wentOnBefore: break
+            case .edited: try device.edit(Self.id, "mine")
+            case .goesOn: try planted("theirs", [SealedDevice.hash("three")] + hashes, on: device)
+            case .nextKey:
+                try device.accountMoves()
+                var moved = try device.record(Self.id, "base", chain: hashes)
+                if differs == .file { moved.attachments = try SealedDevice.named([theirs]) }
+                device.server.plant(try SealedDevice.sealed(moved, with: SyncKeys(syncKey: ChangeVault.otherSyncKey)), in: device.account)
+                try await device.joins()
+            case .isOurs:
+                // As if its answer had been lost
+                let ours = try #require(try device.stored(Self.id))
+                device.server.plant(WireItem(try device.items.outgoing(ours).item), in: device.account)
+            }
+            for _ in 1...2 {
+                try device.write(SyncRepository.beginFullPull)
+                try await device.synced()
+            }
+
+            let (note, conflict) = (try #require(try device.stored(Self.id)), try device.conflict(Self.id))
+            #expect(note.deleted == (differs == .bin), "\(chain)")
+            #expect(files(SyncService.decodeAttachments(note.attachments)) == (differs == .file ? [mine.id] : []), "\(chain)")
+            #expect(try device.text(Self.id)?.hasSuffix([.edited, .editedBefore].contains(next) ? "mine" : "base") == true, "\(chain)")
+            if next == .isOurs {
+                #expect(conflict == nil && !note.needsSync, "\(chain)")
+                let history = try device.history(Self.id).flatMap { files(SyncService.decodeAttachments($0.attachments)) }
+                #expect(differs == .bin || history.contains(theirs.id), "\(chain)")
+                continue
+            }
+            #expect(conflict?.serverContent == ([.goesOn, .wentOnBefore].contains(next) ? "theirs" : "base"), "\(chain)")
+            #expect(conflict?.serverDeleted != true && files(conflict?.serverAttachments) == (differs == .file ? [theirs.id] : []), "\(chain)")
+            #expect(note.contentHash != conflict?.serverContentHash, "\(chain)")
+
+            // What is chosen arrives, whichever it is
+            #expect(try await device.service.resolveConflict(noteId: Self.id, strategy: .keepLocal))
+            try await device.synced()
+            // Of another key than the one that it is made with
+            guard next != .nextKey else {
+                #expect(try device.stored(Self.id)?.needsSync == false && device.stored(Self.id)?.deleted == (differs == .bin), "\(chain)")
+                continue
+            }
+            let other = try device.another()
+            try await other.synced()
+            #expect(try other.stored(Self.id)?.deleted == (differs == .bin) && other.text(Self.id) == device.text(Self.id), "\(chain)")
+            #expect(files(SyncService.decodeAttachments(try other.stored(Self.id)?.attachments ?? "[]")) == (differs == .file ? [mine.id] : []), "\(chain)")
+        }
+    }
+
+    /// Settled, this side is built on the other one. That holds whatever happens before it's sent.
+    @Test("Somebody who has answered to keep theirs is asked again as the device joins", arguments: [true, false], Differs.allCases)
+    func whatWasAnsweredStaysAnswered(isInAlready: Bool, _ differs: Differs) async throws {
+        let (device, mine, theirs) = try await oneToken(differs, chain: ["one", "zero"])
+        if isInAlready {
+            #expect(try await device.service.resolveConflict(noteId: Self.id, strategy: .keepLocal))
+        } else {
+            // As version 1 settles one, on top of the server's
+            try device.write { db in
+                var note = try #require(try NoteRecord.fetchOne(db, key: Self.id))
+                let chain = ["two", "one", "zero"].map(SealedDevice.hash)
+                (note.contentHash, note.parentHash, note.hashChain) = (chain[0], chain[1], try NoteRecord.encoded(chain))
+                (note.syncHash, note.needsSync) = (chain[1], true)
+                try note.update(db)
+                try ConflictRepository.remove(noteId: Self.id, in: db)
+            }
+        }
+        // Closed before that goes up, and then the account has another key
+        try device.accountMoves()
+        var there = try device.record(Self.id, "base", chain: ["one", "zero"].map(SealedDevice.hash))
+        if differs == .file { there.attachments = try SealedDevice.named([theirs]) }
+        device.server.plant(try SealedDevice.sealed(there, with: SyncKeys(syncKey: ChangeVault.otherSyncKey)), in: device.account)
+        let later = device.reopened()
+        try await later.joins()
+        try await later.synced()
+        let note = try #require(try later.stored(Self.id))
+        #expect(try later.conflict(Self.id) == nil && !note.needsSync && note.deleted == (differs == .bin))
+        #expect(SyncService.decodeAttachments(note.attachments).map(\.id) == (differs == .file ? [mine.id] : []))
+        #expect(note.contentHash != SealedDevice.hash("one"))
+    }
+
+    @Test("Somebody is asked to choose between two sides that are the same, or hears that the server lost one", arguments: [["one", "zero"], ["one"]])
+    func theSameSideTwiceUnderOneToken(chain: [String]) async throws {
+        let device = try SealedDevice.before()
+        try device.old("base", id: Self.id, chain: chain) { $0.needsSync = true }
+        try device.oldConflict(Self.id, with: "base", hash: chain[0])
+        try device.plant(Self.id, "base", chain: chain.map(SealedDevice.hash))
+        let outcome = try await device.joins()
+        #expect(try outcome.lostByServer.isEmpty && device.conflict(Self.id) == nil && device.stored(Self.id)?.needsSync == false)
+        #expect(try device.stored(Self.id)?.contentHash == SealedDevice.hash(chain[0]))
+    }
+
     // MARK: - Another key
 
     /// As after another device's move, which gives everything the same tokens.

@@ -207,7 +207,7 @@ extension SyncRepository {
                 """, arguments: [
                     stored, generation, keyId, keyUpdatedAt, pending?["made_keys"] as String?, owed, over, mark?.rawValue,
                 ])
-            try Self.prepareItems(keys: keys, in: db)
+            try Self.prepareItems(keys: keys, key: key, in: db)
             try Self.hasSeen(generation, isJoined: true, in: db)
         }
     }

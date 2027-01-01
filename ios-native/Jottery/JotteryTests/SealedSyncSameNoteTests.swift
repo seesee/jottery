@@ -168,12 +168,15 @@ import Testing
     }
 
     /// The exception through the store: each case is held, met by the server's, and looked at.
-    @Test("A conflict ends, or goes on, otherwise than on the other clients", arguments: PullRulesFixture.openConflict)
-    func endsAConflictAsTheFixtureDoes(_ item: PullRulesFixture.OpenConflict) throws {
+    @Test("This side of a conflict counts as built on the other one, which nobody was asked about", arguments: PullRulesFixture.openConflict)
+    func setsTheSidesApartAsTheFixtureDoes(_ item: PullRulesFixture.OpenConflict) throws {
         let (own, theirs) = try item.bodies()
-        let server = try #require(item.remote.token)
-        #expect(item.local.token == server)
-        #expect(PullRules.isConflictOver(otherSide: item.otherSide, server: server, isSameNote: PullRules.isSameNote(own, theirs)) == item.isOver)
+        #expect(PullRules.isSameNote(own, theirs) == item.isOver)
+        // The same note is no conflict, so nothing is stored that could be set apart
+        guard !item.isOver else { return #expect(item.becomes == nil) }
+        let held = ChainItem(contentHash: item.local.token, hashChain: item.local.chain)
+        let side = Chain.apart(held, from: item.otherSide.chain, with: "new")
+        #expect(side.map { .init(token: $0.revision.contentHash, chain: $0.revision.hashChain) } == item.becomes)
     }
 
     @Test("The same note is judged otherwise than on the other clients", arguments: PullRulesFixture.sameNote)

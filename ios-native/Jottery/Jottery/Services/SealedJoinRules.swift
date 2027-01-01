@@ -140,15 +140,30 @@ enum SealedJoinRules {
         _ item: OldItem, chain: ChainItem, unsent: Bool, newToken: String, keys: SyncKeys
     ) -> Revision? {
         guard unsent else { return nil }
-        return Chain.extend(
-            ChainItem(
-                contentHash: realToken(item.contentHash) ?? tokenBeforeJoining(item, keys: keys),
-                parentHash: realToken(chain.parentHash),
-                hashChain: chain.hashChain?.filter(FieldRules.isToken),
-                acceptedToken: realToken(chain.acceptedToken)
-            ),
-            with: newToken
+        return Chain.extend(known(item, chain, keys: keys), with: newToken)
+    }
+
+    /// The chain of an item from before, as far as it can be one.
+    private static func known(_ item: OldItem, _ chain: ChainItem, keys: SyncKeys) -> ChainItem {
+        ChainItem(
+            contentHash: token(of: item, keys: keys), parentHash: realToken(chain.parentHash),
+            hashChain: chain.hashChain?.filter(FieldRules.isToken), acceptedToken: realToken(chain.acceptedToken)
         )
+    }
+
+    private static func token(of item: OldItem, keys: SyncKeys) -> String? {
+        realToken(item.contentHash) ?? tokenBeforeJoining(item, keys: keys)
+    }
+
+    /// The same for this side of a conflict that the device brings along, if it has the token of `otherSide` or has that in
+    /// its chain. Nil if not. `itsChain`: nil if the conflict doesn't say, and this side's is taken for it.
+    static func prepareSide(
+        _ item: OldItem, chain: ChainItem, against otherSide: OldItem, itsChain: [String]?, newToken: String, keys: SyncKeys
+    ) -> (revision: Revision, acceptedToken: String?)? {
+        guard let token = token(of: otherSide, keys: keys) else { return nil }
+        let held = known(item, chain, keys: keys)
+        let theirs = [token] + (itsChain ?? Chain.repair(held)).filter { FieldRules.isToken($0) && $0 != token }
+        return Chain.apart(held, from: theirs, with: newToken)
     }
 
     // MARK: - After the pull

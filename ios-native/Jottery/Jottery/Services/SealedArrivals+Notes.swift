@@ -16,17 +16,13 @@ extension SealedArrivals {
             note, isUnsent: note != nil && NoteRepository.isUnsent(id: id, in: db), isWaiting: isWaiting, deletion: deletion
         )
 
-        // The server has taken this side of a conflict, or only sends the other one again
-        var isSameAgain = false
+        // The server has taken this side of a conflict, so the other one is over
         if isWaiting, let note, local.token == remote.token, case .live = remote {
-            let other = try ConflictRepository.shown(noteId: id, key: key, in: db)?.serverContentHash
-            isSameAgain = other == remote.token && isSameNote(note, body)
-            guard PullRules.isConflictOver(otherSide: other, server: remote.token, isSameNote: isSameAgain) else { return }
-            if !isSameAgain { return try end(conflict, over: note, local, remote) }
+            return try end(conflict, over: note, local, remote)
         }
 
         let decided = PullRules.decide(local: local, remote: remote, isJoining: isJoining)
-        let isSame = isSameAgain || isToAsk(decided, conflict, remote) && isSameNote(note, body)
+        let isSame = try isSameNote(note, body, decided, conflict, remote)
         switch isSame ? .take : decided {
         case .report: return
         case .ignore:
@@ -41,7 +37,7 @@ extension SealedArrivals {
                 // Every push comes back like this. Anything else under the token that is held is
                 // taken, or two devices could differ for ever. The chain too: version 1 left the same hash with
                 // different ones, and the next edit on each device would carry that on
-                if !isWaiting, local.token == remote.token, !note.isMarkedUnsent, isAsHeld(note, arrived), note.hasSameChain(as: arrived),
+                if local.token == remote.token, !note.isMarkedUnsent, isAsHeld(note, arrived), note.hasSameChain(as: arrived),
                    Date(iso8601: note.modifiedAt) == Date(iso8601: arrived.modifiedAt) { return }
                 try keepOtherSide(of: conflict, over: note, remote)
                 try keepUnlessKnown(note, local, over: arrived, remote)
@@ -90,18 +86,16 @@ extension SealedArrivals {
         }
     }
 
-    /// Whether the person would be asked to choose.
-    private func isToAsk(_ action: PullAction, _ conflict: ConflictInfo?, _ remote: RemoteItem) -> Bool {
-        action == .conflict || action == .push && conflict.map { hasMovedOn(from: $0, remote) } == true
-    }
-
-    /// Whether the two differ in nothing but dates and chain (`PullRules.isSameNote`): two devices can have made the same
-    /// of a note, as with the copies that each makes of one in a move.
-    private func isSameNote(_ note: NoteRecord?, _ body: SealedBody) -> Bool {
-        guard let note, case .note(let theirs) = body, let own = try? items.body(of: note),
-              // As this device would send it
-              let other = try? items.body(of: items.note(from: theirs, held: note, at: now)) else { return false }
-        return PullRules.isSameNote(own, other)
+    /// Whether the person would be asked to choose between two that differ in nothing but dates and chain
+    /// (`PullRules.isSameNote`): two devices can have made the same of a note, as with the copies that each makes of
+    /// one in a move.
+    private func isSameNote(
+        _ note: NoteRecord?, _ body: SealedBody, _ action: PullAction, _ conflict: ConflictInfo?, _ remote: RemoteItem
+    ) throws -> Bool {
+        let isToAsk = action == .conflict || action == .push && conflict.map { hasMovedOn(from: $0, remote) } == true
+        guard isToAsk, let note, case .note(let theirs) = body, let own = try? items.body(of: note) else { return false }
+        // As this device would send it
+        return PullRules.isSameNote(own, try items.body(of: items.note(from: theirs, held: note, at: now)))
     }
 
     /// The note isn't pushed then, and only whoever pushes one is told what the server lacks of it. It can have removed a
@@ -303,6 +297,14 @@ extension SealedArrivals {
         var waiting = note
         waiting.syncHash = try note.isMarkedUnsent ? note.syncHash : note.ownToken(keys: items.keys)
         (waiting.contentHash, waiting.needsSync, waiting.onlyBinned, waiting.lackedToken) = (local.token, true, false, nil)
+        // It can know of that copy, but the person doesn't
+        let held = ChainItem(
+            contentHash: local.token, parentHash: note.parentHash, hashChain: local.chain, acceptedToken: waiting.syncHash
+        )
+        if let side = Chain.apart(held, from: remote.chain, with: SyncKeys.newToken()) {
+            (waiting.contentHash, waiting.parentHash) = (side.revision.contentHash, side.revision.parentHash)
+            (waiting.hashChain, waiting.syncHash) = (try NoteRecord.encoded(side.revision.hashChain), side.acceptedToken)
+        }
         try waiting.update(db)
         try save(asked, from: remote, parent: body.parentHash)
     }
