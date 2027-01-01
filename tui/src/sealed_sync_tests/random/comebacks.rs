@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::household::{Home, Household};
+use crate::repository::sealed::ItemKind;
 
 /// The name of a device, and a version
 type OnDevice = (String, String);
@@ -106,11 +107,20 @@ impl Household {
             // The other side of a conflict is no part of what its deletion names, so that stays.
             // Until it joins, a device tells nobody that the days of a note are over that came in the bin
             let is_told = |note: &str| !in_conflict.contains(&(home.name.clone(), note.to_string())) && home.count_of(&format!("note_deletions WHERE id = '{note}'")) > 0;
-            for note in before.keys().filter(|note| !after.contains_key(*note) && is_told(note)) {
+            for note in before.keys().filter(|note| !after.contains_key(*note) && is_told(note) && !self.has_unheard(&home, note)) {
                 comebacks.is_deleted(&home, note);
             }
         }
         result
+    }
+
+    /// Whether another device has a change to this note that it hasn't sent. That it has synced since
+    /// doesn't say that it did: version 1 can refuse a note, or find it in conflict, and go on. What goes up
+    /// only because the server lacks it is no change, and gives way to a deletion.
+    fn has_unheard(&self, home: &Home, note: &str) -> bool {
+        self.homes().iter().filter(|other| other.name != home.name).any(|other| {
+            other.device.find(note).is_some_and(|note| note.needs_sync) && !other.device.sealed().lacked_tokens(ItemKind::Note).unwrap().contains_key(note)
+        })
     }
 
     /// This device has just brought these notes back to the server.
