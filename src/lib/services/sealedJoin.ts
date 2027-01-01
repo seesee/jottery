@@ -34,8 +34,16 @@ export type JoinResult =
   | { state: 'needsPassword'; hasOwnKey?: true }
   | { state: 'wrongPassword'; hasOwnKey?: true }
   | { state: 'syncIsRunning' }
-  /** With `sync`, this device is in the account, and the next sync goes on with what is left */
-  | { state: 'stopped'; reason: JoinStop; retryAfterSeconds?: number; error?: unknown; sync?: SealedOutcome };
+  /**
+   * `isIn`: whether this device is in the account all the same, by this try or an earlier one, and if
+   * only by a key that the account had before. Nothing of version 1 syncs then, and the next sync, or
+   * `join` if it needs the key, goes on with what is left. `sync` says what the last one did, if one ran last
+   */
+  | { state: 'stopped'; reason: JoinStop; isIn: boolean; retryAfterSeconds?: number; error?: unknown; sync?: SealedOutcome };
+
+type Stopped = Extract<JoinResult, { state: 'stopped' }>;
+/** The same before it is known whether this device is in */
+type Answer = Exclude<JoinResult, Stopped> | Omit<Stopped, 'isIn'>;
 
 /** An account's key, as `putFirstKey` or a move gives it */
 export interface AccountKey {
@@ -85,9 +93,15 @@ export const joinWithOwnKey = (): Promise<JoinResult> =>
   });
 
 /** What keeps this device from entering the account, or undefined once it is in */
-type Entering = (asker: Joiner, found: AccountSituation) => Promise<JoinResult | undefined>;
+type Entering = (asker: Joiner, found: AccountSituation) => Promise<Answer | undefined>;
 
 async function untilJoined(enterIt: Entering): Promise<JoinResult> {
+  const answer = await tryToJoin(enterIt);
+  // The account can be given another key after this device entered it, and what comes then may fail
+  return answer.state === 'stopped' ? { ...answer, isIn: await syncRepository.isJoined() } : answer;
+}
+
+async function tryToJoin(enterIt: Entering): Promise<Answer> {
   try {
     const result = await alone(async () => {
       for (let tries = 1; ; tries++) {
@@ -111,7 +125,7 @@ async function untilJoined(enterIt: Entering): Promise<JoinResult> {
   }
 }
 
-async function resultOf(sync: SealedOutcome): Promise<JoinResult> {
+async function resultOf(sync: SealedOutcome): Promise<Answer> {
   const { stopped, retryAfterSeconds, error } = sync;
   if (stopped === 'needsKey') return { state: 'needsPassword' };
   const device = await syncRepository.getSealedDevice();
@@ -119,7 +133,7 @@ async function resultOf(sync: SealedOutcome): Promise<JoinResult> {
   return { state: 'joined', sync, ...(device.passwordChangedElsewhere && { passwordDiffers: true }) };
 }
 
-const stoppedBy = (situation: AccountSituation['situation']): JoinResult =>
+const stoppedBy = (situation: AccountSituation['situation']): Answer =>
   ({ state: 'stopped', reason: situation === 'newAccount' || situation === 'current' ? 'newAccount' : STOPS[situation] });
 
 /** The key that this device made for the account, if it can still be read */
@@ -133,7 +147,7 @@ async function openOwnKey(): Promise<AccountKey | null> {
   }
 }
 
-async function enterWithPassword(asker: Joiner, { situation, vault }: AccountSituation, password?: string): Promise<JoinResult | undefined> {
+async function enterWithPassword(asker: Joiner, { situation, vault }: AccountSituation, password?: string): Promise<Answer | undefined> {
   if (vault?.state !== 'ready' || !['needsKey', 'committed'].includes(situation)) return stoppedBy(situation);
   const hasOwn = situation === 'committed' && !!await openOwnKey();
   const own = hasOwn ? { hasOwnKey: true } as const : {};
@@ -173,7 +187,7 @@ async function enter(
   found: { keyUpdatedAt: string; wrappedKey?: string },
   envelope: Envelope | null,
   { isTheAccounts = true, isNeeded = false } = {}
-): Promise<JoinResult | undefined> {
+): Promise<Answer | undefined> {
   const wrappedSyncKey = await storedKeyOf(syncKey);
   const move = await syncRepository.getMove();
   const owed = found.wrappedKey === undefined ? undefined : await owedOnJoining(move, { ...found, wrappedKey: found.wrappedKey });

@@ -240,16 +240,16 @@ async function sendFirstKey(
 }
 
 /**
- * The first key that this device made, if the vault has it by now. It was sent under the password
- * of then, so the server is given it under this one if it doesn't open with that. But only in
- * place of what this device sent: anything else is from a device that has joined with it, and
+ * The key that this device made, if the vault has it by now, whichever way it came to be: a first
+ * one, or one that the account was moved to. It was sent under the password of then, so the server
+ * is given it under this one if it doesn't open with that. But only in place of what this device sent: anything else is from a device that has joined with it, and
  * that one's password counts.
  */
 async function own(asker: Asker & { userId: string }, password: string, found: AccountSituation, wrapped: WrappedOnce): Promise<FirstKey> {
   const { userId } = asker;
   for (let tries = 1, now = found; ; tries++) {
     const made = now.situation === 'committed' ? await syncRepository.openMove() : null;
-    if (made?.record.purpose !== 'firstKey' || now.vault?.state !== 'ready') return { isStored: false, situation: now.situation };
+    if (!made || now.vault?.state !== 'ready') return { isStored: false, situation: now.situation };
     const { syncKey, record: { generation, keyId, ownKeys } } = made;
     const { wrappedKey } = now.vault;
     let { keyUpdatedAt } = now.vault;
