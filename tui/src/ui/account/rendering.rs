@@ -215,20 +215,25 @@ fn bottom(view: &View, dialog: &Dialog, width: usize, scheme: &ColorScheme) -> (
     (lines, cursor)
 }
 
-/// The line for the note list, or None
-pub fn notice_line(app: &App, width: u16) -> Option<Line<'static>> {
-    let card = top(app)?;
-    let action = card.keys.first().map(|(key, action)| format!("{key}: {action}")).unwrap_or_default();
-    // What is to do about it stays in sight
-    let room = usize::from(width).saturating_sub(display_width(&action) + 3);
+/// What the note list says above its status bar: one line, or a few where that isn't wide enough
+pub fn notice(app: &App, width: u16) -> Vec<Line<'static>> {
+    let Some(card) = top(app) else { return Vec::new() };
     let scheme = &app.color_scheme;
+    let width = usize::from(width);
     let sign = (!sign_of(card.tone).is_empty()).then(|| sign_span(false, scheme));
-    let title = truncate_to_width(&card.title, room.saturating_sub(if sign.is_some() { 2 } else { 0 }));
-    Some(Line::from_iter(sign.into_iter().chain([
-        Span::styled(title, Style::default().fg(scheme.foreground).add_modifier(Modifier::BOLD)),
-        Span::styled(" | ", Style::default().fg(scheme.muted)),
-        Span::styled(action, Style::default().fg(scheme.accent)),
-    ])))
+    let before = if sign.is_some() { 2 } else { 0 };
+    let bold = Style::default().fg(scheme.foreground).add_modifier(Modifier::BOLD);
+    let mut lines: Vec<Line> = wrapped(&card.title, width.saturating_sub(before)).into_iter().map(|text| Line::styled(text, bold)).collect();
+    if let (Some(sign), Some(first)) = (sign, lines.first_mut()) {
+        first.spans.insert(0, sign);
+    }
+    let Some((key, action)) = card.keys.first() else { return lines };
+    let action = Span::styled(format!("{key}: {action}"), Style::default().fg(scheme.accent));
+    match lines.last_mut().filter(|last| last.width() + 3 + action.width() <= width) {
+        Some(last) => last.spans.extend([Span::styled(" | ", Style::default().fg(scheme.muted)), action]),
+        None => lines.push(Line::from(action)),
+    }
+    lines
 }
 
 /// The cards for Settings, and what else can be done with the account

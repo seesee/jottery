@@ -731,6 +731,11 @@ fn a_device_whose_key_was_replaced_elsewhere_is_told_that_however_often_it_syncs
     person.enter(&made_up()).reads("join.wrong").reads("join.replaced").reads_nothing_of("join.almost");
     person.press(KeyCode::Esc).key('y').key('u').reads("join.replaced").reads_nothing_of("join.almost");
     person.enter(&theirs).reads("join.done_differs");
+    // In a narrow window too, as the key beside it puts it away
+    for width in [80, 40] {
+        let screen = person.drawn(width, 24);
+        assert!(is_said(&screen, &say("join.done_differs"), false) && screen.contains(&format!("u: {}", say("close"))), "{screen}");
+    }
 }
 
 /// Whether or not a page of the first had come

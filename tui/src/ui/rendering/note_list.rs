@@ -236,13 +236,11 @@ pub fn render_note_list(app: &mut App, frame: &mut Frame) {
 
     // Main layout: content + optional inbox indicator + help at bottom
     let show_inbox_bar = !app.inbox_items.is_empty() && matches!(app.view_mode, ViewMode::NoteList);
-    let notice = account::rendering::notice_line(app, size.width).filter(|_| matches!(app.view_mode, ViewMode::NoteList));
+    let notice = if matches!(app.view_mode, ViewMode::NoteList) { account::rendering::notice(app, size.width) } else { Vec::new() };
     let line_if = |is_there: bool| Constraint::Length(u16::from(is_there));
     let [content_area, notice_area, inbox_area, help_area] =
-        Layout::vertical([Constraint::Min(0), line_if(notice.is_some()), line_if(show_inbox_bar), Constraint::Length(1)]).areas(size);
-    if let Some(notice) = notice {
-        frame.render_widget(Paragraph::new(notice).alignment(Alignment::Center), notice_area);
-    }
+        Layout::vertical([Constraint::Min(0), Constraint::Length(notice.len() as u16), line_if(show_inbox_bar), Constraint::Length(1)]).areas(size);
+    frame.render_widget(Paragraph::new(notice).alignment(Alignment::Center), notice_area);
     let inbox_area = show_inbox_bar.then_some(inbox_area);
 
     // Split content into left (list) and right (preview) panes
