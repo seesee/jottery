@@ -75,6 +75,37 @@ fn what_goes_up_again_unchanged_gives_way_to_a_deletion() {
     }
 }
 
+/// An edit that waited already stays one as the server turns out to be behind.
+#[test]
+fn an_edit_of_what_goes_up_again_outlives_a_deletion() {
+    let (account, device, note) = shared("First");
+    let search = device.save_search("Search");
+    device.sync();
+    let earlier = [account.head("note", &note).unwrap(), account.head("search", &search).unwrap()];
+    let edit = |text: &str| {
+        device.edit(&note, text);
+        device.searches().put_forward(&search, &device.key).unwrap();
+    };
+    let first = [device.token(&note), device.searches().held(&search, &device.key).unwrap().unwrap().token];
+    edit("Second");
+    device.sync();
+    edit("Third");
+    account.server.vault(&account.on_server, |vault| {
+        vault.lose("note", &note);
+        vault.lose("search", &search);
+    });
+    earlier.into_iter().for_each(|item| account.plant(item));
+    account.server.before(|seen| seen.is("POST sync/push").then(Answer::lost));
+    device.try_sync();
+    account.server.behave();
+    assert_eq!(device.searches().held(&search, &device.key).unwrap().unwrap().accepted.as_ref(), Some(&first[1]), "it knows that the server is behind");
+    account.put_deletion(ItemKind::Note, &note, &[&token("gone"), &first[0]]);
+    account.put_deletion(ItemKind::Search, &search, &[&token("gone"), &first[1]]);
+    device.sync();
+    assert_eq!(account.note(&note).unwrap().content, "Third");
+    assert!(!account.is_gone("search", &search) && device.search_names().contains("Search"));
+}
+
 /// It was open in the editor as another device's state came, so the user is to choose. From then on it
 /// waits for that, whatever else comes: a deletion doesn't take it away.
 #[test]
@@ -93,7 +124,7 @@ fn what_goes_up_again_unchanged_waits_for_the_user_like_any_other_in_a_conflict(
     device.link.gate.set_open_note(None);
     account.put_deletion(ItemKind::Note, &note, &[&token("gone"), &token("theirs")]);
     device.sync();
-    assert!(device.conflict(&note).is_some() && !device.note(&note).deleted, "the user is still to choose");
+    assert!(device.conflict(&note).unwrap().is_deletion() && !device.note(&note).deleted, "the user is still to choose, now about the deletion");
     assert_eq!(device.text(&note), "First");
 }
 
@@ -124,6 +155,7 @@ fn what_goes_up_again_unchanged_is_kept_when_another_takes_its_place() {
             continue;
         }
         assert!(outcome.conflicts.is_empty());
+        assert!(outcome.lost_by_server.is_empty(), "it lacked that one before");
         assert_eq!(device.text(&note), "Third");
         assert!(device.history_texts(&note).contains("Second"));
         assert!(account.version_texts().contains("Second"));

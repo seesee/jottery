@@ -140,6 +140,7 @@ fn what_only_went_up_as_the_server_lacked_it_is_no_change_in_a_backup_either() {
         account.put_deletion(ItemKind::Search, &search, &[&token("gone"), &of_search]);
         let other = if joins_later { old_device(&account) } else { account.device() };
         restore(&other, &saved);
+        assert_eq!(other.is_unsent(&id(1)), is_edited || is_binned, "edited: {is_edited}, binned: {is_binned}, joins later: {joins_later}");
         if joins_later {
             other.conn().execute("UPDATE saved_searches SET needs_sync = 0, synced_at = modified_at", []).unwrap();
             join(&account, &other);
