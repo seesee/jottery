@@ -476,9 +476,12 @@ fn a_new_key_with_the_password_of_now_or_a_new_one() {
             person.choose(&say("replace.keep"));
         }
         person.reads("move.replace_done").reads("move.replace_done_body").reads_nothing_of("move.password_changed");
-        let after = world.moved();
+        // By the password alone: the test's own connection can't read a database that SQLCipher has under another one now
+        let (on_server, password) = (&world.device.account, if changes { &new } else { database_password() });
+        let (wrapped, generation) = world.server.vault(on_server, |vault| (vault.wrapped_key.clone(), vault.generation));
+        let key = crate::crypto::sealed::unwrap_sync_key(&wrapped, password, &on_server.user_id, generation).unwrap();
+        let after = Account::existing(&world.server, on_server.clone(), *key);
         assert!(after.sync_key() != before);
-        assert!(opens(&after, if changes { &new } else { database_password() }), "{changes}");
         assert_eq!(texts_of(&after), set(["note One"]));
     }
 }
