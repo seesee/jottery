@@ -184,6 +184,29 @@ struct SyncedAccountTests {
         #expect(app.account.joining == nil && app.account.need == .nothing && app.account.topCard == nil && app.state.notes.isEmpty)
     }
 
+    @Test("iOS wants its time back just after a lock in the background, and what is begun after the next unlock waits for ever once it's offline")
+    func aWarningAfterTheLock() async throws {
+        let app = try await app(.inside())
+        let gate = AsyncGate()
+        func isCutOff(after work: @escaping () async -> Void = {}) -> Task<Bool, Never> {
+            Task { await app.account.heldInBackground(interrupt: {}, isCutOff: { $0 }) { await work(); return true } }
+        }
+        let first = isCutOff { await gate.wait() }
+        await waitUntil { await gate.waitingCount > 0 }
+        app.state.handleScenePhaseChange(.background)
+        app.state.lock()
+        app.background.runsOut()
+        await gate.open()
+        #expect(await first.value)
+
+        // Back at the lock screen, which the account isn't told of
+        app.state.handleScenePhaseChange(.active)
+        var hasEnded = false
+        Task { _ = await isCutOff().value; hasEnded = true }
+        #expect(await waitUntil { hasEnded })
+        app.account.cameBack()
+    }
+
     // MARK: - The password of the server's key
 
     @Test("A server's key that doesn't open with this password is told at the unlock, each case in its own words")

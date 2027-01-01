@@ -217,7 +217,8 @@ final class SyncedAccount {
             let (wasAway, before) = (isAway, timesAway)
             var release: (@MainActor () -> Void)?
             release = holdBackgroundTime { [weak self, pause] in
-                self?.wentAway()
+                // The app isn't told of a return to the lock screen, so what is begun after a lock would wait for it
+                if let self, session == begun { wentAway() }
                 interrupt()
                 // If that takes longer, it is suspended where it is, which is no worse than a connection that is lost
                 Task { @MainActor in
