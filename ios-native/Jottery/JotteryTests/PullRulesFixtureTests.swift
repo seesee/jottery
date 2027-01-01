@@ -7,7 +7,10 @@ import Testing
 /// pulled item the others must do too.
 enum PullRulesFixture {
     struct File: Decodable {
-        let cases: [Case]
+        let cases, casesWhileJoining: [Case]
+        /// What both sides of `casesOfSameNote` are, but for what each says.
+        let sameNote: [String: JSONValue]
+        let casesOfSameNote: [SameNote]
     }
 
     struct Case: Decodable, Sendable, CustomTestStringConvertible {
@@ -18,20 +21,52 @@ enum PullRulesFixture {
         var testDescription: String { name }
     }
 
+    /// The one exception to row 19.
+    struct SameNote: Decodable, Sendable, CustomTestStringConvertible {
+        let name: String
+        let local: LocalItem
+        let remote: RemoteItem
+        /// Each with what this device has, and then what the server has. Null is none.
+        let differs: [String: [JSONValue]]
+        let action: PullAction
+        var testDescription: String { name }
+
+        /// Both as this client reads them.
+        func bodies() throws -> (own: NoteBody, theirs: NoteBody) {
+            let (note, keys) = (try load().sameNote, ChangeVault.syncKeys)
+            func body(_ side: Int, _ chain: [String]) throws -> NoteBody {
+                let tokens = chain.map(SealedDevice.hash)
+                var fields = note.merging(differs.mapValues { $0[side] }) { $1 }
+                fields["contentHash"] = .string(tokens[0])
+                fields["parentHash"] = tokens.dropFirst().first.map(JSONValue.string) ?? .null
+                fields["hashChain"] = .array(tokens.map(JSONValue.string))
+                guard case .string(let id)? = note["id"] else { throw CocoaError(.coderInvalidValue) }
+                let item = BodyItem(kind: .note, id: id, rev: try keys.revisionId(.note, id: id, token: tokens[0]))
+                guard case .note(let body) = try SealedBody.read(item, JSONEncoder().encode(JSONValue.object(fields)), keys: keys) else {
+                    throw CocoaError(.coderInvalidValue)
+                }
+                return body
+            }
+            return (try body(0, local.chain), try body(1, remote.chain))
+        }
+    }
+
     /// Throws if the fixture can't be read, or holds a state or action unknown
     /// here.
-    static func load() throws -> [Case] {
+    static func load() throws -> File {
         // Up from this file to the repository root, which the simulator can read.
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         let url = root.appendingPathComponent("docs/sync-rules-fixture.json")
-        return try JSONDecoder().decode(File.self, from: Data(contentsOf: url)).cases
+        return try JSONDecoder().decode(File.self, from: Data(contentsOf: url))
     }
 
     /// Test arguments can't throw, so a fixture that doesn't load gives none
     /// here; `theFixtureLoads` says why.
-    static let cases: [Case] = (try? load()) ?? []
+    static let cases: [Case] = (try? load())?.cases ?? []
+    static let whileJoining: [Case] = (try? load())?.casesWhileJoining ?? []
+    static let sameNote: [SameNote] = (try? load())?.casesOfSameNote ?? []
 }
 
 @Suite struct PullRulesFixtureTests {
@@ -40,9 +75,23 @@ enum PullRulesFixture {
         #expect(PullRules.decide(local: item.local, remote: item.remote) == item.action)
     }
 
-    /// Fails with the read or decoding error itself.
+    @Test("A device that joins decides otherwise than the other clients", arguments: PullRulesFixture.whileJoining)
+    func decidesAsTheFixtureDoesWhileJoining(_ item: PullRulesFixture.Case) {
+        #expect(PullRules.decide(local: item.local, remote: item.remote, isJoining: true) == item.action)
+    }
+
+    /// Everything but row 15.
+    @Test func joiningChangesNothingElse() {
+        for item in PullRulesFixture.cases where !item.name.hasPrefix("row 15: ") {
+            #expect(PullRules.decide(local: item.local, remote: item.remote, isJoining: true) == item.action, "\(item.name)")
+        }
+    }
+
+    /// Fails with the read or decoding error itself. An empty list would pass by itself.
     @Test func theFixtureLoads() throws {
-        _ = try PullRulesFixture.load()
+        let file = try PullRulesFixture.load()
+        #expect(!file.casesWhileJoining.isEmpty)
+        #expect(Set(file.casesOfSameNote.map(\.action)) == [.take, .conflict])
     }
 
     /// So that an empty or unreadable fixture can't pass.

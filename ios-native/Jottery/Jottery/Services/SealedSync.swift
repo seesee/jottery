@@ -82,6 +82,8 @@ actor SealedSync {
     var missingFiles: Set<String> = []
     /// Files that this sync has sent, or tried to. Once is enough.
     var triedFiles: Set<String> = []
+    /// Those that the server has taken.
+    var sentFiles: Set<String> = []
     var failedFetches: Set<String> = []
     /// Whether the server asked to be left alone when a file was sent or fetched.
     var isBusy = false
@@ -219,6 +221,13 @@ actor SealedSync {
             if times >= Self.maxLostUploads { try hold(id, HeldBackItem.connectionLost) }
         }
         lostUploads = []
+    }
+
+    /// For what the server has, in `db`'s transaction. `isAnswer`: to a push that was refused for it.
+    func arrivals(in db: Database, isAnswer: Bool = false) -> SealedArrivals {
+        var arrivals = SealedArrivals(items: items, joining: store.joining, now: store.now, db: db, isAnswer: isAnswer)
+        arrivals.sentFiles = sentFiles
+        return arrivals
     }
 
     /// Go on only if the account is the one that this device has joined. A server that is behind

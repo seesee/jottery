@@ -77,7 +77,7 @@ extension SealedSync {
         if !opened.isEmpty { await store.surroundings.saveUnsavedText() }
         var effects = SealedEffects()
         try store.write { db in
-            var arrivals = SealedArrivals(items: items, joining: store.joining, now: store.now, db: db)
+            var arrivals = self.arrivals(in: db)
             arrivals.isJoining = try SyncRepository.isComparing(in: db)
             for (key, body) in opened {
                 if arrivals.isJoining { try arrivals.settleFromBefore(kind: key.kind, id: key.id, body) }

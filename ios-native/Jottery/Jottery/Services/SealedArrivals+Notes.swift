@@ -21,7 +21,9 @@ extension SealedArrivals {
             return try end(conflict, over: note, local, remote)
         }
 
-        switch try decide(note, local, remote, body) {
+        let decided = PullRules.decide(local: local, remote: remote, isJoining: isJoining)
+        let isSame = try isSameNote(note, body, decided, conflict, remote)
+        switch isSame ? .take : decided {
         case .report: return
         case .ignore:
             guard note == nil else { return }
@@ -43,6 +45,7 @@ extension SealedArrivals {
             try arrived.save(db)
             try ConflictRepository.remove(noteId: id, in: db)
             try SyncRepository.cancelDeletion(id: id, in: db)
+            if isSame, let note { try sendsTheRest(of: note, local, remote) }
             effects.pulled += 1
             changed(id, endsConflict: isWaiting)
         case .push:
@@ -83,20 +86,32 @@ extension SealedArrivals {
         }
     }
 
-    /// While this device joins, two things are otherwise than the rules have it. Under version 1 a note that was deleted
-    /// for good could come back, and nobody sends such a deletion again. So the note is taken, or its bin here, once
-    /// emptied, would delete it for everybody. And two devices that copied the same note for a move have the same under
-    /// two tokens, each made with a key of its own, which is nothing to ask anybody about.
-    private func decide(_ note: NoteRecord?, _ local: LocalItem, _ remote: RemoteItem, _ body: SealedBody) throws -> PullAction {
-        let action = PullRules.decide(local: local, remote: remote)
-        guard isJoining, let note, case .live = remote else { return action }
-        switch action {
-        case .ignore where note.deletedElsewhere && !note.isMarkedUnsent: return .take
-        case .conflict:
-            guard case .note(let theirs) = body else { return action }
-            return isAsHeld(note, try items.note(from: theirs, held: note, at: now)) ? .take : action
-        default: return action
+    /// Whether the person would be asked to choose between two that differ in nothing but dates and chain
+    /// (`PullRules.isSameNote`): two devices can have made the same of a note, as with the copies that each makes of
+    /// one in a move.
+    private func isSameNote(
+        _ note: NoteRecord?, _ body: SealedBody, _ action: PullAction, _ conflict: ConflictInfo?, _ remote: RemoteItem
+    ) throws -> Bool {
+        let isToAsk = action == .conflict || action == .push && conflict.map { hasMovedOn(from: $0, remote) } == true
+        guard isToAsk, let note, case .note(let theirs) = body, let own = try? items.body(of: note) else { return false }
+        // As this device would send it
+        return PullRules.isSameNote(own, try items.body(of: items.note(from: theirs, held: note, at: now)))
+    }
+
+    /// The note isn't pushed then, and only whoever pushes one is told what the server lacks of it. It can have removed a
+    /// file that it had, if nothing there named it while the note waited in a conflict. So all go up again, and none is
+    /// removed here before. So do the steps of its history that the server lost with the note.
+    private mutating func sendsTheRest(of note: NoteRecord, _ local: LocalItem, _ remote: RemoteItem) throws {
+        for file in SyncService.decodeAttachments(note.attachments) where !sentFiles.contains(file.id) {
+            try db.execute(sql: "UPDATE attachments SET uploaded = 0 WHERE id = ?", arguments: [file.data])
+            if db.changesCount > 0 { effects.hasMoreToPush = true }
         }
+        if fate(of: note, local, remote) == .lost { try markVersionsUnsent(of: note.id) }
+        let hasSteps = try Bool.fetchOne(
+            db, sql: "SELECT EXISTS (SELECT 1 FROM note_versions WHERE note_id = ? AND sent = 0 AND NOT \(NoteVersionRecord.isDeviceLocalSQL))",
+            arguments: [note.id]
+        )
+        if hasSteps == true { effects.hasMoreToPush = true }
     }
 
     mutating func changed(_ id: String, endsConflict: Bool = false) {

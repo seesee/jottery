@@ -3,10 +3,10 @@
 /// first that matches wins, so their order matters.
 ///
 /// A chain lists revisions newest first and starts with the item's own token.
-/// Nothing calls this until sealed sync is switched on.
 enum PullRules {
+    /// `isJoining`: this device's first pull of a sealed account. Only row 15 is otherwise then.
     // No case here takes every local state, save for row 1, so a new one fails to compile until it has a row
-    static func decide(local: LocalItem, remote: RemoteItem) -> PullAction {
+    static func decide(local: LocalItem, remote: RemoteItem, isJoining: Bool = false) -> PullAction {
         switch (local, remote) {
         case (_, .unverified):
             return .report // 1
@@ -36,6 +36,9 @@ enum PullRules {
             // Newer is tested first: chains from before tokens can each hold the other's revision
             if holds(remoteChain, token) { return .take } // 12
             if chain.contains(remoteToken) {
+                // Version 1 settled that deletion long ago, so nobody sends it again, and this device's bin would
+                // later delete the account's note. Not if the person put it there themselves
+                if isJoining, deletedElsewhere, !unsent { return .take } // 15
                 return whenBehind(deletedElsewhere, unsentEdit: unsentEdit(unsent, onlyBinned)) // 15, 16
             }
             return unsent ? .conflict : .take // 19, 20
@@ -49,6 +52,19 @@ enum PullRules {
             }
             return unsentEdit ? .rebase : .delete // 17, 18
         }
+    }
+
+    /// The one exception to row 19: two notes that differ in nothing but their dates and chains leave nothing to choose
+    /// between, so the server's is taken and nobody is asked. What this client doesn't know in them counts too. Both are
+    /// as they'd be sent, and one that couldn't be is like no other.
+    static func isSameNote(_ own: NoteBody, _ theirs: NoteBody) -> Bool {
+        var dated = own
+        (dated.createdAt, dated.modifiedAt, dated.version) = (theirs.createdAt, theirs.modifiedAt, theirs.version)
+        (dated.archivedAt, dated.lockedAt, dated.deletedAt) = (theirs.archivedAt, theirs.lockedAt, theirs.deletedAt)
+        (dated.contentHash, dated.parentHash, dated.hashChain) = (theirs.contentHash, theirs.parentHash, theirs.hashChain)
+        // By their bytes, as text in a body is never normalised
+        guard let mine = try? SealedBody.note(dated).write(), let other = try? SealedBody.note(theirs).write() else { return false }
+        return mine == other
     }
 
     /// An unsent edit beats a deletion; putting the note in the bin, if that is

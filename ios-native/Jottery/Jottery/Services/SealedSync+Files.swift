@@ -35,7 +35,7 @@ extension SealedSync {
             // doesn't have, it can lack others that this device does have, and never say so
             var effects = SealedEffects()
             try store.write { db in
-                var arrivals = SealedArrivals(items: items, joining: store.joining, now: store.now, db: db, isAnswer: true)
+                var arrivals = self.arrivals(in: db, isAnswer: true)
                 for sent in again { try arrivals.accepted(sent, isAnother: false) }
                 effects = arrivals.effects
             }
@@ -127,6 +127,7 @@ extension SealedSync {
             try SyncRepository.clearSetAside(kind: HeldBackItem.file, id: id, in: db)
             try SyncRepository.clearLostUploads(id: id, in: db)
         }
+        sentFiles.insert(id)
         try serverHasTakenSome()
         lostUploads.remove(id)
         try requestGotThrough()

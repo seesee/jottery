@@ -42,6 +42,8 @@ struct SealedArrivals {
     var isAnswer = false
     /// Items from before are still being held against what the account has.
     var isJoining = false
+    /// Files that this sync has sent.
+    var sentFiles: Set<String> = []
     var effects = SealedEffects()
 
     var key: SymmetricKey { items.key }

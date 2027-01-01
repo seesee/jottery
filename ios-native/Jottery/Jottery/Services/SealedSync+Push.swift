@@ -117,7 +117,7 @@ extension SealedSync {
             if hasServerTakenAny { try holdAccused(in: db) }
             // First, as nothing says it again once the items that name the files are marked as taken
             try noteMissing(answer.missingBlobs, namedBy: answer.results.compactMap { queue.isSent($0.key) }, in: db)
-            var arrivals = SealedArrivals(items: items, joining: store.joining, now: store.now, db: db, isAnswer: true)
+            var arrivals = self.arrivals(in: db, isAnswer: true)
 
             for result in answer.results {
                 guard let sent = queue.isSent(result.key) else { continue }
@@ -224,7 +224,7 @@ extension SealedSync {
                 }
                 switch open(found) {
                 case .opened(let body):
-                    var arrivals = SealedArrivals(items: items, joining: store.joining, now: store.now, db: db)
+                    var arrivals = self.arrivals(in: db)
                     try arrivals.apply(kind: NoteRecord.kind, id: id, body)
                     effects = arrivals.effects
                     // It may have come after the versions were passed over, so they get another try
