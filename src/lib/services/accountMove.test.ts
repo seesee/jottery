@@ -3,7 +3,7 @@ import 'fake-indexeddb/auto';
 import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FakeRequest } from '../../test/fakeSealedServer';
-import { oldNote, oldWorld, openAccount, plantBad, plantMuch, plantOld, quickPasswords, sealedWorld, wrappedOld } from '../../test/movingVault';
+import { arrivesAfterJoining, oldNote, oldWorld, openAccount, plantBad, plantMuch, plantOld, quickPasswords, sealedWorld, wrappedOld } from '../../test/movingVault';
 import { wrappedFor } from '../../test/oldVault';
 import { OTHER_PASSWORD, PASSWORD, THIRD_PASSWORD } from '../../test/secrets';
 import { closeVault, ID, type JoinedVault } from '../../test/sealedVault';
@@ -17,6 +17,7 @@ import { changePassword, verifyUnlockPassword } from './initService';
 import { accountNeed, forgetAccount, lookAtAccount, passwordCase, setWait } from './syncAccount';
 import { alone } from './syncLock';
 import { syncRepository } from './syncRepository';
+import { syncService } from './syncService';
 
 beforeEach(() => {
   quickPasswords();
@@ -93,6 +94,28 @@ describe('upgrading', () => {
     await vi.waitFor(() => expect(get(accountNeed)).toEqual({ kind: 'none' }));
     dismissMove();
     expect(get(moveView)).toBeNull();
+  });
+
+  it('brings what another device sent meanwhile soon after, and not only at the next change', async () => {
+    const world = await oldWorld();
+    arrivesAfterJoining(world);
+    await startMove('upgrade', PASSWORD);
+    await until('done');
+    await vi.waitFor(() => expect(get(notes).map(({ id }) => id)).toContain(ID(700)));
+  });
+
+  it('sends what was written meanwhile soon after it was stopped, as the old account goes on', async () => {
+    const world = await oldWorld();
+    const { isHeld, go } = hold(world, ({ path }) => path.startsWith(MOVE));
+    const syncs = vi.spyOn(syncService, 'syncNow');
+    await startMove('upgrade', PASSWORD);
+    await isHeld;
+    stopMove();
+    syncs.mockClear();
+    go();
+    await until('stopped');
+    await whenIdle();
+    expect(syncs).toHaveBeenCalledTimes(1);
   });
 
   it('begins nothing with a password that isn\'t this vault\'s', async () => {
