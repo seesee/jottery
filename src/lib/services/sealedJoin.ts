@@ -62,8 +62,8 @@ const MAX_TRIES = 3;
  * @param password - The notes password that the account's key is wrapped with. It needn't be this
  * vault's: that stays as it is, and this device then remembers that the two differ
  */
-export const join = (password?: string): Promise<JoinResult> =>
-  untilJoined((asker, found) => enterWithPassword(asker, found, password));
+export const join = (password?: string, turn: Turn = alone): Promise<JoinResult> =>
+  untilJoined(turn, (asker, found) => enterWithPassword(asker, found, password));
 
 /**
  * Join with a key that this device has at hand, right after it gave it to the account.
@@ -71,8 +71,8 @@ export const join = (password?: string): Promise<JoinResult> =>
  * changes nothing and says `needsPassword`: the key has to be wrapped again first, which
  * `putFirstKey` does. Without it, the vault's password is taken to differ from the account's
  */
-export const joinWith = (key: AccountKey, password?: string): Promise<JoinResult> =>
-  untilJoined(async (asker, { situation, vault }) => {
+export const joinWith = (key: AccountKey, password?: string, turn: Turn = alone): Promise<JoinResult> =>
+  untilJoined(turn, async (asker, { situation, vault }) => {
     if (vault?.state !== 'ready' || !['needsKey', 'committed'].includes(situation)) return stoppedBy(situation);
     if (vault.generation !== key.generation || vault.keyId !== key.keyId) return { state: 'stopped', reason: 'moving' };
     if (password === undefined) return enter(asker, key, vault, null);
@@ -85,25 +85,30 @@ export const joinWith = (key: AccountKey, password?: string): Promise<JoinResult
  * Join with the key that this device made for the account, where the server has it under a
  * password that nobody here knows. This vault keeps its own.
  */
-export const joinWithOwnKey = (): Promise<JoinResult> =>
-  untilJoined(async (asker, { situation, vault }) => {
+export const joinWithOwnKey = (turn: Turn = alone): Promise<JoinResult> =>
+  untilJoined(turn, async (asker, { situation, vault }) => {
     const own = situation === 'committed' ? await openOwnKey() : null;
     if (vault?.state !== 'ready' || !own) return situation === 'committed' ? { state: 'needsPassword' } : stoppedBy(situation);
     return enter(asker, own, vault, null);
   });
 
+/** Who waits for whom: `alone`, or nothing for whoever is alone already */
+export type Turn = (run: () => Promise<Answer>) => Promise<Answer | 'taken'>;
+/** For a move, which has the turn of a sync from its start to its end */
+export const inThisTurn: Turn = run => run();
+
 /** What keeps this device from entering the account, or undefined once it is in */
 type Entering = (asker: Joiner, found: AccountSituation) => Promise<Answer | undefined>;
 
-async function untilJoined(enterIt: Entering): Promise<JoinResult> {
-  const answer = await tryToJoin(enterIt);
+async function untilJoined(turn: Turn, enterIt: Entering): Promise<JoinResult> {
+  const answer = await tryToJoin(turn, enterIt);
   // The account can be given another key after this device entered it, and what comes then may fail
   return answer.state === 'stopped' ? { ...answer, isIn: await syncRepository.isJoined() } : answer;
 }
 
-async function tryToJoin(enterIt: Entering): Promise<Answer> {
+async function tryToJoin(turn: Turn, enterIt: Entering): Promise<Answer> {
   try {
-    const result = await alone(async () => {
+    const result = await turn(async () => {
       for (let tries = 1; ; tries++) {
         // Again each time, as this device is in another joining since
         const { userId, ...asker } = await ownConnection();

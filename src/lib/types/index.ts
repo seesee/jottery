@@ -60,6 +60,7 @@ export type {
   SeenAccount,
   MoveRecord,
   MoveItem,
+  MoveTrouble,
   SealedItem,
   SealedKind,
   SealedSyncRecord,

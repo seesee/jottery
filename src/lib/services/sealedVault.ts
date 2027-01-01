@@ -52,7 +52,7 @@ type AccountTransaction = IDBPTransaction<JotteryDB, AccountStore[], 'readwrite'
  * Store what a server said of the account, unless this device has left it since. It can also
  * have joined another way, for which an answer from before says nothing.
  */
-function storeFor<Result>(asker: Connection, write: (tx: AccountTransaction, account: SyncMetadata) => Promise<Result>): Promise<Result> {
+export function storeFor<Result>(asker: Connection, write: (tx: AccountTransaction, account: SyncMetadata) => Promise<Result>): Promise<Result> {
   return writeTogether([STORES.SYNC_METADATA, STORES.SEALED_SYNC, STORES.SEEN_ACCOUNTS, STORES.SEALED_MOVE, STORES.ENCRYPTION] as AccountStore[], async tx => {
     const account = await connectedIn(tx, asker);
     if (!account) throw new SyncStopped('left');
@@ -269,6 +269,46 @@ async function own(asker: Asker & { userId: string }, password: string, found: A
     await storeFor(asker, tx => seeIn(tx, userId, { generation }));
     return { isStored: true, syncKey, generation, keyId, keyUpdatedAt };
   }
+}
+
+/**
+ * See to it that the key which the account got from this device opens with this password, where
+ * this device's own text is there. For a move that went through: a first key is for `putFirstKey`.
+ * @param found - What `readSituation` has just said
+ */
+export const settleOwnKey = (asker: Asker & { userId: string }, password: string, found: AccountSituation): Promise<FirstKey> =>
+  own(asker, password, found, new Map());
+
+/** Whether the server's key is under a password that this device gave it itself */
+export async function isOwnText(wrappedKey: string): Promise<boolean> {
+  return !!(await syncRepository.getSealedDevice())?.ownKeys?.includes(await hashOf(wrappedKey));
+}
+
+/** What a commit gives the account, and when it mustn't any more */
+export interface CommitText {
+  wrappedKey: string;
+  /** It is what a change of the password owes the pending key */
+  isOwed: boolean;
+  /** What its password opens of this vault. Null if it is another's */
+  envelope: Envelope | null;
+}
+
+/**
+ * Know a text again that a commit is about to give the account, as its reply can be lost.
+ * @returns False, and nothing is stored, if the vault's password was changed since it was made
+ */
+export async function keepCommitText(
+  asker: Asker, wrappedPendingKey: string, { wrappedKey, isOwed, envelope }: CommitText, keyUpdatedAt: string | null
+): Promise<boolean> {
+  const hash = await hashOf(wrappedKey);
+  return storeFor(asker, async tx => {
+    const now = await moveIn(tx);
+    if (now?.wrappedPendingKey !== wrappedPendingKey) throw new SyncStopped('left');
+    if (now.owedWrappedKey !== (isOwed ? wrappedKey : undefined)) return false;
+    if (!isOwed && envelope && !await isEnvelopeIn(tx, envelope)) return false;
+    await putMoveIn(tx, { ...now, ownKeys: withOwnKey(now.ownKeys, hash), keyUpdatedAt: keyUpdatedAt ?? undefined });
+    return true;
+  });
 }
 
 interface PendingKey {

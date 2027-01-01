@@ -41,6 +41,7 @@ export type StopReason =
   | 'replyTooLarge'
   // On this device
   | 'locked'
+  | 'cancelled' // by the person
   | 'left' // it left the account or joined another, or sync was switched off here
   | 'alreadySyncing' // in this tab or another
   | 'failed'; // see the outcome's error
@@ -83,6 +84,7 @@ const REASONS: Record<SealedSyncReason, StopReason> = {
   offline: 'offline',
   cannot_ask: 'failed',
   locked: 'locked',
+  cancelled: 'cancelled',
 };
 
 /** Why an error ends a sync. Undefined for one that isn't known, which is a fault of this client */

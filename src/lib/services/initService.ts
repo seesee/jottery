@@ -800,7 +800,7 @@ export async function tryMigrateToEnvelope(password: string, masterKeyBytes: Uin
  * This must only ever be given the notes password. The server receives the account
  * password in plaintext, so it could wrap a key of its own choosing under that one.
  */
-async function unwrapServerBlob(wrapped: WrappedKeyResponse, password: string, userId: string): Promise<Uint8Array | null> {
+export async function unwrapServerBlob(wrapped: WrappedKeyResponse, password: string, userId: string): Promise<Uint8Array | null> {
   const iterations = serverWrappingIterations(wrapped);
   if (iterations === null) {
     return null;
@@ -821,7 +821,7 @@ async function unwrapServerBlob(wrapped: WrappedKeyResponse, password: string, u
  * server's word, though, so an unknown scheme is refused, and so is anything below
  * what clients use or high enough to hang the app. Wrapping never uses this value.
  */
-function serverWrappingIterations({ kdfVersion, kdfIterations }: WrappedKeyResponse): number | null {
+export function serverWrappingIterations({ kdfVersion, kdfIterations }: WrappedKeyResponse): number | null {
   if (kdfVersion !== CRYPTO_WRAPPING_KDF_VERSION || !Number.isInteger(kdfIterations)) {
     return null;
   }

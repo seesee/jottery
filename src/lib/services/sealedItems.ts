@@ -405,6 +405,11 @@ export async function sealDeletion(deletion: DeletionRecord, keys: SyncKeys, non
   return seal({ kind: deletion.kind ?? 'note', id: deletion.id }, await bodyOfDeletion(deletion, keys), keys, nonce);
 }
 
+/** The same of a deletion whose body is at hand, as a move has it */
+export function sealDeletionBody(name: { kind: RevisionKind; id: string }, body: DeletionBody, keys: SyncKeys): Promise<SealedItem> {
+  return seal(name, body, keys);
+}
+
 /** Whether this client knows what an item is. A pull passes over the rest */
 export function isKnownKind(item: SealedItem): item is SealedItem & { kind: SealedKind } {
   return item.kind === 'note' || item.kind === 'version' || item.kind === 'search';

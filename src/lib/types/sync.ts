@@ -141,12 +141,37 @@ export interface MoveRecord {
   keyUpdatedAt?: string;
 }
 
-/** What became of an item or a file in a move. Its place is `moveItemKey`, and it says nothing of what is in it */
+/**
+ * What became of an item or a file in a move. Its place is `moveItemKey`, and it says nothing of
+ * what is in it, but encrypted
+ */
 export interface MoveItem {
-  state: 'taken' | 'absent' | 'cannotConvert';
+  /** `named`: read, and nothing more is known. `absent`: the server has no such file, or no such item any more */
+  state: 'named' | 'taken' | 'absent' | 'cannotConvert';
   /** For `cannotConvert` */
-  reason?: string;
+  reason?: MoveTrouble;
+  /** Which part of it is to blame */
+  field?: string;
+  /** The note that a version or a file belongs to. Several can name a file, and this is the first that did */
+  noteId?: string;
+  /** What the new copy has, if it took it */
+  rev?: string;
+  /** As the server counts it, or as it would have */
+  size?: number;
+  /** A deletion */
+  gone?: true;
+  /** It can't be converted as it is now, but the new copy has an earlier state of it, or an earlier content */
+  hasEarlier?: true;
+  /** A note that could be kept under another id */
+  canCopy?: true;
+  /** The note that this device has made of it */
+  copiedTo?: string;
+  /** Its title and date under this vault's key, for what can't be converted */
+  about?: string;
 }
+
+/** `badId`: one that isn't allowed in a sealed account. `refused`: the server doesn't take it, and doesn't say why */
+export type MoveTrouble = 'unreadable' | 'badId' | 'badDate' | 'tooLarge' | 'refused';
 
 export type SealedKind = 'note' | 'version' | 'search';
 
