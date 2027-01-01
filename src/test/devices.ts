@@ -800,8 +800,9 @@ export class Household {
     if (!editor) return;
     const isThere = await noteService.getNote(editor.session.noteId);
     if (isThere && !isThere.deleted && !isThere.locked && !isThere.archived) {
-      await editor.queue(() => editor.session.refresh());
-      this.noteSaved(editor); // It saves what is unsaved first
+      // It saves what is unsaved first
+      await editor.queue(() => this.changing(() => editor.session.refresh()));
+      this.noteSaved(editor);
     } else await this.leaveEditor();
   }
 
@@ -943,6 +944,7 @@ export class Household {
     device.strays = new Set();
     device.deleted = new Set();
     device.edited = new Set(device.editedInBackup);
+    for (const id of device.edited) if (this.isUnseen.has(id)) this.isUnseen.set(id, true);
     device.known = new Map();
     device.chains = new Map();
     this.current = undefined;
