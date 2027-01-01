@@ -41,6 +41,11 @@ password:
   same_as_account_warning: "A palavra-passe da conta é igual à das notas, por isso o servidor poderia lê-las. Altere a palavra-passe das notas nas Definições."
   no_file_encryption: "Esta compilação não encripta o ficheiro da base de dados. As notas e etiquetas continuam encriptadas, mas o seu e-mail, o endereço do servidor, os nomes dos anexos e as datas não."
   change_keeps_key: "A sua chave de cifra não muda: as cópias de segurança antigas continuam a abrir com a palavra-passe antiga."
+  enter_other: "Introduza a nova palavra-passe"
+  change_cut_off: "Uma alteração da palavra-passe foi interrompida. Esta palavra-passe abre o ficheiro do cofre, mas as notas já têm a nova. Introduza a nova palavra-passe para concluir a alteração."
+  change_cut_off_wrong: "Essa palavra-passe não abre as suas notas. Introduza a nova, que escolheu na alteração que foi interrompida."
+  change_cut_off_command: "Uma alteração da palavra-passe foi interrompida: esta palavra-passe abre o ficheiro do cofre, mas as notas já têm a nova. Para concluir a alteração, inicie o jottery sem nenhum comando e introduza esta palavra-passe e depois a nova."
+  change_finished: "Alteração concluída: a partir de agora vale a nova palavra-passe."
 menu:
   notes: Notas
 note:

@@ -10,6 +10,7 @@ use rusqlite::Connection;
 use rust_i18n::t;
 
 use crate::crypto::{CryptoService, EncryptedData, DEFAULT_ITERATIONS, WRAPPING_KDF_VERSION};
+use crate::db::Database;
 use crate::repository::encryption::EncryptionMetadata;
 use crate::repository::{sync::SyncRepository, EncryptionRepository};
 
@@ -17,6 +18,15 @@ use crate::repository::{sync::SyncRepository, EncryptionRepository};
 #[derive(Debug, thiserror::Error)]
 #[error("{}", t!("password.incorrect"))]
 pub struct WrongPassword;
+
+/// The password opens the database file, but not the key in it, so each has its own.
+///
+/// Releases up to 1.6.2 changed the two one after the other, and asked the server in between.
+/// A program that ended there left this, and no password that opened both. The file still has
+/// the old one. `operations::auth::finish_password_change` finishes the change.
+#[derive(Debug, thiserror::Error)]
+#[error("{}", t!("password.change_cut_off_command"))]
+pub struct PasswordChangeCutOff;
 
 /// Whether an error from unlocking means the password is wrong. Plain SQLite takes any
 /// password and the vault's own check says so. SQLCipher fails to read the file.
@@ -160,11 +170,17 @@ pub fn unlock(conn: &Connection, crypto: &CryptoService, password: &str) -> Resu
         return create(conn, crypto, password);
     };
 
-    let key = key_for_password(crypto, &metadata, password)?;
+    let key = key_for_password(crypto, &metadata, password);
 
     if metadata.envelope_version.is_some() {
-        return Ok(key);
+        return match key {
+            Err(e) if e.is::<WrongPassword>() && Database::is_file_password_proven(conn) => {
+                Err(PasswordChangeCutOff.into())
+            }
+            key => key,
+        };
     }
+    let key = key?;
 
     match check_contents(conn, crypto, &key)? {
         ContentsCheck::Refuses => Err(WrongPassword.into()),
@@ -190,6 +206,14 @@ fn upgrade_legacy_vault(conn: &Connection, crypto: &CryptoService, password: &st
     }
 }
 
+/// The key that the envelope gives for `password`, whatever the file's password is.
+pub fn key_from_envelope(conn: &Connection, crypto: &CryptoService, password: &str) -> Result<[u8; 32]> {
+    let metadata = EncryptionRepository::new(conn).get()?
+        .filter(|metadata| metadata.envelope_version.is_some())
+        .ok_or_else(|| anyhow::anyhow!("No envelope found"))?;
+    key_for_password(crypto, &metadata, password)
+}
+
 /// Whether `password` is the password of the open vault whose key is `key`.
 pub fn password_matches(
     conn: &Connection,
@@ -206,7 +230,6 @@ pub fn password_matches(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::Database;
     use crate::models::{sync::SyncMetadata, Note};
     use crate::repository::NoteRepository;
 

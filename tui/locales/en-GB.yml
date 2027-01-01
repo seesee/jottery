@@ -46,6 +46,11 @@ password:
 
 # Main menu / Navigation
   change_keeps_key: "This doesn't change your encryption key: old backups still open with the old password."
+  enter_other: "Enter the new password"
+  change_cut_off: "A password change was cut off. This password opens the vault's file, but the notes already have the new one. Enter the new password to finish the change."
+  change_cut_off_wrong: "That password doesn't open your notes. Enter the new one that you chose in the password change that was cut off."
+  change_cut_off_command: "A password change was cut off: this password opens the vault's file, but the notes already have the new one. To finish the change, start jottery without a command, and enter this password and then the new one."
+  change_finished: "Password change finished: your notes open with the new password now."
 menu:
   notes: "Notes"
 

@@ -25,7 +25,15 @@ pub fn unlock(app: &mut App) -> Result<()> {
         .context("Failed to open database")?;
 
     // Checks the password, and creates the vault if there isn't one yet
-    let key = vault::unlock(db.connection(), &app.crypto, &app.password_input)?;
+    let key = match vault::unlock(db.connection(), &app.crypto, &app.password_input) {
+        Err(e) if e.is::<vault::PasswordChangeCutOff>() => {
+            // From now on the lock screen asks for the other password
+            app.file_password = Some(Zeroizing::new(app.password_input.clone()));
+            return Err(e);
+        }
+        key => key?,
+    };
+    app.file_password = None;
 
     app.key_manager.set_master_key(key);
     app.key = Some(key);
@@ -257,6 +265,42 @@ pub fn unlock(app: &mut App) -> Result<()> {
     app.trigger_sync();
 
     Ok(())
+}
+
+/// Finish a change of password that was cut off, and unlock: give the file, which
+/// `app.file_password` opens, the password in `app.password_input`, if the key in it has that.
+pub fn finish_password_change(app: &mut App) -> Result<()> {
+    let file_password = app.file_password.clone().context("No password change to finish")?;
+    let db = match Database::open(&app.db_path, &file_password) {
+        // Another copy of the program has finished it meanwhile
+        Err(e) if vault::is_wrong_password(&e) => {
+            app.file_password = None;
+            return unlock(app);
+        }
+        db => db.context("Failed to open database")?,
+    };
+    let other = Zeroizing::new(app.password_input.clone());
+    let key = Zeroizing::new(vault::key_from_envelope(db.connection(), &app.crypto, &other)?);
+
+    app.db = Some(db);
+    let finished = super::envelope::change_local_password(app, &file_password, &other, &key);
+    // Unlocking opens it again, and has to if this failed
+    app.db = None;
+    finished?;
+
+    unlock(app)?;
+    renew_stored_password(app, &other);
+    app.notify(t!("password.change_finished").to_string());
+    Ok(())
+}
+
+/// Say why the vault didn't open, on the lock screen.
+pub fn show_unlock_error(app: &mut App, error: &anyhow::Error) {
+    app.error = Some(match &app.file_password {
+        Some(_) if error.is::<vault::PasswordChangeCutOff>() => t!("password.change_cut_off").to_string(),
+        Some(_) if vault::is_wrong_password(error) => t!("password.change_cut_off_wrong").to_string(),
+        _ => t!("password.unlock_failed", error = error.to_string()).to_string(),
+    });
 }
 
 /// Put the password that opens the vault from now on where the last one was stored for

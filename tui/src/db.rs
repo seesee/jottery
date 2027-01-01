@@ -337,6 +337,13 @@ impl Database {
         Ok(())
     }
 
+    /// Whether the password that opened this database is the one that its file is encrypted
+    /// with. Plain SQLite opens its files with any, and so proves nothing.
+    pub fn is_file_password_proven(conn: &Connection) -> bool {
+        conn.path().is_some_and(|path| !path.is_empty())
+            && conn.query_row("PRAGMA cipher_version", [], |row| row.get::<_, String>(0)).is_ok()
+    }
+
     /// Count total notes (excluding deleted)
     #[cfg(test)]
     pub fn count_notes(&self, include_deleted: bool) -> Result<i64> {

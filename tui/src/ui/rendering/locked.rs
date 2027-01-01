@@ -68,10 +68,11 @@ pub fn render_locked(app: &App, frame: &mut Frame) {
         Style::default()
     };
 
+    let question = if app.file_password.is_some() { t!("password.enter_other") } else { t!("password.enter") };
     let password_text = "*".repeat(app.password_input.len());
     let password = Paragraph::new(password_text)
         .style(password_style)
-        .block(Block::default().title(t!("password.enter")).borders(Borders::ALL));
+        .block(Block::default().title(question).borders(Borders::ALL));
     frame.render_widget(password, chunks[0]);
 
     if app.is_new_database {
@@ -189,7 +190,7 @@ mod tests {
             text.replace([' ', '│'], "")
         };
         for locale in rust_i18n::available_locales!() {
-            let keys = ["note.kept_until_unlock", "note.closed_saved_as_new", "note.deleted_saved_as_new", "note.changed_saved_as_new"];
+            let keys = ["note.kept_until_unlock", "note.closed_saved_as_new", "note.deleted_saved_as_new", "note.changed_saved_as_new", "password.change_cut_off", "password.change_cut_off_wrong"];
             for text in keys.map(|key| t!(key, locale = locale)) {
                 app.error = Some(text.to_string());
                 for is_new_database in [false, true] {

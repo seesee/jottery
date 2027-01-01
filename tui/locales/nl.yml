@@ -41,6 +41,11 @@ password:
   same_as_account_warning: "Je accountwachtwoord is hetzelfde als je notitiewachtwoord, dus de server zou je notities kunnen lezen. Wijzig je notitiewachtwoord in Instellingen."
   no_file_encryption: "Deze build versleutelt het databasebestand niet. Notities en tags blijven versleuteld, maar je e-mailadres, serveradres, bijlagenamen en datums niet."
   change_keeps_key: "Uw versleutelingssleutel verandert niet: oude back-ups blijven openen met het oude wachtwoord."
+  enter_other: "Voer het nieuwe wachtwoord in"
+  change_cut_off: "Een wachtwoordwijziging is onderbroken. Dit wachtwoord opent het bestand van de kluis, maar de notities hebben het nieuwe al. Voer het nieuwe wachtwoord in om de wijziging af te ronden."
+  change_cut_off_wrong: "Dat wachtwoord opent uw notities niet. Voer het nieuwe in, dat u koos bij de wachtwoordwijziging die is onderbroken."
+  change_cut_off_command: "Een wachtwoordwijziging is onderbroken: dit wachtwoord opent het bestand van de kluis, maar de notities hebben het nieuwe al. Start jottery zonder opdracht en voer dit wachtwoord en daarna het nieuwe in om de wijziging af te ronden."
+  change_finished: "Wijziging afgerond: vanaf nu geldt het nieuwe wachtwoord."
 menu:
   notes: Notities
 note:

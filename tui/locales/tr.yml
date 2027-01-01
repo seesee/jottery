@@ -41,6 +41,11 @@ password:
   same_as_account_warning: "Hesap parolanız not parolanızla aynı, bu yüzden sunucu notlarınızı okuyabilir. Ayarlar bölümünden not parolanızı değiştirin."
   no_file_encryption: "Bu derleme veritabanı dosyasını şifrelemez. Notlar ve etiketler şifreli kalır, ancak e-posta adresiniz, sunucu adresi, ek adları ve tarihler şifrelenmez."
   change_keeps_key: "Şifreleme anahtarınız değişmez: eski yedekler eski parolayla açılmaya devam eder."
+  enter_other: "Yeni parolayı girin"
+  change_cut_off: "Bir parola değişikliği yarıda kaldı. Bu parola kasanın dosyasını açıyor, ancak notlarda artık yeni parola geçerli. Değişikliği tamamlamak için yeni parolayı girin."
+  change_cut_off_wrong: "Bu parola notlarınızı açmıyor. Yarıda kalan değişiklikte seçtiğiniz yeni parolayı girin."
+  change_cut_off_command: "Bir parola değişikliği yarıda kaldı: bu parola kasanın dosyasını açıyor, ancak notlarda artık yeni parola geçerli. Değişikliği tamamlamak için jottery'yi komutsuz başlatın, bu parolayı ve ardından yenisini girin."
+  change_finished: "Parola değişikliği tamamlandı: artık yeni parola geçerli."
 menu:
   notes: Notlar
 note:

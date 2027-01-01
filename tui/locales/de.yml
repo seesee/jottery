@@ -41,6 +41,11 @@ password:
   same_as_account_warning: "Dein Kontopasswort ist dasselbe wie dein Notizenpasswort, daher könnte der Server deine Notizen lesen. Ändere dein Notizenpasswort in den Einstellungen."
   no_file_encryption: "Dieser Build verschlüsselt die Datenbankdatei nicht. Notizen und Tags bleiben verschlüsselt, deine E-Mail-Adresse, Serveradresse, Anhangnamen und Datumsangaben jedoch nicht."
   change_keeps_key: "Ihr Verschlüsselungsschlüssel bleibt gleich: Alte Backups lassen sich weiterhin mit dem alten Passwort öffnen."
+  enter_other: "Neues Passwort eingeben"
+  change_cut_off: "Eine Passwortänderung wurde unterbrochen. Dieses Passwort öffnet die Datei des Tresors, die Notizen haben aber schon das neue. Geben Sie das neue Passwort ein, um die Änderung abzuschließen."
+  change_cut_off_wrong: "Dieses Passwort öffnet Ihre Notizen nicht. Geben Sie das neue ein, das Sie bei der unterbrochenen Passwortänderung gewählt haben."
+  change_cut_off_command: "Eine Passwortänderung wurde unterbrochen: Dieses Passwort öffnet die Datei des Tresors, die Notizen haben aber schon das neue. Um die Änderung abzuschließen, starten Sie jottery ohne Befehl und geben Sie dieses Passwort und danach das neue ein."
+  change_finished: "Passwortänderung abgeschlossen: Ab jetzt gilt das neue Passwort."
 menu:
   notes: Notizen
 note:

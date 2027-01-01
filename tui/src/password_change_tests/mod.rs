@@ -26,6 +26,7 @@ use crate::repository::{sync::SyncRepository, NoteRepository};
 use crate::test_support::read_request;
 use crate::ui::app::App;
 use crate::ui::input::credentials::handle_change_password_confirm_key;
+use crate::ui::input::locked::handle_locked_key;
 use crate::ui::operations;
 use crate::ui::state::AppState;
 use crate::vault;
@@ -513,4 +514,99 @@ fn a_new_password_that_cannot_be_stored_is_said_and_not_remembered() {
     assert!(!app.settings.remember_password);
     assert!(!found(app.db.as_ref().unwrap().connection()).is_remembered);
     assert_eq!(app.unlock_password.as_deref(), Some(&new));
+}
+
+/// A vault as a release up to 1.6.2 left it if it ended before the file's turn: the key in it
+/// has the new password, and the file the old one.
+fn cut_off(home: &Home, new: &str) {
+    let db = Database::open(home.path(), &home.password).unwrap();
+    vault::store_local_envelope(db.connection(), &CryptoService::new(), new, &home.key).unwrap();
+}
+
+fn press_enter(app: &mut App, password: &str) {
+    app.password_input = password.to_string();
+    handle_locked_key(app, ENTER).unwrap();
+}
+
+#[test]
+fn a_change_cut_off_by_an_older_release_is_finished_with_the_other_password() {
+    let (old, new) = (quick_password(), quick_password());
+    let home = Home::with_password(&old).connect("http://127.0.0.1:1");
+    let mut app = home.unlocked();
+    operations::auth::store_password_for_autounlock(&mut app, &old).unwrap();
+    drop(app);
+    cut_off(&home, &new);
+
+    if !Database::encrypts_files() {
+        // There the envelope is all there is, so the change was done
+        assert!(unlocked(&home.path(), &old).is_none());
+        assert!(unlocked(&home.path(), &new).is_some());
+        return;
+    }
+
+    // The stored password is kept, as it's needed to open the file
+    let mut app = started(&home.path());
+    assert!(app.try_auto_unlock().is_err());
+    assert!(matches!(app.state, AppState::Locked));
+    assert_eq!(app.error, Some(t!("password.change_cut_off").to_string()));
+    assert!(app.password_input.is_empty());
+
+    // A wrong one changes nothing, and the question stays
+    for wrong in [password(), old.clone()] {
+        press_enter(&mut app, &wrong);
+        assert!(matches!(app.state, AppState::Locked));
+        assert_eq!(app.error, Some(t!("password.change_cut_off_wrong").to_string()));
+    }
+    let before = open_file(&home.path(), &old).unwrap();
+    assert!(open_file(&home.path(), &new).is_none());
+
+    // The right one, with the program stopped at each write on the way
+    let (_place, left) = left_at_each_act(&home.path(), || press_enter(&mut app, &new));
+
+    assert!(matches!(app.state, AppState::NoteList), "{:?}", app.error);
+    assert_eq!(app.notes.len(), 1);
+    assert_eq!(app.sync_status, Some(t!("password.change_finished").to_string()));
+    assert_eq!(app.unlock_password.as_deref(), Some(&new));
+    assert!(app.file_password.is_none());
+    // The server may never have been asked
+    let after = found(app.db.as_ref().unwrap().connection());
+    assert!(after.is_owed && after.is_remembered);
+    for folder in &left {
+        let [with_old, with_new] = opened(folder, &old, &new);
+        assert!(with_old.is_some() != with_new.is_some(), "{}", folder.display());
+        assert!(with_old.is_none_or(|found| found == before), "{}", folder.display());
+        assert!(with_new.is_none_or(|found| found.is_owed), "{}", folder.display());
+    }
+
+    drop(app);
+    assert!(unlocked(&home.path(), &old).is_none());
+    assert!(started(&home.path()).try_auto_unlock().unwrap());
+}
+
+/// A wrong password is only that, to someone whose vault is in order.
+#[test]
+fn a_wrong_password_says_nothing_of_a_change() {
+    let home = Home::new();
+    let mut app = started(&home.path());
+
+    press_enter(&mut app, &password());
+
+    assert!(app.file_password.is_none());
+    assert!(app.error.as_deref().is_some_and(|error| {
+        !error.is_empty() && error != t!("password.change_cut_off") && error != t!("password.change_cut_off_wrong")
+    }));
+}
+
+/// The commands say what's wrong and where to mend it, and change nothing.
+#[test]
+fn a_command_points_to_the_interface() {
+    let (old, new) = (quick_password(), quick_password());
+    let home = Home::with_password(&old);
+    cut_off(&home, &new);
+    let db = Database::open(home.path(), &old).unwrap();
+
+    let error = vault::unlock(db.connection(), &CryptoService::new(), &old).unwrap_err();
+
+    let expected = if Database::encrypts_files() { t!("password.change_cut_off_command") } else { t!("password.incorrect") };
+    assert_eq!(error.to_string(), expected);
 }
