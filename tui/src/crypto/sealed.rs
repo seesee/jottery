@@ -206,6 +206,15 @@ impl SyncKeys {
     }
 }
 
+/// An id for a copy of something whose own id no sealed account can have. It follows from that and the
+/// notes key from before, so it's the same on every device that has those.
+pub fn id_from(old_key: &[u8; KEY_BYTES], kind: &str, id: &str) -> String {
+    let mac = hmac_sha256(old_key, format!("jottery/copy\n{kind}\n{id}").as_bytes());
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&mac[..16]);
+    uuid::Builder::from_random_bytes(bytes).into_uuid().to_string()
+}
+
 pub fn generate_sync_key() -> Zeroizing<[u8; KEY_BYTES]> {
     Zeroizing::new(<[u8; KEY_BYTES]>::generate())
 }

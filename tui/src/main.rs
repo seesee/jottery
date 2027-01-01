@@ -17,15 +17,14 @@ mod pull_rules;
 mod repository;
 mod sealed_body;
 mod sealed_client;
-// Nothing calls it until an account can move to sealed sync
-#[allow(dead_code)]
 mod sealed_convert;
 #[cfg(test)]
 mod sealed_fixtures;
 mod sealed_items;
-// Nothing calls it until an account can move to sealed sync
-#[allow(dead_code)]
 mod sealed_join_rules;
+// Until the interface moves an account
+#[allow(dead_code)]
+mod sealed_move;
 mod sealed_replies;
 mod sealed_sync;
 #[cfg(test)]

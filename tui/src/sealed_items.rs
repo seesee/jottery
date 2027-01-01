@@ -562,8 +562,7 @@ impl<'a> SealedItems<'a> {
         })
     }
 
-    /// A body as another client may have written it, which no row here could give
-    #[cfg(test)]
+    /// A body that isn't a row's here: one that an account's move reads from the server
     pub fn seal_body(&self, kind: ItemKind, id: &str, body: Body) -> Sendable<OutgoingItem> {
         self.seal(kind, id, body)
     }

@@ -137,6 +137,7 @@ const VERSION_COLUMNS: &str = "version_key, note_id, version, created_at, synced
     attachments, syntax_language, word_wrap, show_preview, color, reason, content_hash, parent_hash, extra";
 
 /// A note_versions row as stored, before any decryption.
+#[derive(Clone)]
 pub struct StoredVersion {
     pub version_key: String,
     pub note_id: String,

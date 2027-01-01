@@ -10,6 +10,7 @@ mod files;
 mod hostile;
 mod joining;
 mod keys;
+mod moving;
 mod old_server;
 mod open_note;
 mod pull;

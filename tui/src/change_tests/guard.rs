@@ -67,7 +67,7 @@ const STATEMENTS: &[(&str, &str, usize)] = &[
     ("repository/sealed_state.rs", "bin_as_deleted", 1),
     ("repository/sealed_state.rs", "mark_files_complete", 1),
     ("repository/sealed_state.rs", "keep_in_history", 1),
-    ("repository/sealed_state.rs", "insert_from_server", 1),
+    ("repository/sealed_state.rs", "insert_as_read", 1),
     ("repository/sealed_state.rs", "give_new_id", 1),
     ("repository/sealed_state.rs", "put", 1),
     // A hash for a note from before there were any, and the same text under another key
@@ -140,6 +140,8 @@ const CALLS: &[(&str, &str, usize)] = &[
     ("repository/joining.rs", "drop_old_deletion", 1),
     ("repository/joining.rs", "finish_joining", 1),
     ("repository/joining.rs", "send_old_deletion", 1),
+    // A copy of a note that can't move as it is
+    ("sealed_move/copies.rs", "try_to_keep_copy", 2),
     // From a backup
     ("backup.rs", "restore_backup", 5),
     ("repository/restored.rs", "restore_joined", 8),
@@ -149,7 +151,7 @@ const CALLS: &[(&str, &str, usize)] = &[
     ("ui/operations/sync.rs", "resolve_keep_both", 1),
 ];
 
-const STORING_AS_GIVEN: &str = r"(store_as_given|create_as_given|insert_version_from_sync|apply_stored|set_sync_state|record_deletion|take_deletion|outlast_deletion|apply_held_deletions|set_first_hash|take_from_server|insert_from_server|rebase_on_deletion|bin_as_deleted|mark_accepted|mark_earlier_accepted|mark_known|mark_unsent|send_versions_again|put_in_conflict|keep_in_history|give_new_id)";
+const STORING_AS_GIVEN: &str = r"(store_as_given|create_as_given|insert_version_from_sync|apply_stored|set_sync_state|record_deletion|take_deletion|outlast_deletion|apply_held_deletions|set_first_hash|take_from_server|insert_from_server|insert_unless_kept|rebase_on_deletion|bin_as_deleted|mark_accepted|mark_earlier_accepted|mark_known|mark_unsent|send_versions_again|put_in_conflict|keep_in_history|give_new_id)";
 
 /// Rust source as its code, without strings and comments, and its strings. Both keep their
 /// place, so that a string can be told to be in a function.

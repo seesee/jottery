@@ -510,11 +510,28 @@ impl NoteVersionRepository<'_> {
 
     /// Store a version from the server, as `version_from` gives it.
     pub fn insert_from_server(&self, version: &StoredVersion) -> Result<()> {
+        self.insert_as_read(version, true)
+    }
+
+    /// Add a version to a copy of a note, to be sent with that, unless it's there. A sync of the copy
+    /// can have given its id to another, and then it gets `other_key`.
+    pub fn insert_unless_kept(&self, version: &StoredVersion, other_key: &str) -> Result<()> {
+        let time_of = |version: &StoredVersion| version.created_at.parse::<DateTime<Utc>>().ok();
+        let Some(held) = self.stored(&version.version_key)? else {
+            return self.insert_as_read(version, false);
+        };
+        if held.content_hash == version.content_hash || time_of(&held) == time_of(version) || self.stored(other_key)?.is_some() {
+            return Ok(());
+        }
+        self.insert_as_read(&StoredVersion { version_key: other_key.to_string(), ..version.clone() }, false)
+    }
+
+    fn insert_as_read(&self, version: &StoredVersion, is_pushed: bool) -> Result<()> {
         self.conn.execute(
             "INSERT INTO note_versions (
                 version_key, note_id, version, created_at, synced_at, content, tags, attachments, syntax_language,
                 word_wrap, show_preview, color, reason, content_hash, parent_hash, extra, pushed
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 1)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 &version.version_key,
                 &version.note_id,
@@ -532,6 +549,7 @@ impl NoteVersionRepository<'_> {
                 &version.content_hash,
                 &version.parent_hash,
                 &version.extra,
+                is_pushed,
             ],
         )?;
         Ok(())

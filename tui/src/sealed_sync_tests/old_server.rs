@@ -126,6 +126,24 @@ impl OldServer {
         [named("note", &self.notes), named("note", &self.tombstones), named("search", &self.searches)].concat().into_iter().chain(versions).collect()
     }
 
+    /// Have an item under its name whatever it's built on, as a device that has synced would
+    pub fn plant(&mut self, kind: &str, item: Value) {
+        match kind {
+            "note" => {
+                self.tombstones.remove(&text(&item, "id"));
+                self.hold(|server| &mut server.notes, text(&item, "id"), item);
+            }
+            "version" => self.hold(|server| &mut server.versions, text(&item, "versionKey"), item),
+            "search" => self.hold(|server| &mut server.searches, text(&item, "id"), item),
+            _ => {
+                let id = text(&item, "id");
+                self.notes.remove(&id);
+                self.versions.retain(|_, (_, version)| version["noteId"] != json!(id));
+                self.hold(|server| &mut server.tombstones, id, item);
+            }
+        }
+    }
+
     fn hold(&mut self, which: fn(&mut Self) -> &mut Held, id: String, item: Value) {
         self.seq += 1;
         let seq = self.seq;

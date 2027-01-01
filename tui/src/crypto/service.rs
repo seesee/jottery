@@ -223,6 +223,13 @@ impl CryptoService {
         general_purpose::STANDARD.encode(result)
     }
 
+    /// The same of bytes, in parts
+    pub fn hash_bytes(&self, parts: &[&[u8]]) -> String {
+        let mut hasher = Sha256::new();
+        parts.iter().for_each(|part| hasher.update(part));
+        general_purpose::STANDARD.encode(hasher.finalize())
+    }
+
     /// Compute content hash for a note (for git-like conflict detection).
     ///
     /// Other clients hash a note's ciphertext. Nothing compares a hash with what's in a
