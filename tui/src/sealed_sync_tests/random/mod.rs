@@ -3,6 +3,7 @@
 //! honest. In the end all of them and the server agree, and every text that somebody typed is
 //! somewhere, but for what `texts` names and counts (`agree` has the checks).
 //!
+//! `SEEDS=200 cargo test agree_in_the_end` runs so many of each of the four kinds, as CI does.
 //! `RANDOM_SEEDS=from-to cargo test random_seeds -- --nocapture` runs others, and says what was
 //! done and allowed. With `RANDOM_JOINING=1` too, those of an account that was synced with version 1
 //! until somebody moved it. With `RANDOM_MOVING=1` the devices of either kind move it themselves (`moves`).
@@ -104,26 +105,30 @@ fn a_life_that_fails_inside_of_a_sync_is_named_with_its_reason_and_the_next_one_
     }).join().unwrap();
 }
 
-// A few of each kind for the suite. Whoever changes a rule runs some hundred more with `RANDOM_SEEDS`
+/// A few of each kind for the suite. CI runs 200 in a job of its own, with `SEEDS`. Whoever changes a rule
+/// runs some hundred others with `RANDOM_SEEDS`
+fn some() -> std::ops::Range<u64> {
+    0..std::env::var("SEEDS").map_or(5, |count| count.parse().expect("SEEDS is how many"))
+}
 
 #[test]
 fn devices_at_random_agree_in_the_end() {
-    runs(0..12, false, false);
+    runs(some(), false, false);
 }
 
 #[test]
 fn devices_that_join_at_random_agree_in_the_end() {
-    runs(0..12, true, false);
+    runs(some(), true, false);
 }
 
 #[test]
 fn devices_that_move_an_old_account_agree_in_the_end() {
-    runs(0..2, true, true);
+    runs(some(), true, true);
 }
 
 #[test]
 fn devices_that_replace_the_key_agree_in_the_end() {
-    runs(0..2, false, true);
+    runs(some(), false, true);
 }
 
 #[test]
