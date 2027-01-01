@@ -481,6 +481,8 @@ final class SyncedAccount {
         }
         feed.finish()
         await shown.value
+        // What was written meanwhile was turned away
+        if session == begun { app.scheduleAutoSync() }
         return await readAgain(after: answer)
     }
 
