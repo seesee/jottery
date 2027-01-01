@@ -350,15 +350,25 @@ actor SealedMove {
         try startRun()
         guard let vaultsLock = try EncryptionRepository(db: around.db).get() else { throw AppStateError.notInitialised }
         if await vaultsLock.isOpened(with: options.chosen, giving: around.key) { lock = vaultsLock }
-        let found = try await readAccount()
+        var found = try await readAccount()
         if found.situation != .committed, misfit(of: found) == nil {
-            // Or the account would be moved under the password that somebody had a reason to change
-            if options.pendingPurpose == .upgrade, lock != nil { await around.finishPasswordChange() }
+            // Or the account would be moved under the password that somebody had a reason to change, or that one asked for
+            if lock != nil, await finishPasswordChange() { found = try await readAccount() }
             try await openPresent(found.vault)
             // So that as little as possible of this device's own is still to go up. It's no reason to stop if that fails
             await around.sync()
         }
         return try await move()
+    }
+
+    /// What a change of this vault's password still owes the account as it is. It goes on waiting if that fails. Returns
+    /// whether the account has to be read again.
+    private func finishPasswordChange() async -> Bool {
+        if options.pendingPurpose == .upgrade {
+            await around.finishPasswordChange()
+            return false
+        }
+        return await (try? vault(asking).sendOwedKey(password: options.password)) == .sent
     }
 
     private func startRun() throws {

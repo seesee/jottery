@@ -67,13 +67,13 @@ extension SealedMove {
 
             guard let copy = source.copy(to: isCurrent || isBehind ? row.copiedTo : nil), case .note(let body) = copy.body else { return }
             let history = versions.compactMap { version in
-                version.copy(to: body.id).flatMap { copy -> (key: ItemKey, body: VersionBody, otherKey: String?, files: [(from: String, to: AttachmentBody)])? in
+                version.copy(to: body.id).flatMap { copy -> (key: ItemKey, body: VersionBody, copy: ItemCopy)? in
                     guard case .version(let body) = copy.body else { return nil }
-                    return (version.key, body, copy.otherKey, copy.files)
+                    return (version.key, body, copy)
                 }
             }
             var fetched: Set<String> = []
-            for file in copy.files + history.flatMap(\.files) where !fetched.contains(file.to.id) {
+            for file in copy.files + history.flatMap(\.copy.files) where !fetched.contains(file.to.id) {
                 if try await keepFile(file.from, as: file.to, move) { fetched.insert(file.to.id) }
             }
 
@@ -81,7 +81,13 @@ extension SealedMove {
             var made = try items.note(from: body, held: held, at: now.iso8601)
             // No server has it yet, whatever its hash was
             (made.needsSync, made.syncedAt, made.syncHash, made.localDeletedAt) = (true, nil, nil, body.deleted ? now.iso8601 : nil)
-            let records = try history.map { (record: try items.version(from: $0.body, held: nil), otherKey: $0.otherKey) }
+            let records = try history.map { version in
+                var record = try items.version(from: version.body, held: nil)
+                // One made under the key of this move would be another than that of a device that takes the move over, and the
+                // version would be there twice. Without any, each makes the same under the key that the account gets
+                if !version.copy.hasHash { (record.contentHash, record.parentHash) = (nil, nil) }
+                return (record: record, otherKey: version.copy.otherKey)
+            }
             let isKept = try write { [made] db -> Bool in
                 try SyncRepository.requireMove(move.stored, in: db)
                 // Nothing names them until now, so they can have been cleared away
@@ -134,7 +140,7 @@ extension SealedMove {
         var version = version
         version.sent = false
         guard let held = try NoteVersionRecord.fetchOne(db, key: version.versionKey) else { return try version.insert(db) }
-        guard held.contentHash != version.contentHash, Date(iso8601: held.createdAt) != Date(iso8601: version.createdAt), let otherKey,
+        guard version.contentHash == nil || held.contentHash != version.contentHash, Date(iso8601: held.createdAt) != Date(iso8601: version.createdAt), let otherKey,
               try !NoteVersionRecord.exists(db, key: otherKey) else { return }
         version.versionKey = otherKey
         try version.insert(db)

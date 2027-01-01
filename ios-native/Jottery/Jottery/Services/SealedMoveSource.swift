@@ -71,6 +71,8 @@ struct ItemCopy {
     let files: [(from: String, to: AttachmentBody)]
     /// For a version whose key says its number: one that says nothing of that.
     var otherKey: String?
+    /// Of a version: or else the one in `body` was made under the new key.
+    var hasHash = true
 }
 
 struct SourcePage {
@@ -479,7 +481,10 @@ struct OldSource: MoveSource {
                 (version.noteId, version.versionKey) = (to, isNumber ? "\(to):\(number)" : otherKey)
                 guard let body = try? SealedConvert.convertVersion(version, with: items),
                       (try? items.sealing(.version(body), .version, body.versionKey)) != nil else { return nil }
-                return ItemCopy(body: .version(body), files: paired(files, body.attachments), otherKey: otherKey)
+                return ItemCopy(
+                    body: .version(body), files: paired(files, body.attachments), otherKey: otherKey,
+                    hasHash: SealedJoinRules.realToken(version.contentHash) != nil
+                )
             case .search, .deletion:
                 return nil
             }

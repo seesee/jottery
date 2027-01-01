@@ -420,7 +420,9 @@ extension SealedDevice {
         }
         let repository = EncryptionRepository(db: db)
         try EnvelopeService.changePasswordLocal(
-            encryptionRepo: repository, newPassword: password, masterKeyData: keyData, replacing: repository.get(), owing: rewrapped
+            encryptionRepo: repository, newPassword: password, masterKeyData: keyData, replacing: repository.get(), owing: rewrapped,
+            sending: rewrapped.joining == nil && oldAccount.key != nil
+                ? WaitingAccountKey(blob: try oldKey(with: password), connection: db.syncTurns.connection) : nil
         )
     }
 
