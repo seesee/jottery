@@ -65,10 +65,11 @@ class FakeServer {
   private takes({ id, contentHash, parentHash, hashChain, modifiedAt }: SyncNote): boolean {
     const held = this.notes.get(id);
     if (!held) return true;
-    const isSameTime = Date.parse(modifiedAt) === Date.parse(held.modifiedAt);
-    if (!contentHash || !held.contentHash) return isSameTime || Date.parse(modifiedAt) > Date.parse(held.modifiedAt);
-    if ([parentHash, contentHash, ...(hashChain ?? [])].includes(held.contentHash)) return true;
-    return !parentHash && isSameTime && ![held.parentHash, ...(held.hashChain ?? [])].includes(contentHash);
+    const [time, heldTime] = [Date.parse(modifiedAt), Date.parse(held.modifiedAt)];
+    if (!contentHash || !held.contentHash) return time >= heldTime;
+    if (contentHash === held.contentHash) return !!parentHash || time >= heldTime;
+    if ([parentHash, ...(hashChain ?? [])].includes(held.contentHash)) return true;
+    return !parentHash && time === heldTime && ![held.parentHash, ...(held.hashChain ?? [])].includes(contentHash);
   }
 }
 
