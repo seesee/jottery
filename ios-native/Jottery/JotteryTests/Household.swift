@@ -483,6 +483,7 @@ final class Household: @unchecked Sendable {
         let (here, had) = (try textsHere(member), try storedFiles(member))
         cutOff(member)
         let old = member.device
+        let hadJoined = try old.sync.isJoined()
         member.editor = nil
         member.device = try SealedDevice(on: old.server, as: old.account, joined: isJoinedFirst)
         if isFromBefore {
@@ -490,7 +491,8 @@ final class Household: @unchecked Sendable {
             member.device.clock.set(old.clock.now)
         }
         // Nobody heard of what it deleted and hadn't sent
-        let unheard = Set(try old.sync.deletions().filter { !$0.sent }.map { "\($0.kind) \($0.id)" })
+        let marked = try old.read { try SavedSearchRepository.SavedSearchRecord.fetchAll($0) }.filter { $0.deleted && $0.needsSync }
+        let unheard = Set(try old.sync.deletions().filter { !$0.sent }.map { "\($0.kind) \($0.id)" } + marked.map { "search \($0.id)" })
         purges.removeAll { $0.by == member.name && unheard.contains($0.name) }
         Self.discard(old)
         try restore(backup, to: member.device)
@@ -507,7 +509,8 @@ final class Household: @unchecked Sendable {
         var inHistory = Set(try members.flatMap(textsHere).filter(\.isVersion).flatMap(\.texts))
         for case .version(let version) in try onServer().values { inHistory.formUnion(marks(version.content)) }
         texts.loses(
-            here.flatMap(\.texts), inHistory: here.filter(\.isVersion).flatMap(\.texts), elsewhere: try everyText(), inHistory: inHistory
+            here.flatMap(\.texts), inHistory: here.filter(\.isVersion).flatMap(\.texts), elsewhere: try everyText(), inHistory: inHistory,
+            hadJoined: hadJoined
         )
     }
 
