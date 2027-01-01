@@ -150,6 +150,14 @@ describe.each(['upgrade', 'replaceKey'] as const)('%s', purpose => {
     expect((await noteService.getNote(mine))?.content).toBe('only here');
   });
 
+  it('the list of another move: nothing is committed on the strength of it', async () => {
+    rewrite(world, ({ path, method }) => path.startsWith(MOVE) && method === 'GET',
+      (said: { items: unknown[]; moveId: string }) => said.items.length ? { ...said, moveId: 'another' } : said);
+    expect(await run(purpose)).toEqual({ state: 'stopped', reason: 'keepsChanging' });
+    expect(leftBehind(world)).toEqual([]);
+    expect(await device()).toEqual(before);
+  });
+
   it('pages that go round for ever', async () => {
     let n = 0;
     rewrite(world, ({ path }) => path.endsWith('/sync/pull'), (said: object) => ({ ...said, nextCursor: `round.${++n % 3}`, hasMore: true }));

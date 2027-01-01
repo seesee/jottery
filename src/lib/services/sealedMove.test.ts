@@ -447,6 +447,19 @@ describe('a sealed account', () => {
     expect(count(world, isStart)).toBe(0);
   });
 
+  it('is committed with a file that came after it was read, without the server having to ask for it', async () => {
+    const { server, account, keys } = world;
+    server.vaultOf(account).blobs.delete(ID(44)); // no note names it
+    let asked = 0;
+    server.after = async ({ method, path }) => {
+      if (method === 'GET' && path.endsWith(`/blobs/${ID(43)}`) && ++asked === 1) server.vaultOf(account).blobs.set(ID(43), await sealBlob(keys, ID(43), bytesOf('late')));
+      return undefined;
+    };
+    expect(await replaceKey()).toMatchObject(done);
+    expect(asked).toBe(2);
+    expect(count(world, isCommit)).toBe(1);
+  });
+
   it('is moved with what others push meanwhile, a deletion and a late file too', async () => {
     const { server, account, keys } = world;
     let round = 0;
