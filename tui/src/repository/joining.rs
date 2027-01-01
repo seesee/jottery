@@ -13,7 +13,7 @@ use super::note::IN_CONFLICT;
 use super::saved_search::StoredSearch;
 use super::sealed::{ItemKind, SealedSyncRepository, StoredDeletion};
 use super::sync::SyncRepository;
-use super::{NoteRepository, NoteVersionRepository, SavedSearchRepository};
+use super::{is_about_the_database, NoteRepository, NoteVersionRepository, SavedSearchRepository};
 use crate::chain::{beside, place_on, repair_chain, ChainItem, Revision};
 use crate::crypto::sealed::{new_token, SyncKeys};
 use crate::crypto::CryptoService;
@@ -155,7 +155,7 @@ impl OldRow {
 
 impl SealedSyncRepository<'_> {
     /// Have the notes that wait in a conflict ready for its end without a choice, in the transaction that forgets it.
-    /// What can't be read holds nobody back from that.
+    /// What can't be read holds nobody back from that, but a database that fails does.
     pub(super) fn part_open_conflicts(&self, key: &[u8; 32]) -> Result<()> {
         let notes = NoteRepository::new(self.conn);
         for (id, conflict) in SyncRepository::new(self.conn).open_conflicts()? {
@@ -164,6 +164,9 @@ impl SealedSyncRepository<'_> {
                 notes.put_beside(&id, &revision, conflict.server_content_hash.as_deref())?;
             }
             if let Err(e) = self.keep_untold_side(&id, &conflict, key) {
+                if is_about_the_database(&e) {
+                    return Err(e);
+                }
                 warn!("[Disconnect] The other side of the conflict of note {id} isn't in its history: {e:#}");
             }
         }
@@ -184,10 +187,14 @@ impl SealedSyncRepository<'_> {
             return Ok(());
         };
         // Beside a note that can't be read it's worth all the more
-        let note = notes.get(id, key).unwrap_or_else(|e| {
-            warn!("[Disconnect] Note {id} can't be read: {e:#}");
-            None
-        });
+        let note = match notes.get(id, key) {
+            Err(e) if is_about_the_database(&e) => return Err(e),
+            Err(e) => {
+                warn!("[Disconnect] Note {id} can't be read: {e:#}");
+                None
+            }
+            Ok(note) => note,
+        };
         if is_whole && note.is_some_and(|note| says_the_same_as_side(&note, &state)) {
             return Ok(());
         }

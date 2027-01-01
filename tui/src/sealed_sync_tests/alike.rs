@@ -771,6 +771,30 @@ fn a_disconnect_keeps_what_it_can_of_a_conflict_and_ends_whatever_it_cannot_read
     assert!(old.device.history(&id(1)).is_empty());
 }
 
+/// The person reads that it failed, so it must have. SQLite ends the transaction itself when the disk is full, and
+/// whatever came after that was stored on its own
+#[test]
+fn a_disconnect_that_the_disk_has_no_room_for_changes_nothing_and_works_the_next_time() {
+    let (old, _) = one_hash(By::Text, true);
+    let theirs = "theirs ".repeat(60_000);
+    let mut side = serde_json::to_value(old.device.conflict(&id(1)).unwrap()).unwrap();
+    side["serverContent"] = json!(old.encrypted(&theirs));
+    old.set_conflict(1, &side);
+
+    let conn = old.device.conn();
+    let pages: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0)).unwrap();
+    let limit = |pages: i64| conn.query_row(&format!("PRAGMA max_page_count = {pages}"), [], |row| row.get::<_, i64>(0)).unwrap();
+    limit(pages + 2);
+    let before = old.device.keep();
+    let error = SyncRepository::new(conn).clear_all(&old.device.key).unwrap_err();
+    assert!(old.device.keep() == before, "it's half done");
+    assert_eq!(error.downcast_ref::<rusqlite::Error>().and_then(|error| error.sqlite_error_code()), Some(rusqlite::ErrorCode::DiskFull), "{error:#}");
+
+    limit(1_000_000);
+    connect_again(&old.device);
+    assert!(old.device.history_texts(&id(1)).contains(&theirs));
+}
+
 /// What was chosen is remembered over a new connection as well
 #[test]
 fn the_other_side_that_was_chosen_is_kept_after_a_new_connection_too() {

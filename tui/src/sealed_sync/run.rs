@@ -18,7 +18,7 @@ use crate::crypto::CryptoService;
 use crate::repository::sealed::{HeldBackItem, ItemKind, SealedSyncRepository, UnverifiedItem};
 use crate::repository::attachment::AttachmentRepository;
 use crate::repository::sync::{AccountConnection, SyncRepository};
-use crate::repository::{atomically, NoteRepository, NoteVersionRepository, SavedSearchRepository};
+use crate::repository::{atomically, is_about_the_database, NoteRepository, NoteVersionRepository, SavedSearchRepository};
 use crate::sealed_client::{SealedClient, SealedSyncError, VaultRef};
 use crate::sealed_vault::{reason_to_stop, AccountVault, KeySent};
 use crate::ui::operations::sync::{SyncCancelled, SyncLink};
@@ -248,20 +248,6 @@ pub struct Run<'a> {
 }
 
 const NOT_STORED: &str = "notStored";
-
-fn is_about_the_database(error: &anyhow::Error) -> bool {
-    use rusqlite::ErrorCode as C;
-    error.chain().filter_map(|cause| cause.downcast_ref::<rusqlite::Error>()).any(|error| {
-        matches!(
-            error.sqlite_error_code(),
-            Some(
-                C::DatabaseBusy | C::DatabaseLocked | C::DiskFull | C::SystemIoFailure | C::CannotOpen | C::ReadOnly
-                    | C::OutOfMemory | C::DatabaseCorrupt | C::NotADatabase | C::PermissionDenied | C::OperationInterrupted
-                    | C::FileLockingProtocolFailed
-            )
-        )
-    })
-}
 
 /// Between two of these a sync only asks the server, or works with what it holds
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

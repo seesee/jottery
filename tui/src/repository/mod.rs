@@ -48,6 +48,22 @@ pub fn atomically<T>(conn: &Connection, work: impl FnOnce() -> Result<T>) -> Res
     Ok(done)
 }
 
+/// Whether an error says that something is wrong with the database, and not with what was to be read or stored. Within a
+/// transaction it has to be given back: SQLite may have ended that, and what is stored after it is stored on its own.
+pub fn is_about_the_database(error: &anyhow::Error) -> bool {
+    use rusqlite::ErrorCode as C;
+    error.chain().filter_map(|cause| cause.downcast_ref::<rusqlite::Error>()).any(|error| {
+        matches!(
+            error.sqlite_error_code(),
+            Some(
+                C::DatabaseBusy | C::DatabaseLocked | C::DiskFull | C::SystemIoFailure | C::CannotOpen | C::ReadOnly
+                    | C::OutOfMemory | C::DatabaseCorrupt | C::NotADatabase | C::PermissionDenied | C::OperationInterrupted
+                    | C::FileLockingProtocolFailed
+            )
+        )
+    })
+}
+
 #[cfg(test)]
 type AfterCommit = Box<dyn FnOnce(&Connection)>;
 
