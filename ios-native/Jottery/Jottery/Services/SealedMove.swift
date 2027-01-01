@@ -410,6 +410,8 @@ actor SealedMove {
         guard let userId = try read(SyncRepository.userId) else { throw Ended(.unknownUser) }
         self.userId = userId
         activeAt = now
+        // Of an earlier call, before the app was closed even
+        mayBeDone = try read(SyncRepository.isCommitSent)
     }
 
     /// Whatever ends a move, as what the person can be told.
@@ -510,11 +512,16 @@ actor SealedMove {
         let found = try await vault(client).readSituation()
         switch found.situation {
         case .committed: mayBeDone = true
-        case .needsUpgrade, .current: mayBeDone = false
+        case .needsUpgrade, .current: try nothingCameOfIt()
         // One that lets this device in no more, was put back, emptied or given another key can have committed all the same
         case .oldServer, .lowerGeneration, .needsKey, .serverEmpty, .newAccount: break
         }
         return found
+    }
+
+    private func nothingCameOfIt() throws {
+        if try read(SyncRepository.isCommitSent) { try write(SyncRepository.forgetCommit) }
+        mayBeDone = false
     }
 
     /// What the account has to be to this device. Anything else ends the move before it starts.
@@ -796,6 +803,7 @@ actor SealedMove {
                     do { return try await stopper.steady.commitMove(commit) } catch let error as SealedSyncError {
                         // Of any try: the server can have made it, and then not let this device in any more
                         mayBeDone = mayBeDone || error.mayHaveTakenEffect
+                        if !mayBeDone { try nothingCameOfIt() }
                         throw error
                     }
                 }

@@ -169,12 +169,15 @@ actor SyncService {
         return outcome.changes
     }
 
-    private func runSealed(pullsAll: Bool = false) async throws -> SealedSyncOutcome {
+    private func runSealed(
+        pullsAll: Bool = false, hasPulled: @escaping @Sendable (Int, Int) -> Void = { _, _ in }
+    ) async throws -> SealedSyncOutcome {
         guard let apiKey = await syncClient.apiKey else { throw SealedSyncStop.revoked }
         let endpoint = await syncClient.endpoint
         guard !isShutDown else { throw SealedSyncStop.locked }
         var surroundings = surroundings
         surroundings.hasStored = { [weak self] in await self?.handOver($0, hasNewConflicts: $1) }
+        surroundings.hasPulled = hasPulled
         let sync = try SealedSync(
             db: noteRepo.db, key: key, endpoint: endpoint, apiKey: apiKey,
             surroundings: surroundings, absentFiles: absentFiles
@@ -200,15 +203,19 @@ actor SyncService {
     /// Join the sealed account that this device is connected to, or go on with that. `password` is the one that
     /// the account's key is wrapped with. It needn't be this vault's: that stays as it is, and this device then
     /// remembers that the two differ. It isn't kept. If a sync is running, this does nothing and says so.
-    func join(password: String? = nil) async -> SealedJoinAnswer { await join(by: .password(password)) }
+    func join(password: String? = nil, watch: JoinWatch = JoinWatch()) async -> SealedJoinAnswer {
+        await join(by: .password(password), watch)
+    }
 
     /// Join with the key that this device has given the account: its first one, or that of a move. With this
     /// vault's `password`, the server is first given the key under that, if it has it under an earlier one of
     /// this device's. Without it, that is left to what the change of the password has stored, or the two are
     /// taken to differ: for a key whose password on the server nobody here knows.
-    func joinWithOwnKey(password: String? = nil) async -> SealedJoinAnswer { await join(by: .ownKey(password: password)) }
+    func joinWithOwnKey(password: String? = nil, watch: JoinWatch = JoinWatch()) async -> SealedJoinAnswer {
+        await join(by: .ownKey(password: password), watch)
+    }
 
-    private func join(by means: SealedJoiner.Means) async -> SealedJoinAnswer {
+    private func join(by means: SealedJoiner.Means, _ watch: JoinWatch) async -> SealedJoinAnswer {
         let isIn = { [syncRepo] in (try? syncRepo.isJoined()) == true }
         guard !isShutDown else { return .stopped(.sync(.locked), isIn: isIn(), sync: nil) }
         guard !isSyncing else { return .syncIsRunning(isIn: isIn()) }
@@ -218,10 +225,10 @@ actor SyncService {
         isSyncing = true
         lastError = nil
         defer { isSyncing = false }
-        return await joinInTurn(by: means)
+        return await joinInTurn(by: means, watch)
     }
 
-    private func joinInTurn(by means: SealedJoiner.Means) async -> SealedJoinAnswer {
+    private func joinInTurn(by means: SealedJoiner.Means, _ watch: JoinWatch = JoinWatch()) async -> SealedJoinAnswer {
         let isIn = { [syncRepo] in (try? syncRepo.isJoined()) == true }
         do {
             for tries in 1...Self.joinTries {
@@ -247,7 +254,8 @@ actor SyncService {
                         continue
                     }
                 }
-                let outcome = try await runSealed()
+                await watch.hasEntered()
+                let outcome = try await runSealed(hasPulled: watch.hasPulled)
                 if outcome.stop == .needsKey, tries < Self.joinTries { continue }
                 if outcome.stop == .needsKey {
                     let hasOwnKey = (try? await vault.readSituation()).flatMap(joiner.ownKey) != nil

@@ -155,6 +155,7 @@ struct SyncRepository: Sendable {
                     pull_cursor = NULL,
                     server_key_opened = 0,
                     server_key_seen = NULL,
+                    account_notes = NULL,
                     pending_wrapped_key = NULL
                 WHERE id = 1
             """, arguments: [userId])
@@ -176,6 +177,7 @@ struct SyncRepository: Sendable {
                     pull_cursor = NULL,
                     server_key_opened = 0,
                     server_key_seen = NULL,
+                    account_notes = NULL,
                     pending_wrapped_key = NULL
                 WHERE id = 1
             """)

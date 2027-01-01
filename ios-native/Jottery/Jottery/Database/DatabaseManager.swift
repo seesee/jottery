@@ -377,6 +377,8 @@ final class DatabaseManager: Sendable {
         // `lost_token`: the same, if the account had it before. It says so for as long as the two are equal.
         // `server_key_seen`: a digest of the last wrapped key on a server of version 1 that opened with this vault's
         // password. Null if that was before this column was there.
+        // `account_notes`: what the person has answered about the account, and what is said of its password
+        // (`AccountNotes`). Like the rest of its row it belongs to one connection.
         try db.execute(sql: """
             ALTER TABLE sealed_sync ADD COLUMN unrecorded INTEGER NOT NULL DEFAULT 0;
             ALTER TABLE sealed_sync ADD COLUMN key_updated_at TEXT;
@@ -391,6 +393,7 @@ final class DatabaseManager: Sendable {
             ALTER TABLE saved_searches ADD COLUMN lacked_token TEXT;
             ALTER TABLE notes ADD COLUMN lost_token TEXT;
             ALTER TABLE sync_metadata ADD COLUMN server_key_seen TEXT;
+            ALTER TABLE sync_metadata ADD COLUMN account_notes TEXT;
             """)
 
         // `sealed_accounts` outlives the connection to an account: it's what gives away a server that was
@@ -398,6 +401,7 @@ final class DatabaseManager: Sendable {
         // of it isn't known yet: an account's first key, or that of a move, with how far it has got.
         // Its `owed_key` is the same as above, for a password that was changed meanwhile, and its
         // `key_updated_at` the time of the last wrapped key on the server that this device had seen to open.
+        // `commit_sent`: the server was told to switch to it, and nothing has shown yet that it hasn't.
         // `sealed_move_items` says of everything in the account what became of it (`MoveItem`). Its `about` has
         // a title, so it's encrypted like the notes.
         try db.execute(sql: """
@@ -418,7 +422,8 @@ final class DatabaseManager: Sendable {
                 owed_key TEXT,
                 move_id TEXT,
                 cursor TEXT,
-                key_updated_at TEXT
+                key_updated_at TEXT,
+                commit_sent INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE sealed_move_items (
                 kind TEXT NOT NULL,

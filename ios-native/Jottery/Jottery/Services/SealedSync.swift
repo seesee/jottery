@@ -16,6 +16,8 @@ struct SealedSurroundings: Sendable {
     var passes: @Sendable (Moment) throws -> Void = { _ in }
     /// Save what is typed and not yet saved, so that it counts when the rules decide.
     var saveUnsavedText: @Sendable () async -> Void = {}
+    /// Told of each page that a pull has stored: how much is in it, and how much is still to come.
+    var hasPulled: @Sendable (_ items: Int, _ remaining: Int) -> Void = { _, _ in }
     /// Told what has been stored since the last time.
     var hasStored: @Sendable (SyncChanges, _ hasNewConflicts: Bool) async -> Void = { _, _ in }
 }

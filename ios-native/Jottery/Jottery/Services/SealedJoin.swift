@@ -27,6 +27,36 @@ enum SealedJoinAnswer: Sendable {
     case stopped(SealedJoinStop, isIn: Bool, sync: SealedSyncOutcome?)
 }
 
+extension SealedJoinAnswer {
+    var isIn: Bool {
+        switch self {
+        case .joined: true
+        case .needsPassword(_, let isIn), .wrongPassword(_, let isIn), .syncIsRunning(let isIn), .stopped(_, let isIn, _): isIn
+        }
+    }
+
+    /// This device has the account's key of now, and so needs nobody any more: the next sync goes on with what is left.
+    /// `isIn` alone can be by a key that the account had before.
+    var isInNow: Bool {
+        guard case .stopped(.sync(let stop), true, .some) = self else {
+            if case .joined = self { return true }
+            return false
+        }
+        return switch stop {
+        case .needsKey, .moving, .lowerGeneration, .serverEmpty, .needsUpgrade, .oldServer, .left: false
+        default: true
+        }
+    }
+}
+
+/// Told how far a joining is. Once the password was right, what is left takes as long as the account is large.
+struct JoinWatch: Sendable {
+    /// This device has the key. It can come again, if the account is given another one meanwhile.
+    var hasEntered: @Sendable () async -> Void = {}
+    /// As `SealedSurroundings.hasPulled`.
+    var hasPulled: @Sendable (_ items: Int, _ remaining: Int) -> Void = { _, _ in }
+}
+
 enum SealedJoinStop: Error, Sendable {
     /// The account, the connection or this device, as for any sync.
     case sync(SealedSyncStop)

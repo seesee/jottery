@@ -33,6 +33,7 @@ extension SealedSync {
             hasMore = page.hasMore
             try await store(page, isLastOfAll: isWhole && !page.hasMore)
             cursor = page.nextCursor
+            store.surroundings.hasPulled(page.items.count, page.remaining)
             await tell()
         }
     }

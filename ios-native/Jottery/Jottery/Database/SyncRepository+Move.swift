@@ -15,6 +15,9 @@ struct MoveRecord: Equatable, Sendable {
     let taken: Int
     /// What couldn't be converted, as far as it has got.
     let cannotConvert: Int
+    /// The server was told to switch, and nobody has seen since that it hasn't. Nothing may be said then as if the
+    /// account were as before.
+    let isCommitSent: Bool
 }
 
 /// What became of one item or file of the account.
@@ -111,12 +114,12 @@ extension SyncRepository {
     /// Nil if there's none, or only a first key.
     func moveRecord() throws -> MoveRecord? {
         try db.dbPool.read { db in
-            guard let row = try Row.fetchOne(db, sql: "SELECT purpose, move_id, generation FROM sealed_move WHERE move_id IS NOT NULL"),
+            guard let row = try Row.fetchOne(db, sql: "SELECT purpose, move_id, generation, commit_sent FROM sealed_move WHERE move_id IS NOT NULL"),
                   let purpose = PendingKey.Purpose(rawValue: row["purpose"]) else { return nil }
             func count(_ state: MoveItem.State) throws -> Int { try MoveItem.filter(Column("state") == state.rawValue).fetchCount(db) }
             return MoveRecord(
                 purpose: purpose, moveId: row["move_id"], generation: row["generation"], taken: try count(.taken),
-                cannotConvert: try count(.cannotConvert)
+                cannotConvert: try count(.cannotConvert), isCommitSent: row["commit_sent"]
             )
         }
     }
@@ -192,9 +195,16 @@ extension SyncRepository {
             guard let owed = try owedPendingKey(in: db), owed.isSame(as: wrapped) else { return false }
             try made(wrapped, in: db)
         }
-        try db.execute(sql: "UPDATE sealed_move SET key_updated_at = ?", arguments: [time])
+        try db.execute(sql: "UPDATE sealed_move SET key_updated_at = ?, commit_sent = 1", arguments: [time])
         return true
     }
+
+    static func isCommitSent(in db: Database) throws -> Bool {
+        try Bool.fetchOne(db, sql: "SELECT commit_sent FROM sealed_move") == true
+    }
+
+    /// The server has refused the commit, or the account was seen as it was before.
+    static func forgetCommit(in db: Database) throws { try db.execute(sql: "UPDATE sealed_move SET commit_sent = 0") }
 
     private static func made(_ wrapped: String, in db: Database) throws {
         let made = MadeKeys(stored: try String.fetchOne(db, sql: "SELECT made_keys FROM sealed_move"))

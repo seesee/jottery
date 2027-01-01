@@ -301,6 +301,49 @@ struct SealedVaultService: Sendable {
         highest > generation ? highest + 1 : max(generation, 1)
     }
 
+    // MARK: - The password of the server's key
+
+    enum KeyStanding: Equatable, Sendable {
+        /// It opens with this vault's password.
+        case inStep
+        /// It doesn't. `isDamaged`: nor with any other.
+        case differs(isDamaged: Bool)
+    }
+
+    /// Find out whether the server's key opens with this vault's password, which only whoever has that at hand can, such
+    /// as an unlock, and remember it. `lock` is the vault's that it opened. What is owed is sent first, and a server that
+    /// was put back to an older key of this device's own is given it under this password again. Throws as `sendOwedKey`,
+    /// and a `SealedSyncStop` if the account isn't the one that this device has joined.
+    func checkPassword(_ password: String, lock: EncryptionMetadata) async throws -> KeyStanding {
+        _ = try await sendOwedKey(password: password)
+        for _ in 1...2 {
+            let standing = try await readSituation()
+            guard standing.situation == .current, let account = standing.vault, let there = account.key else {
+                throw SealedSyncStop(standing.situation)
+            }
+            var isDamaged = false
+            do {
+                _ = try await openSyncKey(of: account, password: password, lock: lock)
+                return .inStep
+            } catch SealedDataError.wrongPassword {
+            } catch is SealedDataError { isDamaged = true }
+
+            if try read(SyncRepository.madeKeys).contains(there.wrapped) {
+                do {
+                    if try await rewrapSyncKey(password: password, lock: lock, over: .written(at: there.updatedAt)) == .sent { return .inStep }
+                    continue
+                } catch SealedDataError.unsupportedKey {} // this device's own can't be read, so there's nothing to give
+            }
+            try write { db in
+                guard try SyncRepository.hasLock(lock, in: db), try SyncRepository.owedKey(in: db) == nil,
+                      try SyncRepository.keyUpdatedAt(in: db) == there.updatedAt, try SyncRepository.keyMark(in: db) == nil else { return }
+                try SyncRepository.setKeyMark(.changedElsewhere, in: db)
+            }
+            return .differs(isDamaged: isDamaged)
+        }
+        return .differs(isDamaged: false)
+    }
+
     // MARK: - The key under another password
 
     enum KeySending: Equatable, Sendable {

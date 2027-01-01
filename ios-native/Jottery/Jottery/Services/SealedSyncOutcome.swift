@@ -47,6 +47,18 @@ enum SealedSyncStop: Error, Equatable, Sendable {
 }
 
 extension SealedSyncStop {
+    /// What an account that isn't as this device joined it is to a sync. That of one that is as it was makes no sense.
+    init(_ situation: SealedJoinRules.Situation) {
+        self = switch situation {
+        case .oldServer: .oldServer
+        case .lowerGeneration: .lowerGeneration
+        case .needsUpgrade: .needsUpgrade
+        case .serverEmpty, .newAccount: .serverEmpty
+        case .committed, .needsKey: .needsKey
+        case .current: .unreadableReply
+        }
+    }
+
     /// Nil for an error that isn't known, which is a fault of this client's.
     init?(_ error: any Error) {
         if let stop = error as? SealedSyncStop {

@@ -75,7 +75,8 @@ struct MadeKeys: Sendable, Equatable {
 
 /// Why the server's wrapped key doesn't open with the password of this vault. It's kept until it does.
 enum KeyMark: String, Sendable {
-    /// It was wrapped with another password, on another device. New devices need that one.
+    /// What is there isn't this device's. Mostly it was wrapped with another password, on another device, which new
+    /// devices then need. What the person is told of it is in `AccountNotes`.
     case changedElsewhere
     /// This device's own copy of the key can't be read, so it couldn't be wrapped with a new password. No
     /// other device has anything to do with it.

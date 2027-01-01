@@ -229,7 +229,8 @@ struct SealedMoveStopTests {
                 let said = await Self.runs(purpose, one, takingOver: takingOver).said
                 seen.insert(said)
                 guard !said.hasPrefix("done: joined") else { return }
-                #expect(said == "stopped: needsKey", "point \(point)")
+                // Its own commit can have been under way as it was closed, which nobody will ever know
+                #expect(["stopped: needsKey", "stopped: needsKey, may be done"].contains(said), "point \(point)")
                 guard case .joined(_, passwordDiffers: false) = await one.service.join(password: Quick.password) else {
                     Issue.record("point \(point): it doesn't join")
                     return
