@@ -75,6 +75,30 @@ struct SyncedAccountTests {
         #expect(app.state.notes.map(\.content) == ["from the account"])
     }
 
+    @Test("What is being typed in an open note is still there after the account's notes have come, and after an upgrade", arguments: [true, false])
+    func theOpenNote(isUpgrade: Bool) async throws {
+        let app = try await app(isUpgrade ? .toUpgrade() : .outside())
+        let id = try app.device.note("mine")
+        try await app.state.loadNotes()
+        app.state.selectedNoteId = id
+        let editor = await openEditor(nil, in: app.state)
+        try await editor.typeText("typed ")
+        if isUpgrade {
+            await app.account.look()
+            _ = await app.account.startMove(.upgrade, password: Quick.password)
+            await app.isIdle()
+            #expect(app.account.moveSaid == "done")
+        } else {
+            #expect(await app.account.followUp(password: Quick.password))
+        }
+        #expect(app.state.notes.count > 1 && app.state.selectedNoteId == id)
+        #expect(editor.shownText?.contains("typed ") == true)
+        try await editor.typeText("more ")
+        await editor.leave()
+        for part in ["mine", "typed ", "more "] { #expect(try app.device.text(id)?.contains(part) == true) }
+        #expect(app.state.pendingConflicts.isEmpty)
+    }
+
     @Test("Another password of the account is asked for, a wrong one is called wrong, and the difference stays on show")
     func joiningWithAnother() async throws {
         let app = try await app(.outside(account: Quick.nextPassword))

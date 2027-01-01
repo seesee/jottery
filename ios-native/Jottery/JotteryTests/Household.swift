@@ -1306,6 +1306,11 @@ final class Household: @unchecked Sendable {
             for member in members {
                 for id in try conflicts(member) {
                     isSettled = false
+                    // The sync after the one before can have ended it, if both sides were the same by then
+                    guard try conflicts(member).contains(id) else {
+                        Self.count("a conflict that a sync has ended")
+                        continue
+                    }
                     try await settle(id, member)
                     try await sync(member, .good)
                 }
@@ -1483,7 +1488,9 @@ final class Household: @unchecked Sendable {
             var unseen = (states[purge.name] ?? [:]).values.reduce(into: Set<String>()) { $0.formUnion($1) }.subtracting(purge.seen)
             // The dates decide, and being put in the bin before that is no reason for it to come back
             if purge.date != nil { unseen = unseen.filter { !$0.hasSuffix(Self.binned) } }
-            if unseen.isEmpty, !purge.unsentElsewhere.isDisjoint(with: chain) {
+            // By row 17 it was put on top of the deletion, whose token is in its chain then, and not its own
+            let isOnTop = !purge.unsentElsewhere.isEmpty && purge.chain?.first.map(chain.dropFirst().contains) == true
+            if unseen.isEmpty, isOnTop || !purge.unsentElsewhere.isDisjoint(with: chain) {
                 Self.count("allowed: back from a device that held it as unsent when it was deleted")
                 return nil
             }

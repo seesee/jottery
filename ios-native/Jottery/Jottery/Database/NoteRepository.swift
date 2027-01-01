@@ -931,7 +931,7 @@ struct NoteRepository: Sendable {
     private static func lastChange(deletedAt: String?, modifiedAt: String?) -> String {
         let now = Date()
         guard let last = [deletedAt, modifiedAt].compactMap({ $0.flatMap(Date.init(iso8601:)) }).max() else { return now.iso8601 }
-        // And a half, as the text is cut off and not rounded
+        // And a half, so that it's later whether the text is rounded or cut off
         return min(last.addingTimeInterval(0.0015), now).iso8601
     }
 

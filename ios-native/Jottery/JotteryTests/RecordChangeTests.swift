@@ -241,9 +241,13 @@ struct UnjoinedChangeTests {
 
         #expect(try vault.notes.purgeOldDeletedNotes(olderThan: 0) == (start == .unsent ? 0 : 1))
 
-        #expect(try vault.sync.deletions() == (start == .unsent ? [] : [
-            DeletionRecord(kind: "note", id: noteId, deletedAt: "2026-01-05T00:00:00.000Z"),
-        ]))
+        let deletions = try vault.sync.deletions()
+        #expect(deletions.map(\.id) == (start == .unsent ? [] : [noteId]))
+        // A moment after the note's last change, or the server wouldn't take it
+        for deletion in deletions {
+            #expect(deletion == DeletionRecord(kind: "note", id: noteId, deletedAt: deletion.deletedAt))
+            #expect(deletion.deletedAt > "2026-01-05T00:00:00.000Z" && deletion.deletedAt < "2026-01-05T00:00:00.010Z")
+        }
     }
 
     /// As when a backup is restored: no server had it, and nothing says it's unsent.
