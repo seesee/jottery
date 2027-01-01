@@ -38,6 +38,8 @@ impl Household {
     pub fn check_agreement(self: &std::rc::Rc<Self>) {
         let sent = self.sent();
         let homes = self.homes();
+        let back: Vec<&String> = sent.notes.iter().filter(|(_, note)| self.comebacks.borrow().is_brought_back(note)).map(|(id, _)| id).collect();
+        assert!(back.is_empty(), "deleted for good, and back: {back:?}");
         let mut lacking: Vec<&Rc<Home>> = Vec::new();
         for home in &homes {
             self.check_notes(home, &sent);
@@ -166,12 +168,16 @@ impl Household {
                     missing.insert(file.clone());
                 }
                 if !device.note(note).deleted_elsewhere {
-                    let unsent = files.intersection(&held).find(|file| !there.contains(*file));
+                    // Nor is a version sent that stays on this device, as some of version 1's do
+                    let is_kept_apart = |file: &String| !its_own.contains(file) && device.history(note).iter()
+                        .filter(|version| version.attachments.iter().any(|named| named.id == *file)).all(|version| version.is_device_only());
+                    let unsent = files.intersection(&held).find(|file| !there.contains(*file) && !is_kept_apart(file));
                     assert_eq!(unsent, None, "{} has this of {note}, and the server doesn't", home.name);
                 }
             }
             let named: BTreeSet<String> = named.into_values().flatten().collect();
-            let nameless: Vec<&String> = held.difference(&named).collect();
+            let of_before = home.files_of_before.borrow();
+            let nameless: Vec<&String> = held.difference(&named).filter(|file| !of_before.contains(*file)).collect();
             assert!(nameless.is_empty(), "{} keeps {nameless:?}, which nothing names", home.name);
         }
         let checked = self.texts.borrow_mut().check(&somewhere, &in_histories, &missing);

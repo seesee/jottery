@@ -4,7 +4,8 @@
 //! somewhere, but for what `texts` names and counts (`agree` has the checks).
 //!
 //! `RANDOM_SEEDS=from-to cargo test random_seeds -- --nocapture` runs others, and says what was
-//! done and allowed.
+//! done and allowed. With `RANDOM_JOINING=1` too, those of an account that was synced with version 1
+//! until somebody moved it.
 
 mod acts;
 mod agree;
@@ -47,10 +48,11 @@ impl Drop for Telling {
     }
 }
 
-fn runs(seeds: std::ops::Range<u64>) -> Counts {
+/// `is_old`: the devices join an account that they have synced with version 1
+fn runs(seeds: std::ops::Range<u64>, is_old: bool) -> Counts {
     let mut counts = Counts::new();
     for seed in seeds {
-        let Telling(household) = &Telling(Household::new(seed));
+        let Telling(household) = &Telling(Household::new(seed, is_old));
         for _ in 0..ACTS {
             household.go_on();
         }
@@ -64,19 +66,26 @@ fn runs(seeds: std::ops::Range<u64>) -> Counts {
 
 /// Those of the suite, in parts that run beside each other
 macro_rules! seeds {
-    ($($name:ident: $from:literal),*) => {
+    ($is_old:literal, $($name:ident: $from:literal),*) => {
         $(#[test]
         fn $name() {
-            runs($from..$from + 25);
+            runs($from..$from + 25, $is_old);
         })*
     };
 }
 
 seeds! {
+    false,
     devices_at_random_agree_in_the_end_1: 0, devices_at_random_agree_in_the_end_2: 25,
     devices_at_random_agree_in_the_end_3: 50, devices_at_random_agree_in_the_end_4: 75,
     devices_at_random_agree_in_the_end_5: 100, devices_at_random_agree_in_the_end_6: 125,
     devices_at_random_agree_in_the_end_7: 150, devices_at_random_agree_in_the_end_8: 175
+}
+
+seeds! {
+    true,
+    devices_that_join_at_random_agree_in_the_end_1: 0, devices_that_join_at_random_agree_in_the_end_2: 25,
+    devices_that_join_at_random_agree_in_the_end_3: 50, devices_that_join_at_random_agree_in_the_end_4: 75
 }
 
 /// Goes on after a seed that fails, and names all of those in the end.
@@ -85,9 +94,10 @@ fn random_seeds() {
     let Ok(asked) = std::env::var("RANDOM_SEEDS") else { return };
     let (from, to) = asked.split_once('-').expect("RANDOM_SEEDS is from-to");
     let (from, to): (u64, u64) = (from.parse().unwrap(), to.parse().unwrap());
+    let is_old = std::env::var("RANDOM_JOINING").is_ok();
     let (mut counts, mut failed) = (Counts::new(), Vec::new());
     for seed in from..to {
-        match std::panic::catch_unwind(|| runs(seed..seed + 1)) {
+        match std::panic::catch_unwind(|| runs(seed..seed + 1, is_old)) {
             Ok(more) => more.into_iter().for_each(|(what, count)| *counts.entry(what).or_default() += count),
             Err(_) => failed.push(seed),
         }

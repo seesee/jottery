@@ -263,6 +263,9 @@ impl Household {
         let Some(note) = self.pick(&self.listed(home, |note| !note.locked)) else { return };
         self.say(format!("{} {} {}", home.name, if note.deleted { "restores" } else { "bins" }, note.id));
         home.device.act(|vault| if note.deleted { vault.press(&note.id, 'r') } else { bin(vault, &note.id) });
+        if !home.has_joined() {
+            self.comebacks.borrow_mut().is_wanted(&note.id); // Its hash doesn't say so
+        }
     }
 
     fn delete_for_good(self: &Rc<Self>, home: &Rc<Home>) {
@@ -276,7 +279,9 @@ impl Household {
             let Some(note) = self.pick(&self.listed(home, |note| !note.locked)) else { return };
             home.device.act(|vault| bin(vault, &note.id));
         }
-        let binned: Vec<String> = self.listed(home, |note| note.deleted).into_iter().map(|note| note.id).collect();
+        let binned = self.listed(home, |note| note.deleted);
+        self.comebacks.borrow_mut().are_deleted(home, &binned);
+        let binned: Vec<String> = binned.into_iter().map(|note| note.id).collect();
         let is_emptied = self.throw(4) > 0;
         self.say(format!("{} {} {binned:?}", home.name, if is_emptied { "empties the bin of" } else { "has had for 30 days" }));
         self.see_what_goes(home, |vault| {
@@ -366,6 +371,7 @@ impl Household {
         if let Some(saved) = self.pick(&backups).filter(|_| self.throw(2) == 0) {
             let before = home.texts();
             self.say(format!("{} restores a backup", home.name));
+            self.comebacks.borrow_mut().forget_deletions(home);
             self.count("backups restored");
             restore(home, &saved);
             notes::load_notes(&mut home.device.vault.borrow_mut().app).unwrap();

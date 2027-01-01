@@ -5,9 +5,13 @@
 //!   those that it doesn't have then, until the full pull;
 //! - a version that whoever brings the note back doesn't have stays with the devices that do.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::{DateTime, Utc};
 
 use super::household::{Home, Household};
+use crate::models::Note;
+use crate::sealed_body::NoteBody;
 
 /// The name of a device, and a version
 type OnDevice = (String, String);
@@ -16,11 +20,39 @@ type OnDevice = (String, String);
 pub struct ComeBacks {
     /// Notes that were deleted for good at some time, wherever
     pub ever_gone: BTreeSet<String>,
+    /// All that a note had been, as far as the device knew that deleted it for good, and when. As
+    /// that it may not be back
+    deleted_as: BTreeMap<String, (BTreeSet<String>, DateTime<Utc>)>,
     lacked: BTreeSet<OnDevice>,
     alone: BTreeSet<OnDevice>,
 }
 
 impl ComeBacks {
+    pub fn are_deleted(&mut self, home: &Home, notes: &[Note]) {
+        for note in notes {
+            let chain = note.hash_chain.iter().flatten().chain(&note.content_hash).cloned().collect();
+            self.deleted_as.insert(note.id.clone(), (chain, home.device.clock.get().max(Utc::now())));
+        }
+    }
+
+    /// The user wants it all the same.
+    pub fn is_wanted(&mut self, note: &str) {
+        self.deleted_as.remove(note);
+    }
+
+    /// The deletions that only this device knows of go with it, or a backup brings their notes back.
+    pub fn forget_deletions(&mut self, home: &Home) {
+        let waiting: BTreeSet<String> = home.device.conn().prepare("SELECT id FROM note_deletions WHERE synced = 0").unwrap()
+            .query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
+        self.deleted_as.retain(|note, _| !waiting.contains(note));
+    }
+
+    /// Whether a note that the server has is one that somebody deleted for good, and that nobody has
+    /// changed since, nor taken out of the bin
+    pub fn is_brought_back(&self, note: &NoteBody) -> bool {
+        self.deleted_as.get(&note.id).is_some_and(|(chain, at)| !note.deleted && chain.contains(&note.content_hash) && note.modified_at <= *at)
+    }
+
     pub fn may_lack(&self, home: &Home, version: &str) -> bool {
         self.lacked.contains(&(home.name.clone(), version.to_string()))
     }

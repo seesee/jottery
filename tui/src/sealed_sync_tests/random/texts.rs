@@ -22,6 +22,8 @@ pub enum Gone {
     DeletedUnseen,
     /// It was on no other device and not on the server, and the device was lost
     OnlyOnLostDevice,
+    /// It was nowhere any more when the account was moved
+    LostBefore,
 }
 
 /// Why a file is nowhere though something names it: 25(e)
@@ -73,6 +75,12 @@ impl Texts {
         for text in texts {
             self.history_gone.entry(text).or_insert(gone);
         }
+    }
+
+    /// Whatever isn't among these went while the account was synced with version 1.
+    pub fn was_lost_before(&mut self, somewhere: &BTreeSet<u32>, in_histories: &BTreeSet<InHistory>) {
+        self.allow(self.typed.difference(somewhere).copied().collect::<Vec<_>>(), Gone::LostBefore);
+        self.allow_in_history(self.in_history.difference(in_histories).cloned().collect::<Vec<_>>(), Gone::LostBefore);
     }
 
     pub fn allow_files(&mut self, files: impl IntoIterator<Item = String>, gone: FileGone) {
