@@ -228,8 +228,9 @@ final class RawDrawingPage: NSObject, WKScriptMessageHandler {
         let url = try #require(DrawingCanvasView.bundleURL)
         page.host.webView.loadFileURL(url, allowingReadAccessTo: url)
         await waitUntil { page.messages == [.ready] }
-        await page.host.canMakePictures()
+        // Before the wait, or what the page says by itself meanwhile would never be noticed
         page.messages = []
+        await page.host.canMakePictures()
         return page
     }
 
