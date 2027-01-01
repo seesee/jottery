@@ -30,7 +30,11 @@ import AccountDialogs from './AccountDialogs.svelte';
 import AccountNotice from './AccountNotice.svelte';
 
 let views: ReturnType<typeof mount>[] = [];
+/** The offer of the upgrade asks the server for a number beside everything else. Left alone it would outlive a short test, and ask a real one */
+let counting: Promise<unknown> = Promise.resolve();
 beforeEach(async () => {
+  const count = syncAccount.countServerNotes;
+  vi.spyOn(syncAccount, 'countServerNotes').mockImplementation(() => { const number = count(); counting = number; return number; });
   addMessages('en-GB', enGB);
   await locale.set('en-GB');
   quickPasswords();
@@ -45,6 +49,7 @@ afterEach(async () => {
   document.body.replaceChildren();
   forgetMove();
   await whenIdle();
+  await counting;
   forgetAccount();
   forgetScreens();
   notes.set([]);
