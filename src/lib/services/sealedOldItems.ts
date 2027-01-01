@@ -15,7 +15,7 @@
 import type { ConflictData, DeletionRecord, Note, SavedSearch } from '../types';
 import { asTimestampString } from '../utils/timestamps';
 import { apartFrom, storedTokens } from './chain';
-import { isServersWhole } from './conflictService';
+import { conflictState, isServersWhole } from './conflictService';
 import { STORES } from './db';
 import { isOnlyBinned } from './noteRepository';
 import { isToken, type DeletionBody, type NoteBody, type SearchBody } from './sealedBody';
@@ -61,8 +61,11 @@ async function preparedMarks(run: SealedRun, kind: 'note' | 'search', item: Note
 
 /** Give every unsent note and search a token that nothing else has: its hash may not have moved with the change */
 export async function prepare(run: SealedRun): Promise<void> {
-  await changeEach(run, await noteIdsOf(run), noteIn, async ({ note, state }) => {
+  await changeEach(run, await noteIdsOf(run), noteIn, async ({ note, state: stored }) => {
     if (!note) return undefined;
+    // One that was open as this device was disconnected is open again, and goes the way of any from before
+    const left = isInConflict(stored) || !isChanged(note) ? undefined : stored?.leftConflict;
+    const state = stored && left ? { ...stored, ...conflictState(note.id, left) } : stored;
     const conflict = isInConflict(state) ? state?.conflictData : undefined;
     const marks = await preparedMarks(run, 'note', note, isChanged(note, state), acceptedTokenOf(note, state), conflict);
     const theirs = conflict?.serverContentHash;
@@ -75,6 +78,7 @@ export async function prepare(run: SealedRun): Promise<void> {
     return {
       write: async tx => {
         await putNote(tx, { ...note, ...marks, onlyBinned, deletionHeld: isHeld || undefined });
+        if (left) await updateNoteStateIn(tx, note.id, conflictState(note.id, left));
         if (tokenOfTwo) await updateNoteStateIn(tx, note.id, { tokenOfTwo });
       },
     };

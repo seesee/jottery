@@ -956,7 +956,7 @@ class SyncService {
       const otherSide = pushedNote ? await serverCopyForHistory(pushedNote, conflicts.get(item.id), masterKey, false) : [];
 
       await noteRepository.amendWithSyncState(item.id, async (note, syncState, tx) => {
-        const settled = { lastSyncStatus: 'synced' as const, errorMessage: undefined, conflictData: undefined };
+        const settled = { lastSyncStatus: 'synced' as const, errorMessage: undefined, conflictData: undefined, leftConflict: undefined };
         const pushed = pushedNotes.get(item.id);
         const unchanged = this.isUnchangedSincePush(note, pushed);
         // Another tab can have pushed a later save meanwhile and had it refused, which

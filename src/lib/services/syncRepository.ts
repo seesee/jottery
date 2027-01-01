@@ -220,7 +220,26 @@ export async function updateNoteStateIn(
     serverVersion: 1,
     lastSyncStatus: 'pending' as const,
   };
-  await store.put({ ...current, ...metadata }, `note:${noteId}`);
+  const isDealtWith = metadata.lastSyncStatus !== undefined && current.leftConflict !== undefined;
+  await store.put({ ...current, ...(isDealtWith && { leftConflict: undefined }), ...metadata }, `note:${noteId}`);
+}
+
+/**
+ * What stays of a note's sync state as this device is disconnected: what its tokens prove nothing
+ * of (`tokenOfTwo`, `leftConflict`). Undefined if there is no such thing, as with nearly every note.
+ */
+function leftOf(note: Note, row: NoteSyncMetadata): NoteSyncMetadata | undefined {
+  const waiting = isInConflict(row) ? row.conflictData : undefined;
+  const theirs = waiting?.serverContentHash;
+  const isOfTwo = !!theirs && [row.tokenOfTwo, note.contentHash, ...storedTokens(note.hashChain)].includes(theirs);
+  // The next account needn't have that side
+  const leftConflict = waiting && isOfTwo ? { ...waiting, serverAcceptedHash: acceptedTokenOf(note, row) }
+    : waiting ? undefined : row.leftConflict;
+  if (!leftConflict && !row.tokenOfTwo) return undefined;
+  return {
+    noteId: row.noteId, syncedAt: row.syncedAt, syncHash: '', serverVersion: 1,
+    lastSyncStatus: leftConflict ? 'pending' : row.lastSyncStatus, leftConflict, tokenOfTwo: row.tokenOfTwo,
+  };
 }
 
 /** The stores that hold facts about one account, and the notes, which some of those are about */
@@ -545,17 +564,23 @@ class IndexedDBSyncRepository {
   /**
    * Clear all sync metadata (for reset/re-registration), and leave the sealed account. Notes
    * in a conflict are marked unsent, so that the next account or connection is offered them
-   * and can't replace them.
+   * and can't replace them. Of some, `leftOf` says what has to be known once it joins again.
    */
   async clearAll(): Promise<void> {
     await writeTogether(ACCOUNT_STORES, async tx => {
       const notes = tx.objectStore(STORES.NOTES);
-      const rows = await tx.objectStore(STORES.SYNC_METADATA).getAll() as NoteSyncMetadata[];
-      for (const row of rows.filter(isInConflict)) {
+      const states = tx.objectStore(STORES.SYNC_METADATA);
+      const left: NoteSyncMetadata[] = [];
+      for (const row of await states.getAll() as NoteSyncMetadata[]) {
+        if (!isInConflict(row) && !row.leftConflict && !row.tokenOfTwo) continue;
         const note = await notes.get(row.noteId);
-        if (note) await notes.put(standingAlone(note, row));
+        if (!note) continue;
+        const stays = leftOf(note, row);
+        if (stays) left.push(stays);
+        if (isInConflict(row)) await notes.put(standingAlone(note, row));
       }
-      await tx.objectStore(STORES.SYNC_METADATA).clear();
+      await states.clear();
+      for (const row of left) await states.put(row, `note:${row.noteId}`);
       await leaveIn(tx);
     });
   }

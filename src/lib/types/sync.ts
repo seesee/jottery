@@ -63,9 +63,16 @@ export interface NoteSyncMetadata {
    * The token that once stood for both sides of a conflict, which is why this side got another.
    * It proves nothing of the other side then (docs/sync-rules-fixture.json, casesOfReplacedSide).
    * It isn't in `conflictData`, as joining ends a conflict and may raise it again, and it
-   * stays after the person's choice.
+   * stays after the person's choice and after a disconnect.
    */
   tokenOfTwo?: string;
+  /**
+   * A conflict that was open as this device was disconnected, and whose other side's token stands
+   * for this side too, or is in its chain. Without it, joining would take the note for one that is
+   * built on the other side. Joining opens it again. Whatever sets the status before that, such as
+   * a sync by version 1, has dealt with the note, and this goes.
+   */
+  leftConflict?: ConflictData;
   /** Attachments of this note the server already has, so their blobs needn't be sent again */
   uploadedAttachmentIds?: string[];
   /**
