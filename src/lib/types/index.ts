@@ -88,6 +88,8 @@ export type {
   AuthRegisterResponse,
   ConflictData,
   InboxItem,
+  AccountNotes,
+  PasswordCase,
 } from './sync';
 
 // Editor types (component refs and third-party library interfaces)

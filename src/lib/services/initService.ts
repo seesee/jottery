@@ -28,6 +28,7 @@ import { syncService } from './syncService';
 import { passwordUnlocksVault } from './vaultPassword';
 import { pendingSyncSetup, restrictConnections, serverToAllow } from './cspService';
 import { searchService } from './searchService';
+import { followUnlock } from './unlockFollowUp';
 import { AccountKeyExistsError, AccountKeyUnreadableError, ApplicationLockedError, LocalNotesOrphanedError, ValidationError } from '../errors';
 import { isNotesPasswordLongEnough, MIN_NOTES_PASSWORD_LENGTH } from '../utils/passwordRules';
 import { toast } from '../utils/toast.svelte';
@@ -207,7 +208,7 @@ export async function unlock(password: string): Promise<void> {
 
   // Make sure other devices can onboard: the server needs a copy of the key.
   // Runs in the background so a slow or offline server never delays unlock.
-  void ensureServerWrappedKey(password);
+  void followUnlock(password).then(isSeenTo => isSeenTo ? undefined : ensureServerWrappedKey(password));
 
   noteService.purgeOldDeletedNotes().catch(error => {
     console.warn('[Unlock] Could not empty old notes from the recycle bin:', error);

@@ -69,13 +69,32 @@ export interface SealedProblems {
   unverified: UnverifiedItem[];
   /** Items and files of this device that the server doesn't take */
   heldBack: HeldBackItem[];
+  /** How many more there are that can't be listed. 0 until a sync has said so */
+  more?: number;
 }
 
 export const sealedProblems = writable<SealedProblems>({ unverified: [], heldBack: [] });
 
+/** Notes that the server had and then lost, as far as a sync has found since the vault was unlocked. A sync tells each once */
+export const lostNotes = writable<string[]>([]);
+
+export function reportLostNotes(noteIds: string[]): void {
+  if (noteIds.length > 0) lostNotes.update(known => [...new Set([...known, ...noteIds])]);
+}
+
+/** How many things aren't in step, each once however many lists it is in */
+export const outOfStep = derived([sealedProblems, serverMissingAttachments, lostNotes], ([{ unverified, heldBack, more = 0 }, missing, lost]) => {
+  const names = new Set([...unverified, ...heldBack].map(({ kind, id }) => `${kind} ${id}`));
+  for (const { attachmentIds } of missing) for (const id of attachmentIds) names.add(`file ${id}`);
+  for (const id of lost) names.add(`note ${id}`);
+  return names.size + more;
+});
+
 /** Nothing for a device that hasn't joined, as it has no such records */
 export async function loadSealedProblems(): Promise<void> {
-  sealedProblems.set({ unverified: await syncRepository.getUnverified(), heldBack: await syncRepository.getHeldBack() });
+  const unverified = await syncRepository.getUnverified();
+  const heldBack = await syncRepository.getHeldBack();
+  sealedProblems.update(({ more }) => ({ unverified, heldBack, ...(more !== undefined && { more }) }));
 }
 
 const REJECTED_KINDS: Record<UnverifiedItem['kind'], RejectedRecordKind> = {
@@ -133,6 +152,7 @@ export function resetVaultHealth(): void {
   serverMissingAttachments.set([]);
   rejectedRemoteRecords.set([]);
   sealedProblems.set({ unverified: [], heldBack: [] });
+  lostNotes.set([]);
 }
 
 /**

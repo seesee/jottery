@@ -32,10 +32,10 @@ import { deleteUnreferencedAttachments } from './storageCleanupService';
 import { serverCopyForHistory, storeConflict } from './conflictService';
 import { arrayBufferToBase64, base64Length, base64ToArrayBuffer, pushedBlobBytes } from '../utils/base64';
 import { searchService } from './searchService';
-import { arrivedAttachments, notes, remoteNoteUpdate, settings, isSyncRefreshing, isSyncing as isSyncingStore, syncProgress, inboxItems } from '../stores/appStore';
+import { arrivedAttachments, notes, remoteNoteUpdate, settings, isSyncRefreshing, isSyncing as isSyncingStore, syncProgress, syncStopped, inboxItems } from '../stores/appStore';
 import { flushBeforeSync } from '../utils/pendingSave';
 import { toast } from '../utils/toast.svelte';
-import { recordRejectedRemoteRecord, reportServerMissingAttachments, sealedProblems, serverMissingAttachments } from './vaultHealthService';
+import { recordRejectedRemoteRecord, reportLostNotes, reportServerMissingAttachments, sealedProblems, serverMissingAttachments } from './vaultHealthService';
 import {
   isTimestamp,
   isUuid,
@@ -48,7 +48,7 @@ import {
   validateSavedSearch,
 } from './syncValidation';
 import type { SealedServer } from './sealedClient';
-import type { StopReason } from './sealedRun';
+import type { SealedOutcome, StopReason } from './sealedRun';
 import { syncSealed } from './sealedSync';
 import { besideOthers } from './syncLock';
 import { isDBAvailable, wasDBTerminated } from './db';
@@ -84,6 +84,8 @@ const REFUSED_PUSH_STATUSES = new Set([400, 413]);
 // The request took too long. Sending the same push twice is safe, and less of it
 // is likelier to finish, but a single note that times out hasn't been refused.
 const TIMED_OUT_STATUS = 408;
+/** What version 1's routes answer for an account that was moved */
+const UPDATE_REQUIRED_STATUS = 426;
 
 // How long to wait when a refusal doesn't say
 const DEFAULT_RETRY_SECONDS = 60;
@@ -439,6 +441,8 @@ class SyncService {
 
       // A device in a sealed account runs nothing of version 1's, a full sync included
       if (!(await syncRepository.isJoined())) {
+        // The person decides whether an account that was emptied gets this device's notes
+        if (metadata.account?.emptied) return { success: false, error: 'Sync is paused' };
         const result = await besideOthers(async () => (
           await syncRepository.isJoined() ? 'joined' : this.syncToday(metadata, apiKey, startedAt, forceFullSync)
         ));
@@ -550,13 +554,7 @@ class SyncService {
       if (!keyManager.isLocked() && stopped !== 'left') {
         await this.refreshNoteList(outcome.changedNoteIds, outcome.changedNoteIds.length, outcome.pushed);
         if (outcome.arrivedFiles.length > 0) arrivedAttachments.set(new Set(outcome.arrivedFiles));
-        // All that there are, so one that is no longer missing goes
-        if (outcome.lackingFiles) serverMissingAttachments.set(outcome.lackingFiles);
-        sealedProblems.set({ unverified: outcome.unverified, heldBack: outcome.heldBack });
-        if (outcome.heldDeletions > 0) {
-          toast.error(get(_)('sync.massDeletionHeld', { values: { count: String(outcome.heldDeletions) } }));
-        }
-        if (hasPulled) await this.tellOfConflicts();
+        await this.showOutcome(outcome);
         if (outcome.inboxCount !== undefined) await this.showInbox(server, outcome.inboxCount);
       }
       if (!stopped) return { success: true };
@@ -568,6 +566,21 @@ class SyncService {
     } finally {
       this.isSealedSync = false;
     }
+  }
+
+  /** What a sync of the account came to, whoever ran it: all but the list of notes, which a joining has read again as a whole */
+  async showOutcome(outcome: SealedOutcome): Promise<void> {
+    const { stopped, retryAfterSeconds, hasPulled } = outcome;
+    // All that there are, so one that is no longer missing goes
+    if (outcome.lackingFiles) serverMissingAttachments.set(outcome.lackingFiles);
+    sealedProblems.set({ unverified: outcome.unverified, heldBack: outcome.heldBack, more: outcome.unverifiedMore + outcome.nameless });
+    reportLostNotes(outcome.lostByServer);
+    if (outcome.heldDeletions > 0) {
+      toast.error(get(_)('sync.massDeletionHeld', { values: { count: String(outcome.heldDeletions) } }));
+    }
+    if (hasPulled) await this.tellOfConflicts();
+    // Another window's sync says nothing about this one's last
+    if (stopped !== 'alreadySyncing') syncStopped.set(stopped ? { reason: stopped, retryAfterSeconds } : null);
   }
 
   /** The inbox stays with version 1 of the protocol. It holds up nothing else */
@@ -627,10 +640,7 @@ class SyncService {
   private async tellOfConflicts(): Promise<void> {
     const conflictCount = await syncRepository.getConflictCount();
     if (conflictCount > 0) {
-      const message = conflictCount === 1
-        ? '1 note has a sync conflict'
-        : `${conflictCount} notes have sync conflicts`;
-      toast.info(message);
+      toast.info(get(_)('conflict.syncNotification', { values: { count: conflictCount } }));
     }
   }
 
@@ -692,6 +702,10 @@ class SyncService {
       case 429:
       case 503:
         this.retryIn(error.retryAfterSeconds ?? DEFAULT_RETRY_SECONDS);
+        break;
+      case UPDATE_REQUIRED_STATUS:
+        // The account has been moved, and whoever watches this finds out what this device is to do
+        syncStopped.set({ reason: 'updateRequired' });
         break;
       case 507:
         if (Date.now() - this.quotaNoticeAt >= QUOTA_NOTICE_INTERVAL_MS) {

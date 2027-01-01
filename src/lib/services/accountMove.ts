@@ -1,0 +1,307 @@
+/**
+ * Upgrading the account, and replacing its encryption key, as the person sees them: what runs,
+ * what it asks for, and how it ended. It runs here and not in a dialogue, so that one can be
+ * hidden and shown again while the writing goes on.
+ *
+ * The password stays in memory for as long as the move may ask for its next step, and goes with
+ * the end of it, or as the app locks.
+ */
+
+import { derived, get, writable } from 'svelte/store';
+import { reloadVault } from '../stores/storeHelpers';
+import { changePassword, verifyUnlockPassword } from './initService';
+import { keyManager } from './keyManager';
+import type { JoinResult } from './sealedJoin';
+import { giveUpMove, runMove, type LeftItem, type MoveOutcome, type MoveProgress, type MovePurpose } from './sealedMove';
+import { discardMove } from './sealedMoveRecord';
+import { stopFor } from './sealedRun';
+import { inTurnSoon, lookAtAccount, rememberJoined, rememberMoveStopped, showPassword, type AccountNeed } from './syncAccount';
+import { alone } from './syncLock';
+import { syncRepository } from './syncRepository';
+import { syncService } from './syncService';
+import { shownName, type AnyStop } from './syncTexts';
+
+export type MoveView = { purpose: MovePurpose } & (
+  | { step: 'running'; progress?: MoveProgress; /** The server can't be had: when it is asked again, or nothing while it is */ waiting?: { seconds?: number }; isStopping?: true }
+  /** `vault`: the one that unlocks this device, as it is now. `account`: the other one that the account has */
+  | { step: 'password'; whose: 'vault' | 'account'; wasWrong: boolean }
+  /** `fresh`: what wasn't in the list that was shown before. Null the first time */
+  | { step: 'agree'; items: LeftItem[]; fresh: ReadonlySet<string> | null }
+  | { step: 'elsewhere'; device: string | null; lastActivity?: string; canTakeOver: boolean }
+  | { step: 'lost'; device: string | null }
+  | { step: 'stopped'; reason: AnyStop; mayBeDone?: true; copyBytes?: number; /** The account has it all the same, and only this device isn't in yet */ isDone?: true }
+  | { step: 'gaveUp' }
+  | { step: 'done'; leftBehind: number; mayHoldOldCopies?: true; passwordDiffers?: true }
+);
+
+export const moveView = writable<MoveView | null>(null);
+export const isMoving = derived(moveView, view => view?.step === 'running');
+
+/** The server lets another device take over after this long */
+const IDLE_MS = 15 * 60_000;
+
+/** What the steps of one move share. A later one's answers mustn't be shown for it, nor the other way round */
+interface Move {
+  purpose: MovePurpose;
+  password: string;
+  stop: AbortController;
+  /** The list as it was last shown */
+  shown: LeftItem[] | null;
+  agreed: Map<string, LeftItem>;
+  leftBehind: number;
+}
+let current: Move | null = null;
+
+const entryOf = ({ name, entry }: Pick<LeftItem, 'name' | 'entry'>) => JSON.stringify([name, entry]);
+const show = (move: Move, view: MoveView) => { if (current === move) moveView.set(view); };
+const forget = (move: Move) => {
+  move.password = '';
+  if (current === move) current = null;
+};
+
+/** For when the app locks. What is stored goes on once it is unlocked */
+export function forgetMove(): void {
+  current?.stop.abort();
+  if (current) forget(current);
+  moveView.set(null);
+}
+
+// ---------------------------------------------------------------- Starting
+
+/**
+ * Begin, or go on with what is stored.
+ * @param password - The vault's own. Another, if the account has one, is asked for
+ * @returns False, and nothing was begun, if it isn't the vault's
+ */
+export async function startMove(purpose: MovePurpose, password: string, { takeOver }: { takeOver?: boolean } = {}): Promise<boolean> {
+  if (!await verifyUnlockPassword(password)) return false;
+  begin(purpose, password, takeOver);
+  return true;
+}
+
+/**
+ * Replace the key, and change the password of this vault and of the account with it. That first,
+ * as today's change of the password: closed at any moment after it, the app goes on with the
+ * password that is then typed to unlock.
+ * @throws As `changePassword`
+ */
+export async function replaceKeyWithNewPassword(password: string, newPassword: string): Promise<void> {
+  await changePassword(password, newPassword);
+  await showPassword();
+  begin('replaceKey', newPassword);
+}
+
+function begin(purpose: MovePurpose, password: string, takeOver?: boolean): void {
+  current?.stop.abort();
+  const move: Move = { purpose, password, stop: new AbortController(), shown: null, agreed: new Map(), leftBehind: 0 };
+  current = move;
+  go(move, { takeOver });
+}
+
+let running: Promise<void> = Promise.resolve();
+/** Once nothing of a move runs any more, what follows its end included */
+export const whenIdle = (): Promise<void> => running;
+
+function go(move: Move, step?: Step): void {
+  running = run(move, step).catch(error => { console.error('[AccountMove] Could not say how it ended:', error); });
+}
+
+/** What a person has to answer first. Version 1's upkeep of the account's key would only be in the way */
+const NOT_OF_VERSION_1: AccountNeed['kind'][] = ['password', 'emptied', 'behind', 'oldServer'];
+
+/** See to the account with the password that has just unlocked the vault, and go on with a move that was under way */
+export async function followUp(password: string): Promise<boolean> {
+  const need = await lookAtAccount(password);
+  if (need.kind === 'unfinished') await carryOnAfterUnlock(password);
+  return NOT_OF_VERSION_1.includes(need.kind) || await syncRepository.isJoined();
+}
+
+/** What this device had begun goes on by itself, unless the person had stopped it */
+async function carryOnAfterUnlock(password: string): Promise<void> {
+  const record = await syncRepository.getMove();
+  if (!record || record.purpose === 'firstKey' || current) return;
+  if ((await syncRepository.getMetadata())?.account?.isMoveStopped) return;
+  begin(record.purpose, password);
+}
+
+// ---------------------------------------------------------------- Running
+
+interface Step { takeOver?: boolean; copyNotes?: boolean }
+
+async function run(move: Move, { takeOver, copyNotes }: Step = {}): Promise<void> {
+  const { purpose } = move;
+  move.stop = new AbortController();
+  const { signal } = move.stop;
+  let progress: MoveProgress | undefined;
+  let waiting: { seconds?: number } | undefined;
+  const tell = () => show(move, { purpose, step: 'running', ...(progress && { progress }), ...(waiting && { waiting }), ...(signal.aborted && { isStopping: true }) });
+  tell();
+  askBeforeClosing(true);
+  let outcome: MoveOutcome;
+  try {
+    await rememberMoveStopped(false);
+    outcome = await inTurnSoon(() => runMove({
+      purpose, password: move.password, signal, agreed: [...move.agreed.values()], ...(takeOver && { takeOver }), ...(copyNotes && { copyNotes }),
+      onProgress: now => { progress = now; waiting = undefined; tell(); },
+      onWaiting: seconds => { waiting = { seconds }; tell(); },
+    }), () => signal.aborted || keyManager.isLocked());
+    if (outcome.state !== 'syncIsRunning') await showWhatChanged(outcome);
+  } catch (error) {
+    const stop = stopFor(error);
+    if (!stop) console.error('[AccountMove] Failed:', error);
+    outcome = { state: 'stopped', reason: stop?.reason ?? 'failed' };
+  } finally {
+    askBeforeClosing(false);
+  }
+  await settle(move, outcome);
+}
+
+/** Whatever the answer, there can be copies that no list shows, and a joining can have stored pages */
+async function showWhatChanged(outcome: MoveOutcome): Promise<void> {
+  if (keyManager.isLocked()) return;
+  await reloadVault();
+  if (outcome.state !== 'done') return;
+  if ('sync' in outcome.join && outcome.join.sync) await syncService.showOutcome(outcome.join.sync);
+  if (outcome.join.state === 'joined') await rememberJoined(outcome.join);
+}
+
+async function settle(move: Move, outcome: MoveOutcome): Promise<void> {
+  const { purpose } = move;
+  const end = async (view: MoveView) => {
+    show(move, view);
+    forget(move);
+    if (!keyManager.isLocked()) await lookAtAccount();
+  };
+  const ask = (whose: 'vault' | 'account', wasWrong = false) => show(move, { purpose, step: 'password', whose, wasWrong });
+
+  switch (outcome.state) {
+    case 'done': return settleDone(outcome, end, ask, move);
+    case 'needsAgreement': {
+      const before = move.shown && new Set(move.shown.map(entryOf));
+      const fresh = before && new Set(outcome.items.filter(item => !before.has(entryOf(item))).map(({ name }) => name));
+      move.shown = outcome.items;
+      return show(move, { purpose, step: 'agree', items: outcome.items, fresh });
+    }
+    case 'needsPassword': return ask('account');
+    // The first one was this vault's, which is no mistake of the person's
+    case 'wrongPassword': return ask('account', await isNotTheVaults(move.password));
+    case 'inProgress': return end({
+      purpose, step: 'elsewhere', device: nameOf(outcome.device), lastActivity: outcome.lastActivity,
+      canTakeOver: !!outcome.lastActivity && Date.now() - Date.parse(outcome.lastActivity) >= IDLE_MS,
+    });
+    case 'takenOver': return end({ purpose, step: 'lost', device: nameOf(outcome.device) });
+    case 'updateApp': return end({ purpose, step: 'stopped', reason: 'updateApp' });
+    case 'overQuota': return end({ purpose, step: 'stopped', reason: 'overQuota', copyBytes: outcome.copyBytes });
+    case 'switchedOff': return end({ purpose, step: 'stopped', reason: 'switchedOff' });
+    case 'syncIsRunning': return end({ purpose, step: 'stopped', reason: 'alreadySyncing' });
+    case 'stopped': {
+      // Stopped by the person, it doesn't go on by itself the next time
+      if (outcome.reason === 'cancelled' && current === move) await rememberMoveStopped(true);
+      return end({ purpose, step: 'stopped', reason: outcome.reason, ...(outcome.mayBeDone && { mayBeDone: true }) });
+    }
+  }
+}
+
+const isNotTheVaults = async (password: string): Promise<boolean> => !await verifyUnlockPassword(password);
+const nameOf = (device: string | null): string | null => (device && shownName(device)) || null;
+
+/** The account has the new copy. Whatever is left is this device's */
+async function settleDone(
+  { join, leftBehind, mayHoldOldCopies }: Extract<MoveOutcome, { state: 'done' }>,
+  end: (view: MoveView) => Promise<void>, ask: (whose: 'vault' | 'account', wasWrong?: boolean) => void, move: Move
+): Promise<void> {
+  const { purpose } = move;
+  move.leftBehind = Math.max(move.leftBehind, leftBehind);
+  const done = (joined?: Extract<JoinResult, { state: 'joined' }>) => end({
+    purpose, step: 'done', leftBehind: move.leftBehind, ...(mayHoldOldCopies && { mayHoldOldCopies }), ...(joined?.passwordDiffers && { passwordDiffers: true }),
+  });
+  switch (join.state) {
+    case 'joined': return done(join);
+    case 'needsPassword': return ask('vault');
+    case 'wrongPassword': return ask('account', await isNotTheVaults(move.password));
+    case 'syncIsRunning': return end({ purpose, step: 'stopped', reason: 'alreadySyncing', isDone: true });
+    // It has the key, so the next sync goes on with what is left
+    case 'stopped': return join.isIn ? done() : end({ purpose, step: 'stopped', reason: join.reason, isDone: true });
+  }
+}
+
+// ---------------------------------------------------------------- What the person answers
+
+/** Another password, which was asked for. What was agreed to so far still holds */
+export async function answerPassword(password: string): Promise<boolean> {
+  const view = get(moveView);
+  if (!current || view?.step !== 'password') return true;
+  if (view.whose === 'vault' && !await verifyUnlockPassword(password)) {
+    moveView.set({ ...view, wasWrong: true });
+    return false;
+  }
+  current.password = password;
+  go(current);
+  return true;
+}
+
+/** Leave behind exactly what is on the screen, or first keep copies of the notes among it that can have one */
+export function agreeToLeave({ copyNotes }: { copyNotes: boolean }): void {
+  const view = get(moveView);
+  if (!current || view?.step !== 'agree') return;
+  for (const item of view.items) current.agreed.set(entryOf(item), item);
+  go(current, { copyNotes });
+}
+
+/** Nothing is lost by it: what was prepared is kept */
+export function stopMove(): void {
+  const view = get(moveView);
+  if (!current) return;
+  if (view?.step === 'running') {
+    current.stop.abort();
+    moveView.set({ ...view, isStopping: true });
+  } else {
+    // It waits for an answer, so there is nothing to stop but that
+    running = settle(current, { state: 'stopped', reason: 'cancelled' });
+  }
+}
+
+/** Drop what was prepared, here and on the server */
+export async function giveUp(): Promise<void> {
+  const record = await syncRepository.getMove();
+  if (!record || record.purpose === 'firstKey') return;
+  const { purpose, moveId } = record;
+  if (current) forget(current);
+  const stop = new AbortController();
+  const move: Move = { purpose, password: '', stop, shown: null, agreed: new Map(), leftBehind: 0 };
+  current = move;
+  let waiting: { seconds?: number } | undefined;
+  const tell = () => show(move, { purpose, step: 'running', ...(waiting && { waiting }), isStopping: true });
+  tell();
+  const result = await inTurnSoon(async () => {
+    if (moveId) return giveUpMove(moveId, { signal: stop.signal, onWaiting: seconds => { waiting = { seconds }; tell(); } });
+    // The server hasn't named it yet, so there is nothing there
+    const isOver = await alone(async () => { await discardMove(record.wrappedPendingKey); });
+    return { state: isOver === 'taken' ? 'syncIsRunning' as const : 'gaveUp' as const };
+  });
+  await rememberMoveStopped(false);
+  const view: MoveView = result.state === 'gaveUp' ? { purpose, step: 'gaveUp' }
+    : result.state === 'stopped' ? { purpose, step: 'stopped', reason: result.reason }
+    : { purpose, step: 'stopped', reason: result.state === 'committed' ? 'committed' : 'alreadySyncing', ...(result.state === 'committed' && { isDone: true }) };
+  show(move, view);
+  forget(move);
+  await lookAtAccount();
+}
+
+/** The end was seen */
+export function dismissMove(): void {
+  if (!current) moveView.set(null);
+}
+
+// ---------------------------------------------------------------- Closing the window
+
+/** The browser's own question, once: nothing else can be shown as a window closes. Nothing is lost by leaving */
+const ask = (event: BeforeUnloadEvent) => {
+  event.preventDefault();
+  window.removeEventListener('beforeunload', ask);
+};
+function askBeforeClosing(isRunning: boolean): void {
+  if (typeof window === 'undefined') return;
+  window.removeEventListener('beforeunload', ask);
+  if (isRunning) window.addEventListener('beforeunload', ask);
+}

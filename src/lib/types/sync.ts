@@ -29,7 +29,26 @@ export interface SyncMetadata {
   /** Inbox items accepted here that the server hasn't confirmed deleting yet */
   acceptedInboxIds?: string[];
   pendingDeviceName?: string;     // Device name for pending clone-device call (during import)
+  /** Of the account's own state, what was seen and answered here. Absent until there is something (services/syncAccount.ts) */
+  account?: AccountNotes;
 }
+
+/** Nothing of this decides what is sent: it is for what the person is shown, and not asked again */
+export interface AccountNotes {
+  /** The upgrade was offered once, so from now on it is in the settings */
+  isOffered?: true;
+  /** The server's notes were deleted. Nothing syncs until the person has them uploaded. `paused`: they chose not to yet */
+  emptied?: 'asked' | 'paused';
+  /** The person stopped this device's move, so it isn't to go on by itself */
+  isMoveStopped?: true;
+  /** The name of the device that was last seen moving the account */
+  movedBy?: string;
+  /** Why this vault's password isn't the account's, while it is marked so. Without one, no more is known */
+  passwordCase?: PasswordCase;
+}
+
+/** `cannotOpen` says less: nobody knows why. `damaged`: no password would open it */
+export type PasswordCase = 'changedElsewhere' | 'cannotOpen' | 'damaged';
 
 // Per-note sync tracking
 export interface NoteSyncMetadata {

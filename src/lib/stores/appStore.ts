@@ -5,6 +5,7 @@
 import { writable, derived } from 'svelte/store';
 import type { DecryptedNote, UserSettings, InboxItem } from '../types';
 import { DEFAULT_SETTINGS } from '../types';
+import type { StopReason } from '../services/sealedRun';
 
 // Lock state
 export const isLocked = writable<boolean>(true);
@@ -60,6 +61,9 @@ export const arrivedAttachments = writable<ReadonlySet<string>>(new Set());
 
 // Sync in progress indicator - for UI feedback
 export const isSyncing = writable<boolean>(false);
+
+/** Why the last sync of the account ended before it was done, until one is. Null for an account of version 1, unless it is one no more */
+export const syncStopped = writable<{ reason: StopReason; retryAfterSeconds?: number } | null>(null);
 
 // Sync progress - for showing percentage when >= 5 items to sync
 export const syncProgress = writable<{ total: number; completed: number }>({ total: 0, completed: 0 });

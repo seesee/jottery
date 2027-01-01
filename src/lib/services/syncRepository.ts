@@ -4,7 +4,7 @@
 
 import type { IDBPObjectStore, IDBPTransaction, StoreNames } from 'idb';
 import type {
-  Note, SyncMetadata, NoteSyncMetadata, SealedDevice, SealedKind, SeenAccount, SentKind, MoveRecord, UnverifiedItem, HeldBackItem,
+  AccountNotes, Note, SyncMetadata, NoteSyncMetadata, SealedDevice, SealedKind, SeenAccount, SentKind, MoveRecord, UnverifiedItem, HeldBackItem,
 } from '../types';
 import { storedTokens } from './chain';
 import { getDB, readTogether, STORES, writeTogether, type JotteryDB } from './db';
@@ -304,7 +304,7 @@ export async function openStoredKey(stored: string): Promise<Uint8Array> {
 
 /** Facts about one account on one server, so they can't outlive a change of either. */
 const ACCOUNT_SCOPED_FIELDS: (keyof SyncMetadata)[] = [
-  'lastSyncAt', 'pullCursor', 'cursorFullPullDone', 'serverKeyVerified', 'serverKeyStale', 'acceptedInboxIds',
+  'lastSyncAt', 'pullCursor', 'cursorFullPullDone', 'serverKeyVerified', 'serverKeyStale', 'acceptedInboxIds', 'account',
 ];
 
 /**
@@ -338,6 +338,26 @@ class IndexedDBSyncRepository {
       const store = tx.objectStore(STORES.SYNC_METADATA);
       const metadata = await store.get(METADATA_KEY) as SyncMetadata | undefined;
       if (metadata) await store.put({ ...metadata, acceptedInboxIds: change(metadata.acceptedInboxIds ?? []) }, METADATA_KEY);
+    });
+  }
+
+  /**
+   * Change what was seen and answered here of the account, in one transaction. Nothing is written
+   * if nothing changes, or if this device has left the account since
+   * @returns What is stored now
+   */
+  async changeAccountNotes(change: (notes: AccountNotes) => AccountNotes, { apiKey }: Pick<Connection, 'apiKey'>): Promise<AccountNotes> {
+    return writeTogether([STORES.SYNC_METADATA], async tx => {
+      const store = tx.objectStore(STORES.SYNC_METADATA);
+      const metadata = await store.get(METADATA_KEY) as SyncMetadata | undefined;
+      const before = metadata?.account ?? {};
+      if (!metadata || metadata.apiKey !== apiKey) return before;
+      const after = Object.fromEntries(Object.entries(change(before)).filter(([, value]) => value !== undefined)) as AccountNotes;
+      const names = Object.keys({ ...before, ...after }) as (keyof AccountNotes)[];
+      if (names.every(name => before[name] === after[name])) return before;
+      const { account: _before, ...rest } = metadata;
+      await store.put({ ...rest, ...(Object.keys(after).length > 0 && { account: after }) }, METADATA_KEY);
+      return after;
     });
   }
 
