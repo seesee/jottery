@@ -90,5 +90,4 @@ export const unverifiedText = ({ reason }: Pick<UnverifiedItem, 'reason'>): stri
 
 /** The name of a device, which the server could have changed: one line, and nothing that turns the text around it */
 export const shownName = (name: string): string =>
-  // eslint-disable-next-line no-control-regex
-  name.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, '').trim().slice(0, 80);
+  [...name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu, '').trim()].slice(0, 80).join('');

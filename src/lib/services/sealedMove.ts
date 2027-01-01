@@ -48,6 +48,7 @@ import {
 import { alone, whileMoving } from './syncLock';
 import { moveItemKey, putMoveIn, startMoveIn, storedKeyOf, syncRepository } from './syncRepository';
 import { syncService } from './syncService';
+import { shownName } from './syncTexts';
 import { envelopeOpenedBy, type Envelope } from './vaultPassword';
 
 // ---------------------------------------------------------------- What is asked, and what comes of it
@@ -537,11 +538,8 @@ async function ownRecord(): Promise<MoveRecord | undefined> {
   return record?.purpose === 'firstKey' ? undefined : record;
 }
 
-/** A name from the server, without what could make something else of the line that it is shown in */
-const shown = (text: string) => [...text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu, '')].slice(0, 100).join('');
-
 const mover = ({ device, lastActivity }: { device?: string | null; lastActivity?: string }) => ({
-  device: device ? shown(device) || null : null,
+  device: device ? shownName(device) || null : null,
   ...(lastActivity !== undefined && !Number.isNaN(Date.parse(lastActivity)) && { lastActivity: new Date(lastActivity).toISOString() }),
 });
 

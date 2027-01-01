@@ -111,7 +111,7 @@ export interface MoveSource {
 /** Runs a request, again if it fails for something that passes */
 export type Patiently = <Result>(request: () => Promise<Result>) => Promise<Result>;
 
-const hashOf = async (what: string | Uint8Array): Promise<string> =>
+const entryHash = async (what: string | Uint8Array): Promise<string> =>
   arrayBufferToBase64(await crypto.subtle.digest('SHA-256', (typeof what === 'string' ? new TextEncoder().encode(what) : what) as BufferSource));
 
 const ID_FIELDS = ['id', 'noteId', 'versionKey', 'attachments'];
@@ -168,7 +168,7 @@ export function readySource(server: SealedServer, vault: VaultRef, keys: { from:
         const opened = await open();
         return opened.ok ? aboutBody(opened.body) : {};
       },
-      entry: async () => hashOf(JSON.stringify([item.rev, await hashOf(item.data)])),
+      entry: async () => entryHash(JSON.stringify([item.rev, await entryHash(item.data)])),
       async nameOfFile(file) {
         const opened = await open();
         return opened.ok && 'attachments' in opened.body ? opened.body.attachments.find(({ id: of }) => of === file)?.filename : undefined;
@@ -180,7 +180,7 @@ export function readySource(server: SealedServer, vault: VaultRef, keys: { from:
     kind, id, isGone: false, files: [], ...(noteId !== undefined && { noteId }),
     seal: async () => ({ ok: false, trouble: { reason: 'unreadable' } }),
     about: async () => ({}),
-    entry: () => hashOf(JSON.stringify([rev ?? null])),
+    entry: () => entryHash(JSON.stringify([rev ?? null])),
     nameOfFile: async () => undefined,
   });
 
@@ -206,10 +206,10 @@ export function readySource(server: SealedServer, vault: VaultRef, keys: { from:
       try {
         bytes = await openBlob(keys.from, id, sealed);
       } catch (error) {
-        if (error instanceof SealedDataError) throw new UnmovableFile({ reason: 'unreadable' }, await hashOf(sealed));
+        if (error instanceof SealedDataError) throw new UnmovableFile({ reason: 'unreadable' }, await entryHash(sealed));
         throw error;
       }
-      return { sealed: await sealBlob(keys.to, id, bytes), entry: () => hashOf(sealed) };
+      return { sealed: await sealBlob(keys.to, id, bytes), entry: () => entryHash(sealed) };
     },
   };
 }
@@ -428,7 +428,7 @@ export function legacySource(server: SealedServer, { oldKeys, knownFiles }: OldA
 
   /** What every kind has */
   const told = (fields: Fields): Pick<SourceItem, 'entry' | 'nameOfFile'> => ({
-    entry: () => hashOf(JSON.stringify(fields)),
+    entry: () => entryHash(JSON.stringify(fields)),
     nameOfFile: async file => (await openedFiles(fields).catch(() => [])).find(({ id }) => id === file)?.filename,
   });
 
@@ -503,7 +503,7 @@ export function legacySource(server: SealedServer, { oldKeys, knownFiles }: OldA
     const stored = await patiently(() => getOldBlob(server, id)).catch(fileTrouble);
     if (!stored) return null;
     const encrypted = encryptedIn(new TextDecoder().decode(stored));
-    const entry = () => hashOf(stored);
+    const entry = () => entryHash(stored);
     if (!encrypted) throw new UnmovableFile({ reason: 'unreadable' }, await entry());
     const bytes = await withAnyKey(async key => new Uint8Array(await cryptoService.decryptBinary(encrypted, key))).catch(async () => {
       throw new UnmovableFile({ reason: 'unreadable' }, await entry());
@@ -525,7 +525,7 @@ export function legacySource(server: SealedServer, { oldKeys, knownFiles }: OldA
     openFile: async id => (await openStored(id))?.bytes ?? null,
     async file(id) {
       const opened = await openStored(id);
-      return opened && { sealed: await sealBlob(newKeys, id, opened.bytes), entry: () => hashOf(opened.stored) };
+      return opened && { sealed: await sealBlob(newKeys, id, opened.bytes), entry: () => entryHash(opened.stored) };
     },
   };
 }

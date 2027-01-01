@@ -51,5 +51,7 @@ describe('another device\'s name', () => {
     ['two\nlines\u0000', 'twolines'],
     ['\u200f \u2066', ''],
     ['x'.repeat(300), 'x'.repeat(80)],
+    ['\u{1f4f1}'.repeat(300), '\u{1f4f1}'.repeat(80)],
+    ['a\u00adb\u{e0041}c\ud800', 'abc'],
   ])('%j is shown as %j', (name, shown) => expect(shownName(name)).toBe(shown));
 });
