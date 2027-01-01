@@ -274,11 +274,11 @@ struct SealedVaultService: Sendable {
                 case .lowerGeneration: throw SealedSyncStop.lowerGeneration
                 case .oldServer: throw SealedSyncStop.oldServer
                 case .committed, .needsKey, .needsUpgrade, .serverEmpty, .newAccount:
-                    try settle(owed, of: joining)
+                    guard try settle(owed, of: joining) else { continue }
                     return .vaultChanged
                 }
                 if owed.isSame(as: there.wrapped) {
-                    try settle(owed, of: joining)
+                    guard try settle(owed, of: joining) else { continue }
                     return .sent
                 }
                 // Nobody has written it since
@@ -290,7 +290,7 @@ struct SealedVaultService: Sendable {
                     continue
                 }
                 let isInStep = if let password { try await open(there.wrapped, owed.wrapped, of: joining, password: password) } else { false }
-                try settle(owed, of: joining)
+                guard try settle(owed, of: joining) else { continue }
                 return isInStep ? .sent : .passwordChangedElsewhere
             }
         }
@@ -315,19 +315,22 @@ struct SealedVaultService: Sendable {
 
     /// The server is owed `owed` no more, and a later one still waits. All in one step: with the time of
     /// before, the next change of the password would take this device's own key for another's. `known` is the
-    /// time that was stored when it was sent.
+    /// time that was stored when it was sent. Returns whether it was still owed: if the password has been
+    /// changed again since, what became of this key is nothing to report.
+    @discardableResult
     private func settle(
         _ owed: OwedKey, of joining: SealedJoining, writtenAt time: String? = nil, knowing known: String? = nil
-    ) throws {
+    ) throws -> Bool {
         try write { db in
-            guard try SyncRepository.joining(in: db) == joining else { return }
+            guard try SyncRepository.joining(in: db) == joining else { return false }
             if let time {
                 try db.execute(
                     sql: "UPDATE sealed_sync SET key_updated_at = ? WHERE key_updated_at IS ?", arguments: [time, known]
                 )
             }
-            guard try SyncRepository.owedKey(in: db)?.isSame(as: owed.wrapped) == true else { return }
+            guard try SyncRepository.owedKey(in: db)?.isSame(as: owed.wrapped) == true else { return false }
             try SyncRepository.forgetOwedKey(in: db)
+            return true
         }
     }
 

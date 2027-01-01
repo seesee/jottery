@@ -710,8 +710,39 @@ struct SealedVaultTests {
         #expect(await serverOpens(with: MadeUp.nextPassword, device))
     }
 
+    /// The password is changed once more while the key of the change before is being refused. What became of
+    /// that one is nothing to anybody, and the newer one has an answer of its own.
+    @Test(arguments: [true, false]) func aKeyThatIsNoLongerOwedIsNotReported(isVaultChanged: Bool) async throws {
+        let device = try SealedDevice()
+        try await device.synced()
+        func wrap(_ password: String) throws -> String {
+            try WrappedSyncKey.wrap(ChangeVault.syncKey, password: password, userId: device.account.userId, generation: 1)
+        }
+        let (older, newer) = (try wrap(MadeUp.nextPassword), try wrap(MadeUp.thirdPassword))
+        try device.write { try SyncRepository.owe(OwedKey(wrapped: older, over: "write 1"), in: $0) }
+        let wasRefused = OSAllocatedUnfairLock(initialState: false)
+        device.server.change { [server = device.server, account = device.account, db = device.db] state in
+            state.before = { request in
+                guard request.method == "PUT", !wasRefused.withLock({ $0 }) else {
+                    // It's the same vault again by the time that the newer one is sent
+                    if request.method == "PUT" { server.vault(of: account) { $0.generation = 1 } }
+                    return nil
+                }
+                wasRefused.withLock { $0 = true }
+                server.vault(of: account) { isVaultChanged ? $0.generation = 2 : $0.write("theirs") }
+                let over = isVaultChanged ? "write 1" : "write 2"
+                try? db.dbPool.write { try SyncRepository.owe(OwedKey(wrapped: newer, over: over), in: $0) }
+                return nil
+            }
+        }
+        #expect(try await device.service.sealedVault().sendOwedKey(password: MadeUp.nextPassword) == .sent)
+        #expect(device.server.vault(of: device.account).wrappedKey == newer)
+        #expect(try device.sync.owedKey() == nil)
+    }
+
     /// The notes don't wait for a server that only ever refuses the key, and it isn't asked for ever.
-    @Test(arguments: [true, false]) func aServerThatAlwaysRefusesTheKeyStillGetsTheNotes(isOurs: Bool) async throws {
+    @Test(arguments: [true, false], ["key_changed", "vault_changed"])
+    func aServerThatAlwaysRefusesTheKeyStillGetsTheNotes(isOurs: Bool, code: String) async throws {
         let device = try SealedDevice()
         try await device.synced()
         let state = try await app(device)
@@ -727,7 +758,7 @@ struct SealedVaultTests {
             state.before = { request in
                 guard request.method == "PUT" else { return nil }
                 if isOurs { server.vault(of: account) { $0.write("made before") } }
-                return FakeSealedServer.refuse(409, "key_changed")
+                return FakeSealedServer.refuse(409, code)
             }
         }
         let id = try device.note("later")
