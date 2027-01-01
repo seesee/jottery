@@ -13,7 +13,7 @@ use super::saved_search::StoredSearch;
 use super::sealed::{ItemKind, SealedSyncRepository, StoredDeletion};
 use super::sync::SyncRepository;
 use super::{NoteRepository, SavedSearchRepository};
-use crate::chain::{beside, repair_chain, ChainItem};
+use crate::chain::{beside, place_on, repair_chain, ChainItem, Revision};
 use crate::crypto::sealed::{new_token, SyncKeys};
 use crate::models::sync::ConflictData;
 use crate::sealed_body::{date_for_token, is_token};
@@ -81,6 +81,23 @@ fn chain_of(conflict: &ConflictData, keys: &SyncKeys) -> Option<Vec<String>> {
     Some(chain.into_iter().filter(|token| is_token(token)).collect())
 }
 
+/// The place of a note whose open conflict is about to be forgotten, if the two sides have one token, or this one has
+/// the other's in its chain: without the conflict, either would say that this side was built on the other. Two
+/// without a hash would get the same one from the account. The note has to go up, or nobody would hear of it.
+pub fn place_without_conflict(note: &ChainItem<'_>, conflict: &ConflictData) -> Option<Revision> {
+    let own = repair_chain(note);
+    let theirs = repair_chain(&ChainItem {
+        content_hash: conflict.server_content_hash.as_deref(),
+        parent_hash: conflict.server_parent_hash.as_deref(),
+        hash_chain: conflict.server_hash_chain.as_deref(),
+        accepted_token: None,
+    });
+    if own.is_empty() && theirs.is_empty() {
+        return Some(place_on(&ChainItem::default(), &[], &new_token()));
+    }
+    beside(&own, &theirs, &new_token())
+}
+
 impl OldRow {
     fn prepared(&self, kind: ItemKind, keys: &SyncKeys) -> Result<Prepared> {
         let item = OldItem { kind, id: &self.id, date: &self.date, content_hash: self.content_hash.as_deref() };
@@ -133,6 +150,18 @@ impl OldRow {
 }
 
 impl SealedSyncRepository<'_> {
+    /// Have the notes that wait in a conflict ready for its end without a choice, in the transaction that forgets it.
+    pub(super) fn part_open_conflicts(&self) -> Result<()> {
+        let notes = NoteRepository::new(self.conn);
+        for (id, conflict) in SyncRepository::new(self.conn).open_conflicts()? {
+            let (Some(conflict), Some((standing, ..))) = (conflict, notes.stored_standing(&id)?) else { continue };
+            if let Some(revision) = place_without_conflict(&standing.item(), &conflict) {
+                notes.put_beside(&id, &revision, conflict.server_content_hash.as_deref())?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn forget_only_missing(&self) -> Result<()> {
         self.conn.execute("UPDATE notes SET missing_hash = NULL, lost_hash = NULL WHERE missing_hash IS NOT NULL OR lost_hash IS NOT NULL", [])?;
         self.conn.execute("UPDATE saved_searches SET missing_hash = NULL WHERE missing_hash IS NOT NULL", [])?;
@@ -184,12 +213,9 @@ impl SealedSyncRepository<'_> {
                 needs_sync = ?5, only_binned = ?6, lost_hash = NULL, twofold_token = COALESCE(?7, twofold_token)
              WHERE id = ?8",
         )?;
-        let conflicts = SyncRepository::new(self.conn);
-        let in_conflict: HashSet<String> = conflicts.get_conflict_note_ids()?.into_iter().collect();
+        let conflicts = SyncRepository::new(self.conn).open_conflicts()?;
         for mut row in old_rows(&mut stmt)? {
-            if in_conflict.contains(&row.id) {
-                row.other_side = conflicts.get_note_sync(&row.id)?.and_then(|sync| chain_of(&sync.conflict_data?, keys));
-            }
+            row.other_side = conflicts.get(&row.id).and_then(Option::as_ref).and_then(|conflict| chain_of(conflict, keys));
             let prepared = row.prepared(ItemKind::Note, keys)?;
             update.execute(params![
                 prepared.content_hash, prepared.parent_hash, prepared.hash_chain, prepared.accepted_token,

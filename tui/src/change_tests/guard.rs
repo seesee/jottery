@@ -141,6 +141,7 @@ const CALLS: &[(&str, &str, usize)] = &[
     // As a device joins one with notes from before
     ("repository/joining.rs", "drop_old_deletion", 1),
     ("repository/joining.rs", "finish_joining", 1),
+    ("repository/joining.rs", "part_open_conflicts", 1),
     ("repository/joining.rs", "send_old_deletion", 1),
     // A copy of a note that can't move as it is
     ("sealed_move/copies.rs", "try_to_keep_copy", 2),

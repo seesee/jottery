@@ -336,9 +336,10 @@ impl NoteRepository<'_> {
 
     /// Give a note that is about to be in conflict the place that `beside` gives it. What a server accepted
     /// under `theirs`, the token that both sides have, may have been either.
-    pub fn put_beside(&self, id: &str, revision: &Revision, theirs: &str) -> Result<()> {
+    pub fn put_beside(&self, id: &str, revision: &Revision, theirs: Option<&str>) -> Result<()> {
         self.conn.execute(
-            "UPDATE notes SET content_hash = ?1, parent_hash = ?2, hash_chain = ?3, accepted_token = NULL, needs_sync = 1, twofold_token = ?4
+            "UPDATE notes SET content_hash = ?1, parent_hash = ?2, hash_chain = ?3, accepted_token = NULL, needs_sync = 1,
+                twofold_token = COALESCE(?4, twofold_token)
              WHERE id = ?5",
             params![revision.content_hash, revision.parent_hash, serde_json::to_string(&revision.hash_chain)?, theirs, id],
         )?;

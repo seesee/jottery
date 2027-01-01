@@ -7,9 +7,11 @@ use std::collections::BTreeSet;
 use serde_json::json;
 
 use super::device::{file_body, id, long_ago, note_body, Account, Device, LONG_AGO};
-use super::joining::vault::{join, joiner, old, Old};
+use super::joining::vault::{join, joiner, old, old_device, Old};
+use super::restored::{back_up, restore};
 use super::server::Answer;
 use crate::change_tests::vault::{token, Choice};
+use crate::repository::sync::SyncRepository;
 use crate::repository::VersionReason;
 use crate::sealed_body::NoteBody;
 use crate::sealed_sync::{run::Start, sync_sealed, JoinResult};
@@ -450,7 +452,6 @@ fn such_a_conflict_still_waits_after_another_device_has_replaced_the_key() {
 /// side's chain. It's still the person who chooses
 #[test]
 fn a_backup_that_is_restored_in_such_a_conflict_ends_it_in_no_way() {
-    use super::restored::{back_up, restore};
     for by in [By::Bin, By::File] {
         let account = Account::new();
         let device = account.device();
@@ -672,6 +673,82 @@ fn it_is_kept_too_if_that_is_heard_as_this_device_joins() {
             assert_eq!((world.kept_by(&world.device), world.device.conflict_text(&id(1)).as_deref()), (kept, Some("mine, by another device")), "{by:?}, {is_later}");
             assert_eq!(world.device.text(&id(1)), "text 1, longer");
         }
+    }
+}
+
+/// Nobody has chosen between the two when the person disconnects, and the conflict goes with that
+fn connect_again(device: &Device) {
+    SyncRepository::new(device.conn()).clear_all().unwrap();
+    assert!(device.conflict(&id(1)).is_none() && device.is_unsent(&id(1)));
+    super::entries::connect(device);
+}
+
+/// What another device then sends on top of this side doesn't hide that there were two
+fn assert_remembered(world: &OneToken, about: &str) {
+    world.goes_on_from_this_side(&world.account, "by another device");
+    sync_all(&world.device);
+    assert_eq!(world.kept_by(&world.device), usize::from(world.by != By::Bin), "{:?}, {about}", world.by);
+}
+
+#[test]
+fn a_conflict_over_one_token_that_went_with_the_connection_is_there_again_once_this_device_has_joined() {
+    for by in [By::Bin, By::File, By::Text] {
+        // Before this device has joined for the first time
+        for (has_hash, is_edited) in [(true, false), (false, false), (true, true)] {
+            let (old, token) = one_hash(by, has_hash);
+            if is_edited {
+                old.device.edit(&id(1), "text 1, longer");
+            }
+            connect_again(&old.device);
+            let world = joined(old, by, token);
+            world.waits(if is_edited { "text 1, longer" } else { "text 1" });
+            sync_all(&world.device);
+            world.waits(if is_edited { "text 1, longer" } else { "text 1" });
+            if has_hash {
+                assert_remembered(&world, &format!("edited: {is_edited}"));
+            }
+        }
+        // And after
+        let world = OneToken::new(by);
+        connect_again(&world.device);
+        join(&world.account, &world.device);
+        world.waits("mine");
+        assert_remembered(&world, "joined before");
+    }
+}
+
+/// A backup doesn't hold the conflict either
+#[test]
+fn a_backup_made_in_such_a_conflict_has_it_again_on_another_computer_that_joins() {
+    for by in [By::Bin, By::File, By::Text] {
+        let (old, token) = one_hash(by, true);
+        let saved = back_up(&old.device);
+        let device = old_device(&old.account);
+        restore(&device, &saved);
+        joined(Old { device, ..old }, by, token).waits("text 1");
+
+        let mut world = OneToken::new(by);
+        let saved = back_up(&world.device);
+        world.device = old_device(&world.account);
+        restore(&world.device, &saved);
+        join(&world.account, &world.device);
+        world.waits("mine");
+    }
+}
+
+/// What was chosen is remembered over a new connection as well
+#[test]
+fn the_other_side_that_was_chosen_is_kept_after_a_new_connection_too() {
+    for by in [By::Bin, By::File, By::Text] {
+        let world = OneToken::new(by);
+        world.device.settle(&id(1), Choice::Servers);
+        world.device.sync();
+        SyncRepository::new(world.device.conn()).clear_all().unwrap();
+        super::entries::connect(&world.device);
+        world.goes_on_from_this_side(&world.account, "by another device");
+        join(&world.account, &world.device);
+        world.is_mine("mine, by another device");
+        assert_eq!(world.kept_by(&world.device), usize::from(by != By::Bin), "{by:?}");
     }
 }
 

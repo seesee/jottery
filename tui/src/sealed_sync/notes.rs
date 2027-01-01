@@ -375,7 +375,7 @@ impl Meeting<'_, '_> {
         let Some(revision) = beside(&self.held.chain, &self.chain, &new_token()) else {
             return Ok(());
         };
-        self.run.notes().put_beside(self.id, &revision, &self.token)?;
+        self.run.notes().put_beside(self.id, &revision, Some(&self.token))?;
         (self.held.token, self.held.chain, self.held.accepted) = (revision.content_hash, revision.hash_chain, None);
         Ok(())
     }

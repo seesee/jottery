@@ -263,7 +263,14 @@ impl NoteRepository<'_> {
 
     /// Where a note stands, by its row alone, which needn't open.
     pub(super) fn standing(&self, id: &str, key: &[u8; 32]) -> Result<Standing> {
-        let (standing, modified_at, sent_date) = self.conn.query_row(
+        let (standing, modified_at, sent_date) = self.stored_standing(id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        let date = date_for_token(&modified_at, sent_date.as_deref());
+        standing.completed(self.is_unsent(id)?, || self.sealed().legacy_token(ItemKind::Note, id, date, key))
+    }
+
+    /// The same as the row has it, which may lack a hash, with the dates that one is made from. None without the note
+    pub(super) fn stored_standing(&self, id: &str) -> Result<Option<(Standing, String, Option<String>)>> {
+        Ok(self.conn.query_row(
             "SELECT content_hash, parent_hash, hash_chain, accepted_token, modified_at, sent_date FROM notes WHERE id = ?1",
             params![id],
             |row| {
@@ -273,11 +280,9 @@ impl NoteRepository<'_> {
                     hash_chain: row.get::<_, Option<String>>(2)?.and_then(|json| serde_json::from_str(&json).ok()),
                     accepted_token: row.get(3)?,
                 };
-                Ok((standing, row.get::<_, String>(4)?, row.get::<_, Option<String>>(5)?))
+                Ok((standing, row.get(4)?, row.get(5)?))
             },
-        )?;
-        let date = date_for_token(&modified_at, sent_date.as_deref());
-        standing.completed(self.is_unsent(id)?, || self.sealed().legacy_token(ItemKind::Note, id, date, key))
+        ).optional()?)
     }
 
     /// The server dropped a note's versions when the note was deleted, so if it comes back,
