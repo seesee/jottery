@@ -13,7 +13,7 @@ Before you start: Node from `.nvmrc` (24), and rustup, which installs the compil
 | Admin dashboard and user portal | `cd admin && npm test` | about 280 | `admin-tests.yml` |
 | Sync server | `cd server && SQLX_OFFLINE=true cargo test --no-fail-fast` | about 880 | `server-tests.yml` |
 | TUI | `cd tui && cargo test --no-fail-fast` | about 1,425 | `tui-tests.yml` |
-| iOS | `xcodebuild test`, see below | about 2,090 | `ios-tests.yml` |
+| iOS | `xcodebuild test`, see below | about 2,530 | `ios-tests.yml` |
 | Android (parked) | `cd android-native && ./gradlew :app:testDebugUnitTest` | | `android-tests.yml`, by hand only |
 | iOS and Android editor bundles | `cd webview-bundles && npm run typecheck && npm run check:dist` | | `webview-bundles.yml` |
 
@@ -98,12 +98,12 @@ The Markdown preview, calc and outliner pages that iOS and Android show in web v
 [Sealed sync](docs/ARCHITECTURE.md#two-ways-to-sync) isn't switched on, so these tests are the only thing that runs it. They sync against a server made for the tests, which follows [docs/sync-protocol.md](docs/sync-protocol.md#version-2-not-yet-in-use), and need no real one. All of them are part of the ordinary suites. Two kinds are worth knowing:
 
 - **A hostile server.** The test server lies in one way at a time, always to the same vault: it swaps items, goes back in time, leaves things out, answers a push with nonsense, sends pages without end, changes a byte. After each, nothing of the user's may be lost, nothing may be sent that nobody wrote, and the sync must have ended and named what it couldn't verify. Then the server turns honest, and both sides have to agree again.
-- **Random devices.** Two or three devices of one account do anything the app offers, with syncs that lose their connection, are cut off, or have somebody at work in the middle. In the end all must hold the same and no text may be lost, but for what the test names and counts, such as a text that was typed over, one that was only on a device that got lost, one that wasn't saved when the app was closed, or some old versions of a note that was deleted and came back. Each run comes from a number, its **seed**; one that fails prints what was done, in order. Every run of the suite takes the same seeds, and iOS's also have one of the devices move the account.
+- **Random devices.** Two or three devices of one account do anything the app offers, with syncs that lose their connection, are cut off, or have somebody at work in the middle. In the end all must hold the same and no text may be lost, but for what the test names and counts, such as a text that was typed over, one that was only on a device that got lost, one that wasn't saved when the app was closed, or some old versions of a note that was deleted and came back. Each run comes from a number, its **seed**; one that fails prints what was done, in order. Every run of the suite takes the same seeds, which the table names.
 
 | | Hostile server | Random devices |
 |---|---|---|
 | Web | `src/lib/services/sealedSync.hostile.test.ts`, 138 tests | `src/lib/services/sealedSync.devices.test.ts`, seeds 201 to 400 |
-| iOS | `JotteryTests/SealedSyncHostileTests.swift`, 18 tests, most with a table of cases | `JotteryTests/SealedSyncDevicesTests.swift`, seeds 1 to 8 of each of four kinds |
+| iOS | `JotteryTests/SealedSyncHostileTests.swift`, 18 tests, most with a table of cases | `JotteryTests/SealedSyncDevicesTests.swift`, seeds 1 to 8 of each of its four kinds, and in CI 1 to 200 in a job of its own. Run some hundreds of others after a change to sync |
 | TUI | `tui/src/sealed_sync_tests/hostile/`, 15 tests, most with a table of cases | `tui/src/sealed_sync_tests/random/`, seeds 0 to 199 |
 
 To run other seeds, or more of them, after a change to sync:
@@ -116,6 +116,10 @@ SEEDS=5000 FROM=1001 npx vitest run sealedSync.devices
 TEST_RUNNER_RANDOM_SEEDS=1001-6000 xcodebuild test -project Jottery.xcodeproj -scheme Jottery \
   -destination 'platform=iOS Simulator,name=iPhone 17' \
   -disableAutomaticPackageResolution -only-testing:JotteryTests/SealedSyncDevicesTests
+
+# iOS: the same with TEST_RUNNER_RANDOM_SEEDS=1-200 is what CI runs. With TEST_RUNNER_RANDOM_LIFE=
+# as well, only one kind: sealed (from the start), moved (from version 1, by a device that isn't among
+# these), upgraded (from version 1, by one of these) or replaced (sealed, and one of these replaces its key)
 
 # TUI, from tui/: seeds 1001 to 6000. The end isn't included
 RANDOM_SEEDS=1001-6001 cargo test --bin jottery random_seeds -- --nocapture
@@ -154,7 +158,7 @@ All workflows are in `.github/workflows/` and can be started by hand.
 | `admin-tests.yml` | `admin/**`, `server/src/**`, `.nvmrc` | dashboard tests, type check, production build |
 | `server-tests.yml` | `server/**` | `cargo test`; clippy with warnings as errors (pull requests and `main` only) |
 | `tui-tests.yml` | `tui/**`, the fixtures, `scripts/smoke-test-tui.sh` | `cargo test` on Linux (default features, and the Windows release's) and macOS (SQLCipher); a Windows build and smoke test; clippy with warnings as errors (pull requests and `main` only) |
-| `ios-tests.yml` | `ios-native/**`, `webview-bundles/**`, `ink/**`, the fixtures, the TUI's and Android's backups | `xcodebuild test` on the simulator, in four jobs (the workflow lists the suites of three of them, the fourth runs all others), one test at a time in each (`-parallel-testing-enabled NO`: the runner can't launch that many web pages at once); an unsigned Release build |
+| `ios-tests.yml` | `ios-native/**`, `webview-bundles/**`, `ink/**`, the fixtures, the TUI's and Android's backups | `xcodebuild test` on the simulator, in four jobs (the workflow lists the suites of three of them, the fourth runs all others), one test at a time in each (`-parallel-testing-enabled NO`: the runner can't launch that many web pages at once); 200 random lives of each kind ([sealed sync](#sealed-sync)); an unsigned Release build |
 | `codeql-swift.yml` | none: started by hand | CodeQL for Swift |
 | `android-tests.yml` | nothing: started by hand only, as Android is parked | unit tests; a minified release build |
 | `webview-bundles.yml` | `webview-bundles/**`, `ink/**`, `.nvmrc` | type check; committed `dist` matches the lock file |
