@@ -134,7 +134,7 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
           ? await serverCopyForHistory(note, conflict, requireMasterKey(), true)
           : await lostSide(held, remote.chain);
         return {
-          write: tx => store({ ...note, ...noteAsServers(remote.token, local.chain) }, replaced, synced(), tx),
+          write: tx => store({ ...note, ...noteAsServers(remote.token, remote.chain) }, replaced, synced(), tx),
           after: () => { keeps(replaced); shown(); },
         };
       }

@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { hash, oldNote, oldVault, putRows, reopen, type OldRows } from '../../test/oldVault';
+import { openInTab } from '../../test/editorTab';
 import { actAt, closeAt, points, reset, worthActingAt, type Point } from '../../test/points';
 import type { TestAccount, WireItem } from '../../test/sealedAcceptance';
 import {
@@ -116,6 +117,25 @@ describe('a note in step with the old server', () => {
     expect(await search(2)).toMatchObject({ hashChain: [hash('search 2'), hash('their way')], needsSync: false });
     expect(await historyOf(1)).toEqual([]);
     expect(pushes(vault)).toEqual([]);
+  });
+
+  it.each([
+    ['another chain', { hashChain: [hash('note 1'), hash('their way')] }, {}],
+    ['another date of change', { modifiedAt: LATER }, {}],
+    ['another date of its beginning', { createdAt: '2025-01-01T00:00:00.000Z' }, {}],
+    ['no hash here', {}, { contentHash: undefined, hashChain: undefined }],
+  ])('that is open in the editor, and has %s there, is no conflict: what is typed goes on from it', async (_what, theirs, ours) => {
+    const row = await oldNote(1, ours);
+    const own = row.contentHash ?? await legacyToken(vault.keys, 'note', ID(1), legacyDate(EARLIER));
+    await there(1, [own], { content: 'text 1', tags: [], ...theirs });
+    await putRows({ notes: [row] });
+    const tab = openInTab((await noteService.getNote(ID(1)))!);
+    await joined();
+    expect(await isWaiting(1)).toBe(false);
+    expect(await note(1)).toMatchObject({ needsSync: false, ...theirs });
+    await tab.save('typed');
+    expect((await syncSealed(vault.account)).conflictNoteIds).toEqual([]);
+    expect([await theirText(1), await isWaiting(1), pushes(vault).flat().filter(name => name.startsWith('note'))]).toEqual(['typed', false, [`note ${ID(1)}`]]);
   });
 
   it('that is newer there, is taken, and nobody is asked', async () => {

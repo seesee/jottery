@@ -20,6 +20,7 @@ import type { JsonObject, NoteBody } from './sealedBody';
 import { syncSealed } from './sealedSync';
 import * as savedSearches from './savedSearchRepository';
 import { isInConflict, syncRepository } from './syncRepository';
+import { openInTab } from '../../test/editorTab';
 import { joinAtOnce } from '../../test/joinAtOnce';
 
 let vault: JoinedVault;
@@ -115,6 +116,22 @@ describe('a pulled note', () => {
     expect(pushes(vault)).toEqual([]);
     await noteService.updateNote(note.id, { content: 'mine, and more' });
     expect((await noteOf(note.id))!.hashChain!.slice(1)).toEqual(hashChain);
+  });
+
+  it('that is open in the editor, and another by its chain and dates only, is no conflict when everything is pulled again', async () => {
+    const [note] = await shared('mine');
+    const body = (await serverBody<'note'>(vault, 'note', note.id))!;
+    const tab = openInTab((await noteService.getNote(note.id))!);
+    const hashChain = [note.contentHash!, token('another way')];
+    await plantNote({ ...body, hashChain, modifiedAt: EARLIER, createdAt: EARLIER });
+    await getDB().put(STORES.SEALED_SYNC, { ...await syncRepository.openDevice().then(opened => opened!.device), cursor: '', lastFullPull: undefined } as never, 'device');
+    expect((await synced(vault)).conflictNoteIds).toEqual([]);
+    await tab.save('mine, and more');
+    expect((await synced(vault)).conflictNoteIds).toEqual([]);
+    expect(isInConflict(await stateOf(note.id) ?? undefined)).toBe(false);
+    const sent = (await serverBody<'note'>(vault, 'note', note.id))!;
+    expect(sent.content).toBe('mine, and more');
+    expect(sent.hashChain.slice(1)).toEqual(hashChain);
   });
 
   it('with another chain leaves that of an unsent change alone', async () => {
@@ -454,11 +471,11 @@ describe('a conflict that waits', () => {
 
   it('is over if the server took this side after all', async () => {
     const note = await inConflict();
-    const body = { ...await serverBody(vault, 'note', note.id), content: 'mine', hashChain: [note.contentHash!, token('first')] };
+    const body = { ...await serverBody(vault, 'note', note.id), content: 'mine', hashChain: [note.contentHash!, token('their way'), token('first')] };
     await plantNote(body);
     await synced(vault);
     expect(isInConflict(await stateOf(note.id))).toBe(false);
-    expect(await noteOf(note.id)).toMatchObject({ needsSync: false, serverHash: note.contentHash });
+    expect(await noteOf(note.id)).toMatchObject({ needsSync: false, serverHash: note.contentHash, hashChain: body.hashChain });
   });
 
   it('is over if the server\'s side went on from this one', async () => {
