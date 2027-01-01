@@ -27,6 +27,8 @@ pub struct MoveRecord {
     pub move_id: String,
     pub generation: u64,
     pub cursor: String,
+    /// A commit went out, and nothing has said since that it wasn't made
+    pub is_commit_sent: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -163,16 +165,22 @@ impl SealedSyncRepository<'_> {
     pub fn move_record(&self, user_id: &str) -> Result<Option<MoveRecord>> {
         let record = self.conn
             .query_row(
-                "SELECT purpose, key_id, move_id, generation, cursor FROM pending_key WHERE user_id = ?1 AND move_id IS NOT NULL",
+                "SELECT purpose, key_id, move_id, generation, cursor, commit_sent FROM pending_key WHERE user_id = ?1 AND move_id IS NOT NULL",
                 params![user_id],
-                |row| Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, row.get::<_, i64>(3)?, row.get(4)?)),
+                |row| Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, row.get::<_, i64>(3)?, row.get(4)?, row.get(5)?)),
             )
             .optional()?;
-        let Some((purpose, key_id, move_id, generation, cursor)) = record else {
+        let Some((purpose, key_id, move_id, generation, cursor, is_commit_sent)) = record else {
             return Ok(None);
         };
         let purpose = KeyPurpose::of(&purpose).filter(|purpose| *purpose != KeyPurpose::First);
-        purpose.map(|purpose| Ok(MoveRecord { purpose, key_id, move_id, generation: generation.try_into()?, cursor })).transpose()
+        purpose.map(|purpose| Ok(MoveRecord { purpose, key_id, move_id, generation: generation.try_into()?, cursor, is_commit_sent })).transpose()
+    }
+
+    /// Goes before the commit, so that not even a crash makes it unsaid
+    pub fn mark_commit_sent(&self, is_sent: bool) -> Result<()> {
+        self.conn.execute("UPDATE pending_key SET commit_sent = ?1 WHERE commit_sent <> ?1", params![is_sent])?;
+        Ok(())
     }
 
     pub fn set_move_cursor(&self, cursor: &str) -> Result<()> {
@@ -344,7 +352,7 @@ mod tests {
         sealed.set_move_cursor("here").unwrap();
         sealed.name_move_row(&named("file", "x"), None).unwrap();
         let record = MoveRecord {
-            purpose: KeyPurpose::Replace, key_id: pending.key_id(), move_id: "the move".to_string(), generation: 3, cursor: "here".to_string(),
+            purpose: KeyPurpose::Replace, key_id: pending.key_id(), move_id: "the move".to_string(), generation: 3, cursor: "here".to_string(), is_commit_sent: false,
         };
         assert_eq!(sealed.move_record(&pending.user_id).unwrap(), Some(record.clone()));
         assert_eq!(sealed.move_record(&made_up()).unwrap(), None);

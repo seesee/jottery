@@ -71,10 +71,13 @@ impl Moving<'_, '_, '_> {
             }
 
             let wrapped_key = self.text_for_commit()?;
+            // Before it's sent, so that not even a crash leaves it unsaid
+            self.store(|| self.run.sealed().mark_commit_sent(true))?;
             if self.run.joiner.link.is_cancelled() {
+                self.run.take_doubt_back();
                 return Err(SealedSyncError::Cancelled.into());
             }
-            self.run.account.require_sync_on()?;
+            self.run.account.require_sync_on().inspect_err(|_| self.run.take_doubt_back())?;
             let (files, items): (Vec<ItemRef>, Vec<ItemRef>) = left.iter().map(|(name, _)| name.clone()).partition(|name| name.kind == FILE);
             let left_behind = Absent { items, blobs: files.into_iter().map(|file| file.id).collect() };
             let key_updated_at = self.run.present.as_ref().and_then(|present| present.key_updated_at.clone());
@@ -89,13 +92,17 @@ impl Moving<'_, '_, '_> {
                 left_behind: &left_behind,
             };
             let (sure, may_be_done) = (self.run.sure.clone(), self.run.may_be_done.clone());
-            let end = match self.run.ask_by(&sure, |account| {
+            let answered = self.run.ask_by(&sure, |account| {
                 let answer = account.client.commit_move(&commit);
                 if answer.as_ref().map_or_else(|error| !is_refusal(*error), |answer| matches!(answer, Committed::Done(..))) {
                     may_be_done.set(true);
                 }
                 Ok(answer?)
-            }) {
+            });
+            if !self.run.may_be_done.get() {
+                self.run.take_doubt_back();
+            }
+            let end = match answered {
                 Ok(Committed::Done(..)) => {
                     // To believe this would be to join with a key that the account doesn't have
                     let found = self.run.ask_by(&sure, |account| account.read_situation())?;
@@ -241,8 +248,16 @@ impl Run<'_, '_> {
     pub(super) fn has_moved(&self, found: &Reading) -> bool {
         if super::misfit(self.request.purpose, found.situation).is_none() {
             self.may_be_done.set(false);
+            self.take_doubt_back();
         }
         found.situation == Situation::Committed
+    }
+
+    /// No commit was made, also if the user has stopped this. If that can't be stored, it only stays in doubt
+    fn take_doubt_back(&self) {
+        if self.record().is_ok_and(|record| record.is_some_and(|record| record.is_commit_sent)) {
+            let _ = self.sure.store(|| self.sealed().mark_commit_sent(false));
+        }
     }
 
     /// Nobody is told that nothing came of a commit if something may have. The vault says more, if it can be had

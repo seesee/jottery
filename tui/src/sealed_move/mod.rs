@@ -405,7 +405,12 @@ pub fn run_move(joiner: &Joiner<'_>, request: &MoveRequest<'_>, pace: &dyn Pace,
         None => Ok(MoveResult::SyncIsRunning),
     });
     let copied_notes = std::mem::take(&mut run.copied_notes);
-    MoveOutcome { result: result.unwrap_or_else(|end| answer(joiner, end)), copied_notes }
+    let mut result = result.unwrap_or_else(|end| answer(joiner, end));
+    // Also an earlier call's, for as long as the server can't be asked what came of it
+    if let MoveResult::Stopped { may_be_done, .. } = &mut result {
+        *may_be_done |= run.record().ok().flatten().is_some_and(|record| record.is_commit_sent);
+    }
+    MoveOutcome { result, copied_notes }
 }
 
 /// Whatever ends a move, as what the user can be told

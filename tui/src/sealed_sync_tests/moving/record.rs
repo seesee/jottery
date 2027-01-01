@@ -346,6 +346,36 @@ fn a_commit_that_gets_there_late_is_not_thrown_away() {
     }
 }
 
+/// Point 45: as long as nothing says what came of a commit, nobody is told that nothing did. Only the
+/// account as it was before says so.
+#[test]
+fn a_later_call_that_cannot_reach_the_server_still_says_that_it_may_be_done() {
+    for purpose in PURPOSES {
+        let mut world = Either::new(purpose);
+        let (end, ..) = world.undisturbed();
+        world.start();
+        world.server.before(|seen| seen.is(ITEMS).then(Answer::lost));
+        world.run();
+        world.server.before(|_| Some(Answer::lost()));
+        assert_eq!(stop_of(&world.run()), (MoveStop::Sync(StopReason::Offline), false), "{purpose:?}, before any commit");
+
+        world.server.before(|seen| seen.is(COMMIT).then(Answer::lost));
+        assert!(!stop_of(&world.run()).1, "{purpose:?}, the account was read after it");
+        let mut is_down = false;
+        world.server.before(move |seen| {
+            is_down |= seen.is(COMMIT);
+            is_down.then(Answer::lost)
+        });
+        for call in ["the one that sent it", "a later one", "one more"] {
+            assert_eq!(stop_of(&world.run()), (MoveStop::Sync(StopReason::Offline), true), "{purpose:?}, {call}");
+        }
+        world.server.before(|seen| seen.is("POST vault/next").then(Answer::lost));
+        assert_eq!(stop_of(&world.run()), (MoveStop::Sync(StopReason::Offline), false), "{purpose:?}, the account is as it was");
+        world.server.behave();
+        assert_eq!(world.end("after all"), end, "{purpose:?}");
+    }
+}
+
 /// Giving up is for the move that was seen, and not for the next one.
 #[test]
 fn an_earlier_move_that_is_given_up_leaves_the_one_of_now() {

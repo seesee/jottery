@@ -24,6 +24,10 @@ ALTER TABLE sealed_sync ADD COLUMN joining TEXT;
 ALTER TABLE sealed_sync ADD COLUMN password_elsewhere INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sealed_sync ADD COLUMN password_told INTEGER NOT NULL DEFAULT 0;
 
+-- key_trouble: more about such a wrapped key, as a check at unlock found it: 'cannotOpen' with this
+-- vault's password, or 'damaged', so that no password opens it. None if it was changed elsewhere.
+ALTER TABLE sealed_sync ADD COLUMN key_trouble TEXT;
+
 -- brought: the pull of a device that joins had something under this id, so it's no item that the
 -- server lacks
 ALTER TABLE notes ADD COLUMN brought INTEGER NOT NULL DEFAULT 0;
@@ -72,7 +76,8 @@ CREATE TABLE own_wrappings (
 -- A key that isn't the account's yet, stored before anything is sent under it, and the move that
 -- it's for. sync_key is ciphertext under the vault's master key. purpose: 'first' for an empty
 -- account's first key, which takes no move, 'upgrade' or 'replace'. cursor: how far the copy in
--- use has been read and sent, empty for not at all.
+-- use has been read and sent, empty for not at all. commit_sent: a commit of it went out, and
+-- nothing has said since that it wasn't made.
 CREATE TABLE pending_key (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     user_id TEXT NOT NULL,
@@ -81,7 +86,18 @@ CREATE TABLE pending_key (
     key_id TEXT NOT NULL,
     generation INTEGER NOT NULL,
     move_id TEXT,
-    cursor TEXT NOT NULL DEFAULT ''
+    cursor TEXT NOT NULL DEFAULT '',
+    commit_sent INTEGER NOT NULL DEFAULT 0
+);
+
+-- What the user has answered about an account, by its user id, for as long as the question stands.
+-- offer_put_off: the upgrade is for later, and is offered in Settings only. is_paused: nothing is
+-- uploaded to the emptied account. move_stopped: a move waits until they go on with it themselves.
+CREATE TABLE account_answers (
+    user_id TEXT PRIMARY KEY NOT NULL,
+    offer_put_off INTEGER NOT NULL DEFAULT 0,
+    is_paused INTEGER NOT NULL DEFAULT 0,
+    move_stopped INTEGER NOT NULL DEFAULT 0
 );
 
 -- What that move has read: each item by its name, and each file under the kind 'file'. Named before
