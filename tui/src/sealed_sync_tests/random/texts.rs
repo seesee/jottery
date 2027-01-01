@@ -76,6 +76,13 @@ impl Texts {
         self.dated.insert(number, (at, for_devices));
     }
 
+    /// Whoever changes or keeps the note gives it another date than the file's
+    pub fn is_in_a_note_of(&mut self, number: u32, at: DateTime<Utc>) {
+        if let Some((dated, _)) = self.dated.get_mut(&number) {
+            *dated = at.min(*dated);
+        }
+    }
+
     /// Whether a deletion made then by this device can explain that a text has gone, which whoever made it never saw
     pub fn is_before(&self, number: u32, deleted_at: DateTime<Utc>, device: &str) -> bool {
         let dated = self.dated.get(&number).filter(|(_, devices)| devices.contains(device)).map(|(at, _)| at);

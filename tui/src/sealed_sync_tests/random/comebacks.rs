@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Utc};
 
 use super::household::{Home, Household};
+use super::texts::numbers_in;
 use crate::repository::sealed::ItemKind;
 
 /// The name of a device, and a version
@@ -121,6 +122,9 @@ impl Household {
             let (before, after) = (before.get(&home.name).cloned().unwrap_or_default(), home.states());
             comebacks.are_changed(&home, after.iter().filter(|(note, state)| before.get(*note) != Some(*state)).map(|(note, _)| note.clone()));
             home.look_at_histories();
+            for note in home.note_ids().iter().map(|id| home.device.note(id)) {
+                numbers_in(&note.content).into_iter().for_each(|text| self.texts.borrow_mut().is_in_a_note_of(text, note.modified_at));
+            }
             // The other side of a conflict is no part of what its deletion names, so that stays.
             // Until it joins, a device tells nobody that the days of a note are over that came in the bin
             let is_told = |note: &str| [&in_conflict, &of_later].iter().all(|notes| !notes.contains(&(home.name.clone(), note.to_string()))) && home.count_of(&format!("note_deletions WHERE id = '{note}'")) > 0;
