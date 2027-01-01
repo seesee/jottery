@@ -163,10 +163,31 @@ fn remember_server_key(conn: &Connection, seen: Option<String>, stale: bool) -> 
     repo.update_metadata(&metadata)
 }
 
+/// What is stored as seen for a server key that turned out not to be this device's. It's no
+/// fingerprint, so what this device may owe later is never owed to that one.
+const ANOTHER_KEY: &str = "another key";
+
 /// The envelope that the vault has now. Each change of password makes a new one, so this tells
 /// whether there has been one since, also by another copy of the program.
 fn present_envelope(conn: &Connection) -> Result<Option<String>> {
     Ok(EncryptionRepository::new(conn).get()?.and_then(|metadata| metadata.local_wrapped_master))
+}
+
+/// Record that the server's key is `seen`, and that nothing is owed to it, as found or done with
+/// the password of `envelope`. This belongs in the transaction of `write_for`.
+///
+/// If the vault has another envelope by now, it has another password too, and the mark is that
+/// change's: it stays. Then only a copy that is this device's own (`is_ours`) is recorded, which
+/// the change may replace. Returns whether the envelope is still the same.
+fn settle_server_key(conn: &Connection, envelope: &Option<String>, seen: Option<String>, is_ours: bool) -> Result<bool> {
+    let is_present = present_envelope(conn)? == *envelope;
+    if is_present {
+        remember_server_key(conn, seen, false)?;
+    } else if is_ours {
+        let is_owed = SyncRepository::new(conn).get_metadata()?.is_some_and(|metadata| metadata.server_key_stale);
+        remember_server_key(conn, seen, is_owed)?;
+    }
+    Ok(is_present)
 }
 
 /// Settle which master key this device uses now it's connected to `account`,
@@ -300,7 +321,6 @@ pub(crate) fn check_server_key(
     }
 
     let account = SyncRepository::new(conn).connection()?;
-    let remember = |seen, stale| write_for(conn, link, &account, || remember_server_key(conn, seen, stale));
     let metadata = SyncRepository::new(conn).get_metadata()?.unwrap_or_default();
     if metadata.last_sync_at.is_none() {
         return Ok(None);
@@ -309,6 +329,16 @@ pub(crate) fn check_server_key(
     let Some((endpoint, api_key, user_id)) = connection_details(conn, crypto, master_key)? else {
         return Ok(None);
     };
+
+    // Another copy of the program may have changed the password, and owe the server the key
+    // wrapped with that. This one's old password has nothing to say about it. The envelope is
+    // read after the metadata, so a change in between is noticed
+    let envelope = present_envelope(conn)?;
+    if envelope.is_some() && !vault::password_matches(conn, crypto, notes_password, master_key)? {
+        log("[Envelope] The password was changed by another copy of the program");
+        return Ok(None);
+    }
+    let settle = |seen, is_ours| write_for(conn, link, &account, || settle_server_key(conn, &envelope, seen, is_ours));
 
     let client = AuthClient::new(endpoint);
     let server = ServerLink { client: &client, api_key: &api_key, user_id: &user_id };
@@ -323,12 +353,12 @@ pub(crate) fn check_server_key(
 
         let purpose = match found.state {
             ServerKey::Matches => {
-                remember(found.fingerprint, false)?;
+                settle(found.fingerprint, true)?;
                 return Ok(None);
             }
             ServerKey::Differs => {
-                remember(found.fingerprint, false)?;
-                return Ok(Some(t!("envelope.diverged").to_string()));
+                let is_settled = settle(Some(ANOTHER_KEY.to_string()), false)?;
+                return Ok(is_settled.then(|| t!("envelope.diverged").to_string()));
             }
             ServerKey::Unknown => return Ok(None),
             ServerKey::Missing => KeyWrite::First,
@@ -337,14 +367,14 @@ pub(crate) fn check_server_key(
             }
             ServerKey::Unreadable => {
                 let seen = if lost_a_race { found.fingerprint } else { metadata.server_key_seen };
-                remember(seen, false)?;
-                return Ok(Some(t!("envelope.password_changed_elsewhere").to_string()));
+                let is_settled = settle(seen, false)?;
+                return Ok(is_settled.then(|| t!("envelope.password_changed_elsewhere").to_string()));
             }
         };
 
         match upload_wrapped_key(crypto, &server, notes_password, master_key, purpose)? {
             Upload::Stored(fingerprint) => {
-                remember(Some(fingerprint), false)?;
+                settle(Some(fingerprint), true)?;
                 log("[Envelope] Gave the server a wrapped key the notes password can open");
                 return Ok(None);
             }
@@ -364,14 +394,13 @@ enum Rewrap {
     Refused(String),
 }
 
-/// Give the server the key wrapped with the new notes password, if that's safe. `before` is
-/// what this device knew of the server's copy before the change marked it as owed.
+/// Give the server the key wrapped with the new notes password, if that's safe.
 fn rewrap_on_server(
     app: &App,
     current_password: &str,
     new_password: &str,
     master_key: &[u8; 32],
-    before: &SyncMetadata,
+    owed: &Owed,
 ) -> Result<Rewrap> {
     let db = app.db.as_ref().ok_or_else(|| anyhow::anyhow!("Database not unlocked"))?;
     let _lock = beside_others(db.connection()).context("This device is joining an account")?;
@@ -380,9 +409,11 @@ fn rewrap_on_server(
     let Some((endpoint, api_key, user_id)) = connection_details(db.connection(), &app.crypto, master_key)? else {
         return Ok(Rewrap::Done);
     };
-    let account = AccountConnection::of(before);
-    let remember = |seen| {
-        write_for(db.connection(), &SyncLink::default(), &account, || remember_server_key(db.connection(), seen, false))
+    let account = AccountConnection::of(&owed.before);
+    let settle = |seen| {
+        write_for(db.connection(), &SyncLink::default(), &account, || {
+            settle_server_key(db.connection(), &owed.envelope, seen, true)
+        })
     };
 
     let client = AuthClient::new(endpoint);
@@ -403,10 +434,10 @@ fn rewrap_on_server(
                 // Another device may already have set this very password
                 let with_new = inspect_server_key(&app.crypto, &server, new_password, master_key)?;
                 if with_new.state == ServerKey::Matches {
-                    remember(with_new.fingerprint)?;
+                    settle(with_new.fingerprint)?;
                     return Ok(Rewrap::Done);
                 }
-                if lost_a_race || !may_replace_unreadable(before, found.fingerprint.as_deref()) {
+                if lost_a_race || !may_replace_unreadable(&owed.before, found.fingerprint.as_deref()) {
                     return Ok(Rewrap::Refused(t!("envelope.password_changed_elsewhere").to_string()));
                 }
                 KeyWrite::Repair { updated_at: found.updated_at.as_deref() }
@@ -415,7 +446,7 @@ fn rewrap_on_server(
 
         match upload_wrapped_key(&app.crypto, &server, new_password, master_key, purpose)? {
             Upload::Stored(fingerprint) => {
-                remember(Some(fingerprint))?;
+                settle(Some(fingerprint))?;
                 return Ok(Rewrap::Done);
             }
             Upload::Lost => lost_a_race = true,
@@ -425,10 +456,25 @@ fn rewrap_on_server(
     Ok(Rewrap::Refused(t!("envelope.key_keeps_changing").to_string()))
 }
 
+/// What a change of password left to do on the server.
+pub(crate) struct Owed {
+    /// What this device knew of the server's copy before the change marked it as owed
+    before: SyncMetadata,
+    /// The envelope that the change stored, so that only what is owed for it gets settled
+    envelope: Option<String>,
+}
+
 /// Note that the server's copy of the key has to be wrapped again, for a device with an
 /// account. This goes in the transaction that changes the password, so that the copy is
 /// still renewed if the program ends before the server has answered. Returns what was known
 /// before, if there's an account.
+///
+/// That is lost if the program ends, or the request fails. The next check then goes by the mark
+/// alone, and there's one copy that it replaces though another device wrapped it: the one that a
+/// check lost a race to, and so knows, if it's still there. Nothing is lost by that. It holds
+/// the same key as what replaces it, which this vault and the other device's each have a
+/// wrapping of too. The other device hears that the password was changed elsewhere, and goes on
+/// with its own. One that a check has found to hold another key is never replaced (`ANOTHER_KEY`).
 fn owe_server_key(conn: &Connection, crypto: &CryptoService, master_key: &[u8; 32]) -> Result<Option<SyncMetadata>> {
     // One whose details can't be read is an account too
     if let Ok(None) = connection_details(conn, crypto, master_key) {
@@ -442,13 +488,14 @@ fn owe_server_key(conn: &Connection, crypto: &CryptoService, master_key: &[u8; 3
 /// Give this device's vault the password `new`, in place of `current`.
 ///
 /// All of it is stored or none. After a failure the app has the vault open as it was, or has no
-/// database any more if it couldn't be opened again. Returns what `owe_server_key` does.
+/// database any more if it couldn't be opened again. Returns what is left to do on the server,
+/// if there's an account.
 pub(crate) fn change_local_password(
     app: &mut App,
     current: &str,
     new: &str,
     master_key: &[u8; 32],
-) -> Result<Option<SyncMetadata>> {
+) -> Result<Option<Owed>> {
     let db = app.db.take().ok_or_else(|| anyhow::anyhow!("Database not unlocked"))?;
     let crypto = &app.crypto;
     let (mut before, mut stored) = (None, None);
@@ -469,13 +516,17 @@ pub(crate) fn change_local_password(
         _ => changed,
     };
     app.db = db;
-    changed.map(|()| before)
+    changed.map(|()| before.map(|before| Owed { before, envelope: stored }))
 }
 
-/// Take back what `owe_server_key` noted.
-fn forget_debt(app: &App, before: &SyncMetadata) -> Result<()> {
+/// Take back what `owe_server_key` noted, unless there has been another change since.
+fn forget_debt(app: &App, owed: &Owed) -> Result<()> {
     let conn = app.db.as_ref().context("Database not unlocked")?.connection();
+    let before = &owed.before;
     write_for(conn, &SyncLink::default(), &AccountConnection::of(before), || {
+        if present_envelope(conn)? != owed.envelope {
+            return Ok(());
+        }
         remember_server_key(conn, before.server_key_seen.clone(), before.server_key_stale)
     })
 }
@@ -497,21 +548,21 @@ pub fn change_password(
     // A running sync holds the old password, and it may be about to use it on the server
     super::sync::cancel_background_sync(app);
 
-    let before = change_local_password(app, current_password, new_password, master_key)?;
+    let owed = change_local_password(app, current_password, new_password, master_key)?;
     app.debug_log("[ChangePassword] This device's vault has the new password");
     app.unlock_password = Some(Zeroizing::new(new_password.to_string()));
     super::auth::renew_stored_password(app, new_password);
 
     // Without an account there's nobody to tell
-    let Some(before) = before else {
+    let Some(owed) = owed else {
         return Ok(());
     };
-    match rewrap_on_server(app, current_password, new_password, master_key, &before) {
+    match rewrap_on_server(app, current_password, new_password, master_key, &owed) {
         Ok(Rewrap::Done) => {}
         Ok(Rewrap::Refused(reason)) => {
             app.error = Some(reason);
             // Nothing is owed to a copy that has to be left alone
-            if let Err(e) = forget_debt(app, &before) {
+            if let Err(e) = forget_debt(app, &owed) {
                 app.debug_log(&format!("[ChangePassword] Could not take the mark away: {e}"));
             }
         }
@@ -570,7 +621,11 @@ mod tests {
         hide_next_get: Arc<Mutex<bool>>,
         /// An older server: it offers no updatedAt and ignores conditions
         older: Arc<Mutex<bool>>,
+        /// Done once, when the next request has come and before it's answered
+        meanwhile: Arc<Mutex<Option<Meanwhile>>>,
     }
+
+    type Meanwhile = Box<dyn FnOnce() + Send>;
 
     impl StubServer {
         fn start(blob: Option<String>) -> Self {
@@ -583,6 +638,8 @@ mod tests {
             let written_first: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
             let hide_next_get = Arc::new(Mutex::new(false));
             let older = Arc::new(Mutex::new(false));
+            let meanwhile: Arc<Mutex<Option<Meanwhile>>> = Arc::default();
+            let server_meanwhile = meanwhile.clone();
             let (server_stored, server_puts, server_seen) = (stored.clone(), puts.clone(), seen.clone());
             let (server_refusing, server_written, server_hiding, server_older) =
                 (refusing_puts.clone(), written_first.clone(), hide_next_get.clone(), older.clone());
@@ -594,6 +651,9 @@ mod tests {
                     let Some(request) = read_request(&mut stream) else {
                         continue;
                     };
+                    if let Some(act) = server_meanwhile.lock().unwrap().take() {
+                        act();
+                    }
                     let if_match = request.header("if-match").map(String::from);
                     let (method, body) = (request.method, request.body);
                     let is_older = *server_older.lock().unwrap();
@@ -650,7 +710,7 @@ mod tests {
                 }
             });
 
-            Self { endpoint, stored, puts, seen, refusing_puts, written_first, hide_next_get, older }
+            Self { endpoint, stored, puts, seen, refusing_puts, written_first, hide_next_get, older, meanwhile }
         }
 
         /// Fail every upload from now on, or stop failing them.
@@ -1043,6 +1103,116 @@ mod tests {
         assert!(!seen_and_stale(&app).1);
         let blob = server.blob().unwrap();
         assert_eq!(unwrap_server_key(&crypto, &new_password, USER_ID, &blob).unwrap(), key);
+    }
+
+    /// The same with its vault in a file, which another copy of the program can open.
+    fn app_with_a_file(endpoint: &str, key: [u8; 32], password: &str) -> App {
+        let mut app = connected_app(endpoint, key, true);
+        let metadata = SyncRepository::new(app.db.as_ref().unwrap().connection()).get_metadata().unwrap().unwrap();
+        let db = Database::open(&app.db_path, password).unwrap();
+        SyncRepository::new(db.connection()).update_metadata(&metadata).unwrap();
+        vault::store_local_envelope(db.connection(), &app.crypto, password, &key).unwrap();
+        app.db = Some(db);
+        app
+    }
+
+    /// Another copy of the program changes the password while the server has this one's next
+    /// request, and hasn't asked the server yet. The file keeps the password that this copy can read it with.
+    fn changed_meanwhile(server: &StubServer, app: &App, file_password: &str, new: &str, key: [u8; 32]) {
+        let (path, file_password, new) = (app.db_path.clone(), file_password.to_string(), new.to_string());
+        *server.meanwhile.lock().unwrap() = Some(Box::new(move || {
+            let crypto = CryptoService::new();
+            let other = Database::open_another(&path, &file_password).unwrap();
+            vault::store_local_envelope(other.connection(), &crypto, &new, &key).unwrap();
+            owe_server_key(other.connection(), &crypto, &key).unwrap();
+        }));
+    }
+
+    /// On a build that doesn't encrypt the file, a copy that was unlocked with the old password
+    /// goes on. What it finds with that says nothing about the new one.
+    #[test]
+    fn a_check_with_the_old_password_does_not_cancel_what_is_owed() {
+        let crypto = CryptoService::new();
+        let (old_password, new_password) = (random_password(), random_password());
+        let key = crypto.generate_master_key();
+        let server = StubServer::start(Some(blob_for(&crypto, &old_password, &key)));
+        let mut app = connected_app(&server.endpoint, key, true);
+        vault::store_local_envelope(app.db.as_ref().unwrap().connection(), &crypto, &old_password, &key).unwrap();
+        change_local_password(&mut app, &old_password, &new_password, &key).unwrap();
+
+        repair_server_key(&mut app, &old_password).unwrap();
+
+        assert!(seen_and_stale(&app).1);
+        repair_server_key(&mut app, &new_password).unwrap();
+        assert!(app.error.is_none());
+        assert!(!seen_and_stale(&app).1);
+        assert!(unwrap_server_key(&crypto, &new_password, USER_ID, &server.blob().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn a_check_during_which_the_password_changes_does_not_cancel_what_is_owed() {
+        let crypto = CryptoService::new();
+        let (old_password, new_password) = (random_password(), random_password());
+        let key = crypto.generate_master_key();
+        let server = StubServer::start(Some(blob_for(&crypto, &old_password, &key)));
+        let mut app = app_with_a_file(&server.endpoint, key, &old_password);
+        changed_meanwhile(&server, &app, &old_password, &new_password, key);
+
+        repair_server_key(&mut app, &old_password).unwrap();
+
+        assert!(seen_and_stale(&app).1);
+        repair_server_key(&mut app, &new_password).unwrap();
+        assert!(app.error.is_none());
+        assert!(unwrap_server_key(&crypto, &new_password, USER_ID, &server.blob().unwrap()).is_ok());
+    }
+
+    /// Two changes, the second while the key for the first is on its way, by a check or by the
+    /// change itself. The server's copy is this device's own then, and the second replaces it.
+    #[test]
+    fn a_second_change_is_still_owed_once_the_first_is_delivered() {
+        for is_by_a_check in [true, false] {
+            let crypto = CryptoService::new();
+            let [first, second, third] = [(); 3].map(|()| random_password());
+            let key = crypto.generate_master_key();
+            let server = StubServer::start(Some(blob_for(&crypto, &first, &key)));
+            let mut app = app_with_a_file(&server.endpoint, key, &first);
+            repair_server_key(&mut app, &first).unwrap();
+
+            if is_by_a_check {
+                change_local_password(&mut app, &first, &second, &key).unwrap();
+                changed_meanwhile(&server, &app, &second, &third, key);
+                repair_server_key(&mut app, &second).unwrap();
+            } else {
+                changed_meanwhile(&server, &app, &second, &third, key);
+                change_password(&mut app, &first, &second, &key).unwrap();
+            }
+
+            assert_eq!(server.put_count(), 1);
+            assert!(seen_and_stale(&app).1, "{is_by_a_check}");
+            repair_server_key(&mut app, &third).unwrap();
+            assert!(app.error.is_none(), "{is_by_a_check}");
+            assert!(!seen_and_stale(&app).1);
+            assert!(unwrap_server_key(&crypto, &third, USER_ID, &server.blob().unwrap()).is_ok());
+        }
+    }
+
+    /// The account has another key than this device, which the last check found. A change that's
+    /// cut off mustn't replace that with this device's: the other devices' notes are under it.
+    #[test]
+    fn a_change_that_is_cut_off_never_replaces_another_key() {
+        let crypto = CryptoService::new();
+        let (old_password, new_password) = (random_password(), random_password());
+        let (this_device, the_account) = (crypto.generate_master_key(), crypto.generate_master_key());
+        let server = StubServer::start(Some(blob_for(&crypto, &old_password, &the_account)));
+        let mut app = connected_app(&server.endpoint, this_device, true);
+        vault::store_local_envelope(app.db.as_ref().unwrap().connection(), &crypto, &old_password, &this_device).unwrap();
+        repair_server_key(&mut app, &old_password).unwrap();
+
+        change_local_password(&mut app, &old_password, &new_password, &this_device).unwrap();
+        repair_server_key(&mut app, &new_password).unwrap();
+
+        assert_eq!(server.put_count(), 0);
+        assert!(app.error.is_some());
     }
 
     /// The way out of the warning above: set this device to the password the other
