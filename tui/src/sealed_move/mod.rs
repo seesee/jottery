@@ -528,8 +528,12 @@ impl<'a, 'e> Run<'a, 'e> {
     fn prepare(&mut self) -> Ended<()> {
         self.envelope = Envelope::opened_by(self.joiner.conn, self.request.chosen(), self.joiner.key)?;
         self.send_owed_old_key()?;
+        // A sync, or another copy of the program, can send it at any moment, and what was read before that is out of
+        // date. So this looks before it reads, and again for a change that came meanwhile
+        let was_owed = self.sealed().owed_to_own_vault()?.is_some();
         let mut found = self.read_account()?;
-        if found.situation == Situation::Current && self.request.purpose == MovePurpose::ReplaceKey && self.sealed().owed_to_own_vault()?.is_some() {
+        let is_to_replace = found.situation == Situation::Current && self.request.purpose == MovePurpose::ReplaceKey;
+        if is_to_replace && (was_owed || self.sealed().owed_to_own_vault()?.is_some()) {
             self.send_owed_key()?;
             found = self.read_account()?;
         }
@@ -550,8 +554,7 @@ impl<'a, 'e> Run<'a, 'e> {
     /// move: the account's old key is still under the last one, and the user can't be expected to know that.
     fn send_owed_old_key(&self) -> Result<()> {
         let Joiner { conn, key, link, log, .. } = *self.joiner;
-        let is_owed = SyncRepository::new(conn).get_metadata()?.is_some_and(|metadata| metadata.server_key_stale);
-        if self.request.purpose == MovePurpose::Upgrade && is_owed && self.is_vaults_password(self.request.password)? {
+        if self.request.purpose == MovePurpose::Upgrade && self.is_old_key_owed()? && self.is_vaults_password(self.request.password)? {
             if let Err(error) = check_server_key(conn, &CryptoService::new(), key, self.request.password, link, log) {
                 log(&format!("[Move] The account's wrapped key is still owed: {error}"));
             }
@@ -570,6 +573,10 @@ impl<'a, 'e> Run<'a, 'e> {
             KeySent::StillOwed => Err(End::said(MoveResult::WrongPassword)),
             KeySent::Nothing | KeySent::Stored | KeySent::PasswordElsewhere | KeySent::VaultChanged(_) => Ok(()),
         }
+    }
+
+    fn is_old_key_owed(&self) -> Result<bool> {
+        Ok(SyncRepository::new(self.joiner.conn).get_metadata()?.is_some_and(|metadata| metadata.server_key_stale))
     }
 
     /// Whether a change of this vault's password is to replace this text
@@ -620,6 +627,7 @@ impl<'a, 'e> Run<'a, 'e> {
             return Ok(());
         }
 
+        let was_owed = self.is_old_key_owed()?;
         let Some(found) = self.ask(|account| Ok(account.client.old_wrapped_key()?))? else {
             // The notes are then under the master key of whoever has synced them
             if !self.is_vaults_password(self.request.password)? {
@@ -642,6 +650,10 @@ impl<'a, 'e> Run<'a, 'e> {
         let Ok(wrapped) = serde_json::from_str::<EncryptedData>(&found.blob) else {
             return Err(SyncStopped::from(StopReason::UnreadableKey).into());
         };
+        if was_owed && !self.is_old_key_owed()? {
+            // Another copy of the program has just sent it, so this can be the text from before
+            return self.open_present(vault);
+        }
         let crypto = CryptoService::new();
         let wrapping_key = Zeroizing::new(crypto.derive_wrapping_key(self.request.password, &self.user_id)?);
         let opened = crypto.unwrap_master_key(&wrapping_key, &wrapped).ok().map(Zeroizing::new);

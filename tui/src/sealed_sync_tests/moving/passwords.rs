@@ -458,6 +458,48 @@ fn a_key_is_replaced_right_after_a_change_of_password_that_the_server_lacks() {
     }
 }
 
+/// Another copy of the program, or a sync that was still running, sends what is owed just as the move has read the
+/// account. What it read is then from before, and the password that was typed is right
+#[test]
+fn a_change_of_password_that_arrives_as_the_move_begins_is_not_taken_for_a_wrong_one() {
+    let (world, new) = owing();
+    let (server, on_server) = (world.server.clone(), world.account.on_server.clone());
+    world.device.once_answered(&world.server, "GET vault", move |vault| {
+        let sealed = SealedSyncRepository::new(vault.app.db.as_ref().unwrap().connection());
+        let (owed, before) = (sealed.owed_to_own_vault().unwrap().unwrap(), sealed.key_updated_at().unwrap());
+        let at = server.vault(&on_server, |vault| {
+            vault.wrap(&owed.wrapped_key);
+            vault.key_updated_at()
+        });
+        sealed.settle_owed_key(&owed, before.as_deref(), &at).unwrap();
+    });
+    let outcome = world.ask_with(&new).by(&world.device);
+    Device::at_no_points();
+    assert_eq!(assert_done(&world.device, &outcome), (0, false));
+    assert!(opens(&world.moved(), &new) && !opens(&world.moved(), &world.password));
+
+    // The same of an account from before, whose server had been too busy for this copy of the program
+    let (world, new) = owing_an_old_server(true, 503);
+    let before = world.old(|old| old.wrapped_key.clone());
+    world.wrap(&new);
+    let mut sent = world.old(|old| std::mem::replace(&mut old.wrapped_key, before));
+    let (server, path, mut reads) = (world.server.clone(), world.device.vault.borrow().path(), 0);
+    world.server.after(move |seen, answer| {
+        reads += usize::from(seen.path.ends_with("wrapped-key") && seen.method == "GET");
+        // The first is this copy's own look, before it sends
+        if reads == 2 {
+            if let Some(sent) = sent.take() {
+                server.store().old.as_mut().unwrap().wrapped_key = Some(sent);
+                let other = crate::db::Database::open_another(&path, crate::test_support::database_password()).unwrap();
+                assert_eq!(other.connection().execute("UPDATE sync_metadata SET server_key_stale = 0", []).unwrap(), 1);
+            }
+        }
+        answer
+    });
+    assert_eq!(assert_done(&world.device, &Ask::upgrade(&new).by(&world.device)), (0, false));
+    assert!(opens(&world.account(), &new) && !opens(&world.account(), &world.password));
+}
+
 /// Somebody who changed a password that leaked isn't to find the new key under it.
 #[test]
 fn the_password_that_a_vault_had_before_never_replaces_a_key_that_is_still_to_get_the_new_one() {
