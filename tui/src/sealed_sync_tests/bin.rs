@@ -1,0 +1,80 @@
+//! A bin that is cleared by itself as a vault is unlocked. That is before the first sync, so this
+//! device can have missed that another one took a note out of it.
+
+use chrono::{Duration, Utc};
+use serde_json::json;
+
+use super::device::{id, Account, Device};
+use super::moving::OldWorld;
+use super::server::FakeServer;
+use crate::crypto::CryptoService;
+use crate::ui::operations::sync::sync_vault;
+
+/// Sync with an account that isn't sealed
+fn sync_old(device: &Device) {
+    sync_vault(device.conn(), &CryptoService::new(), &device.key, false, &|_| {}, &device.link, std::time::Instant::now()).unwrap();
+}
+
+fn sync_sealed(device: &Device) {
+    device.sync();
+}
+
+fn clear_the_bin(device: &Device) -> usize {
+    device.notes().purge_expired_bin(Utc::now() - Duration::days(30), &device.key).unwrap()
+}
+
+/// What goes by itself gets the date on which it went into the bin, and the server keeps a note that was
+/// changed after its deletion. Dated as it's cleared, it would be gone everywhere, with its history.
+#[test]
+fn a_note_that_another_device_took_out_of_the_bin_outlives_the_clearing_of_it_here() {
+    for is_taken_out in [true, false] {
+        for is_joined in [false, true] {
+            let about = format!("joined: {is_joined}, taken out: {is_taken_out}");
+            let (here, other, sync): (_, _, fn(&Device)) = if is_joined {
+                let account = Account::in_generation(&FakeServer::new(), 2);
+                (account.device(), account.device(), sync_sealed)
+            } else {
+                let world = OldWorld::new();
+                world.there("note", &id(9), "so that there is an account", json!({}));
+                let other = world.another();
+                (world.device, other, sync_old)
+            };
+            let [written, long_ago] = [32, 31].map(|days| (Utc::now() - Duration::days(days)).to_rfc3339());
+            here.write(&id(1), "groceries");
+            here.conn().execute("UPDATE notes SET created_at = ?1, modified_at = ?1", [&written]).unwrap();
+            sync(&here);
+            here.bin(&id(1));
+            here.conn().execute("UPDATE notes SET deleted_at = ?1, modified_at = ?1 WHERE deleted = 1", [&long_ago]).unwrap();
+            sync(&here);
+            sync(&other);
+            if is_taken_out {
+                other.restore(&id(1));
+                sync(&other);
+            }
+
+            assert_eq!(clear_the_bin(&here), 1, "{about}");
+            let dated: String = here.conn().query_row("SELECT deleted_at FROM note_deletions WHERE id = ?1", [id(1)], |row| row.get(0)).unwrap();
+            for device in [&here, &other, &here] {
+                sync(device);
+            }
+            assert_eq!(here.find(&id(1)).is_some_and(|note| !note.deleted), is_taken_out, "{about}: here");
+            assert_eq!(other.find(&id(1)).is_some_and(|note| !note.deleted), is_taken_out, "{about}: on the other");
+            assert_eq!(chrono::DateTime::parse_from_rfc3339(&dated).unwrap(), chrono::DateTime::parse_from_rfc3339(&long_ago).unwrap(), "{about}");
+            if is_taken_out {
+                assert_eq!((here.text(&id(1)), other.text(&id(1))), ("groceries".to_string(), "groceries".to_string()), "{about}");
+            }
+        }
+    }
+}
+
+/// Whoever empties the bin means what is in it now.
+#[test]
+fn a_bin_that_is_emptied_by_hand_dates_it_now() {
+    let world = OldWorld::new();
+    world.device.write(&id(1), "groceries");
+    world.device.bin(&id(1));
+    let before = Utc::now();
+    world.device.notes().empty_trash(&world.device.key).unwrap();
+    let (_, dated) = world.device.notes().get_pending_deletions().unwrap().remove(0);
+    assert!(chrono::DateTime::parse_from_rfc3339(&dated).unwrap() >= before);
+}

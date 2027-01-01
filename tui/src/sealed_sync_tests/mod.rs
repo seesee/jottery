@@ -3,6 +3,7 @@
 
 mod acceptance;
 mod away;
+mod bin;
 mod busy;
 mod device;
 mod entries;

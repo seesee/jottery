@@ -122,6 +122,13 @@ pub(super) fn is_same_state(one: &Note, other: &Note) -> bool {
         && (one.deleted, one.deleted_at) == (other.deleted, other.deleted_at)
 }
 
+/// The date that a deletion gets
+#[derive(Clone, Copy)]
+enum Dated {
+    Now,
+    WhenBinned,
+}
+
 /// A conflict's other side, decrypted.
 pub struct ServersSide {
     pub content: String,
@@ -370,7 +377,7 @@ impl NoteRepository<'_> {
     /// Permanently delete every note in the bin, telling the server.
     pub fn empty_trash(&self, key: &[u8; 32]) -> Result<usize> {
         atomically(self.conn, || {
-            self.record_deletions("deleted = 1", &[], key)?;
+            self.record_deletions("deleted = 1", &[], Dated::Now, key)?;
             self.remove_for_good("deleted = 1", &[])
         })
     }
@@ -383,6 +390,9 @@ impl NoteRepository<'_> {
     /// Nothing goes while this device joins an account. Another device may have taken a note out of
     /// the bin under version 1, and only the end of the joining's pull tells. The next unlock asks
     /// again.
+    ///
+    /// This runs before the first sync after an unlock. So a deletion has the date on which its note
+    /// went into the bin: if another device took it out since, the server keeps it.
     pub fn purge_expired_bin(&self, older_than: DateTime<Utc>, key: &[u8; 32]) -> Result<usize> {
         const EXPIRED: &str = "deleted = 1 AND remote_deleted_at IS NULL AND deleted_at < ?1";
         let cutoff = older_than.to_rfc3339();
@@ -390,7 +400,7 @@ impl NoteRepository<'_> {
             if self.sealed().is_joining()? {
                 return Ok(0);
             }
-            self.record_deletions(EXPIRED, params![&cutoff], key)?;
+            self.record_deletions(EXPIRED, params![&cutoff], Dated::WhenBinned, key)?;
             self.remove_for_good(EXPIRED, params![&cutoff])
         })
     }
@@ -408,7 +418,7 @@ impl NoteRepository<'_> {
             if self.sealed().is_joining()? {
                 return Ok(0);
             }
-            self.record_deletions(EXPIRED, params![&cutoff], key)?;
+            self.record_deletions(EXPIRED, params![&cutoff], Dated::WhenBinned, key)?;
             let (count, files) = self.remove_but_for_files(EXPIRED, params![&cutoff])?;
             for id in files {
                 self.sealed().free_file(&id)?;
@@ -419,14 +429,18 @@ impl NoteRepository<'_> {
 
     /// Record the deletion of the notes matching `condition`, which are about to go. Once
     /// joined, that is each note's last revision.
-    fn record_deletions(&self, condition: &str, parameters: &[&dyn ToSql], key: &[u8; 32]) -> Result<()> {
+    fn record_deletions(&self, condition: &str, parameters: &[&dyn ToSql], dated: Dated, key: &[u8; 32]) -> Result<()> {
         let is_joined = self.is_joined()?;
         let now = Utc::now();
         for id in self.matching(condition, parameters)? {
+            let deleted_at = match dated {
+                Dated::Now => now,
+                Dated::WhenBinned => self.binned_at(&id)?.map_or(now, |at| at.min(now)),
+            };
             if !is_joined {
                 self.conn.execute(
                     "INSERT OR REPLACE INTO note_deletions (id, deleted_at, synced) VALUES (?1, ?2, 0)",
-                    params![id, now.to_rfc3339()],
+                    params![id, deleted_at.to_rfc3339()],
                 )?;
                 continue;
             }
@@ -435,7 +449,7 @@ impl NoteRepository<'_> {
             self.sealed().record_deletion(&StoredDeletion {
                 kind: ItemKind::Note,
                 id,
-                deleted_at: now,
+                deleted_at,
                 token: Some(revision.content_hash),
                 hash_chain: Some(revision.hash_chain),
                 accepted_token: standing.accepted_token,
@@ -443,6 +457,11 @@ impl NoteRepository<'_> {
             })?;
         }
         Ok(())
+    }
+
+    fn binned_at(&self, id: &str) -> Result<Option<DateTime<Utc>>> {
+        let at: Option<String> = self.conn.query_row("SELECT deleted_at FROM notes WHERE id = ?1", params![id], |row| row.get(0))?;
+        Ok(at.and_then(|at| DateTime::parse_from_rfc3339(&at).ok()).map(|at| at.to_utc()))
     }
 
     /// Keep what the held deletions named, and push those notes back to the server. An
