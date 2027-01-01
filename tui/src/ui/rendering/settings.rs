@@ -108,7 +108,7 @@ pub fn render_settings(app: &App, frame: &mut Frame) {
         .unwrap_or(0);
 
     // What the account needs comes before what can be set
-    let mut all_lines = account::rendering::settings_lines(app);
+    let mut all_lines = account::rendering::settings_lines(app, size.width.saturating_sub(2));
     let mut settings_text = vec![
         Line::from(vec![
             Span::styled(t!("settings.title"), Style::default().fg(app.color_scheme.title).add_modifier(Modifier::BOLD)),

@@ -24,12 +24,14 @@ const LEAST_TEXT: usize = 2;
 fn style_of(tone: Tone, scheme: &ColorScheme) -> Style {
     let plain = Style::default().fg(scheme.foreground);
     match tone {
-        Tone::Plain => plain,
-        Tone::Quiet => Style::default().fg(scheme.muted),
-        Tone::Strong => plain.add_modifier(Modifier::BOLD),
-        Tone::Warning => Style::default().fg(scheme.warning),
-        Tone::Bad => Style::default().fg(scheme.error).add_modifier(Modifier::BOLD),
+        Tone::Plain | Tone::Quiet => plain,
+        Tone::Strong | Tone::Warning | Tone::Bad => plain.add_modifier(Modifier::BOLD),
     }
+}
+
+/// Only the sign has the colour: the light schemes have some in which a sentence can hardly be read
+pub fn sign_span(is_bad: bool, scheme: &ColorScheme) -> Span<'static> {
+    Span::styled("⚠ ", Style::default().fg(if is_bad { scheme.error } else { scheme.warning }).add_modifier(Modifier::BOLD))
 }
 
 /// Said in a sign too, as colours say nothing to some
@@ -70,16 +72,17 @@ fn wrapped(text: &str, width: usize) -> Vec<String> {
 
 fn lines_of(row: &Row, width: usize, is_selected: bool, scheme: &ColorScheme) -> Vec<Line<'static>> {
     let mark = match row.item {
-        Some(_) if is_selected => "→ ",
-        Some(_) => "  ",
-        None => sign_of(row.tone),
+        Some(_) if is_selected => Span::raw("→ "),
+        Some(_) => Span::raw("  "),
+        None if sign_of(row.tone).is_empty() => Span::raw(""),
+        None => sign_span(row.tone == Tone::Bad, scheme),
     };
     let style = if is_selected { Style::default().fg(scheme.accent).add_modifier(Modifier::BOLD) } else { style_of(row.tone, scheme) };
-    let before = row.indent + display_width(mark);
+    let before = row.indent + display_width(&mark.content);
     wrapped(&row.text, width.saturating_sub(before)).into_iter().enumerate()
         .map(|(at, text)| {
-            let start = if at == 0 { format!("{}{mark}", " ".repeat(row.indent)) } else { " ".repeat(before) };
-            Line::styled(format!("{start}{text}"), style)
+            let start = if at == 0 { vec![Span::raw(" ".repeat(row.indent)), mark.clone()] } else { vec![Span::raw(" ".repeat(before))] };
+            Line::from([start, vec![Span::raw(text)]].concat()).style(style)
         })
         .collect()
 }
@@ -118,7 +121,9 @@ pub fn render_dialog(app: &App, frame: &mut Frame) {
     dialog.shown_from.set(from);
 
     let place = centered_rect(width, height as u16, area);
-    frame.render_widget(Clear, place);
+    // With the column before it, or a wide letter that reaches into the border would take it away
+    let beside = u16::from(place.x > 0);
+    frame.render_widget(Clear, Rect { x: place.x - beside, width: place.width + beside, ..place });
     let colour = match view.tone {
         Tone::Warning | Tone::Bad => scheme.warning,
         _ => scheme.accent,
@@ -216,17 +221,18 @@ pub fn notice_line(app: &App, width: u16) -> Option<Line<'static>> {
     let action = card.keys.first().map(|(key, action)| format!("{key}: {action}")).unwrap_or_default();
     // What is to do about it stays in sight
     let room = usize::from(width).saturating_sub(display_width(&action) + 3);
-    let title = truncate_to_width(&format!("{}{}", sign_of(card.tone), card.title), room);
     let scheme = &app.color_scheme;
-    Some(Line::from(vec![
-        Span::styled(title, style_of(card.tone, scheme).add_modifier(Modifier::BOLD)),
+    let sign = (!sign_of(card.tone).is_empty()).then(|| sign_span(false, scheme));
+    let title = truncate_to_width(&card.title, room.saturating_sub(if sign.is_some() { 2 } else { 0 }));
+    Some(Line::from_iter(sign.into_iter().chain([
+        Span::styled(title, Style::default().fg(scheme.foreground).add_modifier(Modifier::BOLD)),
         Span::styled(" | ", Style::default().fg(scheme.muted)),
         Span::styled(action, Style::default().fg(scheme.accent)),
-    ]))
+    ])))
 }
 
 /// The cards for Settings, and what else can be done with the account
-pub fn settings_lines(app: &App) -> Vec<Line<'static>> {
+pub fn settings_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     let scheme = &app.color_scheme;
     let mut lines = Vec::new();
     let keys = |keys: &[(char, String)]| {
@@ -234,8 +240,11 @@ pub fn settings_lines(app: &App) -> Vec<Line<'static>> {
         Line::styled(format!("  {text}"), Style::default().fg(scheme.accent).add_modifier(Modifier::BOLD))
     };
     for card in all(app) {
-        lines.push(Line::styled(format!("{}{}", sign_of(card.tone), card.title), style_of(card.tone, scheme).add_modifier(Modifier::BOLD)));
-        lines.extend(card.body.iter().map(|text| Line::styled(format!("  {text}"), Style::default().fg(scheme.foreground))));
+        let tone = if sign_of(card.tone).is_empty() { Tone::Strong } else { card.tone };
+        lines.extend(lines_of(&Row { text: card.title, tone, ..Row::default() }, width.into(), false, scheme));
+        for text in card.body {
+            lines.extend(lines_of(&Row { text, indent: 2, ..Row::default() }, width.into(), false, scheme));
+        }
         if !card.keys.is_empty() {
             lines.push(keys(&card.keys));
         }

@@ -304,7 +304,7 @@ fn draw_input_modal(
     let modal_width = (size.width as f32 * 0.6) as u16;
     // A note of any length is shown whole
     let keys = t!("help.enter_confirm_esc_cancel");
-    let help = Paragraph::new(note.map_or_else(|| keys.to_string(), |note| format!("{note}\n{keys}")))
+    let help = Paragraph::new(ratatui::text::Text::from_iter(note.map(|note| Line::styled(note, Style::default().fg(app.color_scheme.foreground))).into_iter().chain([Line::from(keys.to_string())])))
         .alignment(Alignment::Center)
         .wrap(ratatui::widgets::Wrap { trim: true })
         .style(Style::default().fg(app.color_scheme.muted));

@@ -41,7 +41,7 @@ pub fn render_note_view(app: &App, frame: &mut Frame) {
         .map(|error| Line::styled(error.as_str(), Style::default().fg(app.color_scheme.error)))
         .collect();
     if let (Some(notice), InputMode::Normal) = (crate::ui::account::health::open_unsent_notice(app), &app.input_mode) {
-        help.push(Line::styled(format!("⚠ {notice}"), Style::default().fg(app.color_scheme.warning)));
+        help.push(Line::from(vec![crate::ui::account::rendering::sign_span(false, &app.color_scheme), ratatui::text::Span::raw(notice)]));
     }
     help.push(Line::styled(hint.to_string(), Style::default().fg(app.color_scheme.muted)));
     let help = Paragraph::new(help).alignment(Alignment::Center).wrap(Wrap { trim: true });

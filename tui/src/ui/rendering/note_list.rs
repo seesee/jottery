@@ -454,8 +454,8 @@ pub fn render_note_list(app: &mut App, frame: &mut Frame) {
     let unsent = filtered.get(app.selected_note)
         .filter(|_| matches!(app.view_mode, ViewMode::NoteList))
         .and_then(|note| account::health::unsent_notice(app, &note.id))
-        .map(|notice| Paragraph::new(format!("⚠ {notice}"))
-            .style(Style::default().fg(app.color_scheme.warning))
+        .map(|notice| Paragraph::new(Line::from(vec![account::rendering::sign_span(false, &app.color_scheme), Span::raw(notice)]))
+            .style(Style::default().fg(app.color_scheme.foreground))
             .wrap(Wrap { trim: true })
             .block(Block::default().borders(Borders::LEFT | Borders::RIGHT).border_style(Style::default())));
     let unsent_height = unsent.as_ref().map_or(0, |notice| (notice.line_count(right_pane.width) as u16).min(right_pane.height / 2));
