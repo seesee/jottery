@@ -28,7 +28,6 @@ describe('a note that has been in this bin for more than a month, and that anoth
   });
   afterEach(closeVault);
 
-  // Before it joins, the bin is emptied as in version 1: a deletion of that moment
   it.each([
     ['while it joins', async () => { await stopsHalfway(); await unlocks(); await joins(); }],
     ['once it has joined', async () => { await joins(); await unlocks(); }],
@@ -37,6 +36,12 @@ describe('a note that has been in this bin for more than a month, and that anoth
     await synced(world);
     expect(world.server.vaultOf(world.account).items.get(`note ${ID(1)}`)!.item.gone).toBe(false);
     expect(await noteService.getNote(ID(1))).toMatchObject({ content: 'kept', deleted: false });
+  });
+
+  it('goes if the bin is emptied before this device joins, as version 1 lets a deletion of that moment win', async () => {
+    await unlocks();
+    await joins();
+    expect(world.server.vaultOf(world.account).items.get(`note ${ID(1)}`)!.item.gone).toBe(true);
   });
 
   it('is purged at the next unlock if it is still in the bin then', async () => {

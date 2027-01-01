@@ -109,6 +109,7 @@ async function run(seed: number, isOld: boolean, isMoving: boolean): Promise<voi
     expect(await home.dump(), `${device.name} has nothing left to store`).toBe(before);
   }
   expect(home.leaks, 'files that something left behind').toEqual([]);
+  expect(await home.allFaults(), 'what a device lost or was told falsely').toEqual([]);
   expect(await home.lostTexts(), 'texts that are nowhere').toEqual([]);
   expect(await home.broughtBack(), 'notes that were deleted for good').toEqual([]);
 }
