@@ -181,7 +181,7 @@ pub struct LeftItem {
 }
 
 impl LeftItem {
-        pub fn agreed(&self) -> Agreed {
+    pub fn agreed(&self) -> Agreed {
         Agreed { name: self.name.clone(), entry: self.entry.clone() }
     }
 }

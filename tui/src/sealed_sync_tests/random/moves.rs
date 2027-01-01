@@ -138,7 +138,9 @@ impl Household {
 
     /// By the password that the account has now
     pub fn join_by_password(&self, home: &Home) -> JoinResult {
-        let password = self.account_password.borrow().clone();
+        // While another device is at work, it can have given the account a new one that nobody here has noted yet
+        let is_noted = !self.homes().iter().any(|other| !std::ptr::eq(&**other, home) && other.is_syncing.get());
+        let password = if is_noted { self.account_password.borrow().clone() } else { self.read_password().0 };
         joiner(&home.device, |joiner| join(joiner, Some(&password), &mut |_, _| {}))
     }
 

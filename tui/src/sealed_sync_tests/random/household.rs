@@ -582,6 +582,10 @@ impl Household {
         assert!(self.account().server.seen().iter().all(|seen| seen.path.starts_with("/api/v1/")), "it hasn't joined");
         assert!(home.device.conn().query_row("SELECT NOT EXISTS (SELECT 1 FROM sealed_sync)", [], |row| row.get::<_, bool>(0)).unwrap());
         assert_eq!(home.count_of("notes WHERE brought = 1"), 0);
+        if self.is_moving {
+            // It goes on between the attempts to move
+            self.excuse_version_1();
+        }
     }
 
     fn move_it(self: &Rc<Self>) {

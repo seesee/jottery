@@ -396,7 +396,8 @@ impl Device {
     }
 
     pub fn at_no_points() {
-        AT_POINT.with(|at| *at.borrow_mut() = None);
+        // One that fails at a point is still in it as it is cleared away
+        AT_POINT.with(|at| at.try_borrow_mut().map(|mut at| *at = None).ok());
     }
 
     /// The same once, when what the server answered to a request like this is about to be stored
