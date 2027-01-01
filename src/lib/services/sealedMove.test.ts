@@ -24,7 +24,7 @@ import { noteService } from './noteService';
 import { openItem, sealBlob } from './sealedFormat';
 import { join } from './sealedJoin';
 import { giveUpMove, runMove, type MoveOptions, type MoveOutcome, type MoveProgress } from './sealedMove';
-import { storeRows } from './sealedMoveRecord';
+import { discardMove, nameRows, settleRows, storeRows } from './sealedMoveRecord';
 import { syncSealed } from './sealedSync';
 import { alone } from './syncLock';
 import { moveItemKey, putMoveIn, syncRepository } from './syncRepository';
@@ -797,6 +797,23 @@ describe('what is stored of a move', () => {
     expect(count(world, isItems)).toBe(1);
     expect(count(world, isEnd)).toBe(0);
     await expectMoved(world);
+  });
+
+  it('is another move\'s, or gone: nothing more is stored for the one before, nor is it taken away with that', async () => {
+    await stopHalfway();
+    const record = (await syncRepository.getMove())!;
+    const { wrappedPendingKey } = record;
+    const row = new Map([['note:new', { state: 'named' as const }]]);
+    await writeTogether([STORES.SEALED_MOVE], tx => putMoveIn(tx, { ...record, wrappedPendingKey: 'another' }));
+    const rows = await rowsLeft();
+    await expect(settleRows(wrappedPendingKey, row, 'further')).rejects.toMatchObject({ reason: 'left' });
+    await discardMove(wrappedPendingKey);
+    expect(await rowsLeft()).toBe(rows);
+    expect((await syncRepository.getMove())!.cursor).not.toBe('further');
+
+    await discardMove('another');
+    await expect(nameRows('another', row)).rejects.toMatchObject({ reason: 'left' });
+    expect(await rowsLeft()).toBe(0);
   });
 
   it('has an item that the server lost: it is sent again', async () => {
