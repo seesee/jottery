@@ -157,9 +157,10 @@ All workflows are in `.github/workflows/` and can be started by hand.
 | `test.yml` | every one | web unit tests; 200 random lives of each kind ([sealed sync](#sealed-sync)); end-to-end tests (Chromium, in six jobs); a production build, checked and smoke-tested; type check |
 | `repo-checks.yml` | every one | no tracked databases, secrets or large files; settings documentation matches the code; one Rust compiler and one Node version across the tests and the image; the image's entrypoint script |
 | `codeql.yml` | every one, plus pushes to `main`, `v*` tags and weekly | CodeQL |
+| `rust-caches.yml` | none: pushes to `main` that change the Rust dependencies, and twice a week | The TUI and server workflows, to save the compiled dependencies that pull requests start from. Pull requests don't save any |
 | `admin-tests.yml` | `admin/**`, `server/src/**`, `.nvmrc` | dashboard tests, type check, production build |
-| `server-tests.yml` | `server/**` | `cargo test`; clippy with warnings as errors (pull requests only) |
-| `tui-tests.yml` | `tui/**`, the fixtures, `scripts/smoke-test-tui.sh` | `cargo test` on Linux (default features, and the Windows release's) and macOS (SQLCipher); a Windows build and smoke test; clippy with warnings as errors (pull requests only) |
+| `server-tests.yml` | `server/**` | `cargo test`; clippy with warnings as errors (pull requests and `main` only) |
+| `tui-tests.yml` | `tui/**`, the fixtures, `scripts/smoke-test-tui.sh` | `cargo test` on Linux (default features, and the Windows release's) and macOS (SQLCipher); a Windows build and smoke test; clippy with warnings as errors (pull requests and `main` only) |
 | `ios-tests.yml` | `ios-native/**`, `webview-bundles/**`, `ink/**`, the fixtures, the TUI's and Android's backups | `xcodebuild test` on the simulator, in four jobs (the workflow lists the suites of three of them, the fourth runs all others), one test at a time in each (`-parallel-testing-enabled NO`: the runner can't launch that many web pages at once); an unsigned Release build |
 | `codeql-swift.yml` | none: started by hand | CodeQL for Swift |
 | `android-tests.yml` | nothing: started by hand only, as Android is parked | unit tests; a minified release build |
