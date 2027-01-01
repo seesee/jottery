@@ -8,6 +8,8 @@ struct HouseholdTexts {
         case anImport = "typed over before it was sent: an import"
         case closed = "typed over before it was sent: a sitting that ended with the app"
         case earlier = "typed over before it was sent: an earlier sitting"
+        /// Version 1's server had it, and the account as it moved. But only an answer makes a version there.
+        case unanswered = "typed over after version 1's server had taken it, and its answer was lost"
     }
 
     private struct Typed {
@@ -92,8 +94,10 @@ struct HouseholdTexts {
     mutating func saves(_ shown: [Int], over before: [Int], by member: String, in sitting: inout Sitting) {
         for (old, isFresh) in sitting.typedOver where before.contains(old) {
             // What was sent has a version, and so has another device's
-            guard typed[old].inHistoryOf.isEmpty, typed[old].by == member, !typed[old].isSent else { continue }
-            if isFresh {
+            guard typed[old].inHistoryOf.isEmpty, typed[old].by == member else { continue }
+            if typed[old].isSent {
+                if typed[old].isTaken { typed[old].unkept = .unanswered }
+            } else if isFresh {
                 typed[old].isTypedOver = true
             } else if typed[old].unkept == nil {
                 typed[old].unkept = typed[old].isImported ? .anImport : typed[old].isCutOff ? .closed : .earlier

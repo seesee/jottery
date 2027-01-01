@@ -52,6 +52,10 @@ final class Household: @unchecked Sendable {
 
     enum Line { case good, bad, closes, busy }
 
+    /// What becomes of the account: it's sealed and stays so, or it began with version 1 and is moved, by another device or
+    /// by one of these, or it's sealed and one of these gives it another key.
+    enum Life: CaseIterable, Sendable { case sealed, moved, upgraded, replaced }
+
     static let key = SealedDevice.key
     /// How often each thing was done, over all runs.
     static let done = OSAllocatedUnfairLock(initialState: [String: Int]())
@@ -82,9 +86,21 @@ final class Household: @unchecked Sendable {
     private var opened: [String: [Int]] = [:]
     private var openedTags: [String: String] = [:]
 
+    private let life: Life
     /// Whether they began with version 1. Each device then joins when it gets to it, once the account has moved.
-    let isFromBefore: Bool
+    var isFromBefore: Bool { life == .moved || life == .upgraded }
+    /// Whether one of these moves the account.
+    private var movesItself: Bool { life == .upgraded || life == .replaced }
     private var hasMoved: Bool
+    /// Those of the account as it is now.
+    private var keys = ChangeVault.syncKeys
+    private var items: SealedItems { SealedItems(key: key, keys: keys) }
+    private var account: TestAccount { members[0].device.account }
+    /// Of every vault, and of the account. A move takes one that is quick.
+    private var password: String { movesItself ? MadeUp.Quick.password : SealedDevice.password }
+    /// The move that runs, for the person to stop.
+    private var moving: Task<MoveOutcome, Never>?
+    private var stopsAt = Int.max
     /// What each device has had of each note and saved search, by name: all that is in one, and its date.
     private var states: [String: [String: Set<String>]] = [:]
     /// What somebody deleted for good, with what they had seen of it.
@@ -102,17 +118,24 @@ final class Household: @unchecked Sendable {
     var server: FakeSealedServer { members[0].device.server }
     private var key: SymmetricKey { Self.key }
 
-    init(seed: UInt64, count: Int, isFromBefore: Bool = false) throws {
+    init(seed: UInt64, count: Int, life: Life = .sealed) throws {
         random = .init(state: seed)
-        (self.isFromBefore, hasMoved) = (isFromBefore, !isFromBefore)
+        (self.life, hasMoved) = (life, life == .sealed)
+        let isFromBefore = life == .moved || life == .upgraded
         let first = try isFromBefore ? SealedDevice.before() : SealedDevice()
         members = try zip(["A", "B", "C"], 0..<count).map { name, index in
             Member(name, index == 0 ? first : try isFromBefore ? first.anotherBefore() : first.another())
         }
+        if movesItself {
+            for member in members { try member.device.isLocked(with: password) }
+            if life == .replaced { try first.accountOpens(with: password) }
+        }
         guard isFromBefore else { return }
         // The dates of version 1 decide what becomes of its deletions, and the app makes them
         for member in members { member.device.clock.set(Date()) }
-        server.vault(of: first.account) { ($0.state, $0.generation, $0.keyId, $0.old) = ("legacy", 0, "", OldAccount()) }
+        var old = OldAccount()
+        if movesItself { old.write(try first.oldKey(with: password)) }
+        server.vault(of: first.account) { [old] in ($0.state, $0.generation, $0.keyId, $0.old) = ("legacy", 0, "", old) }
     }
 
     /// Let go of the databases, and delete them.
@@ -450,7 +473,11 @@ final class Household: @unchecked Sendable {
         let gone = Set(ids).subtracting(left)
         for (id, texts) in elsewhere where gone.contains(id) { self.texts.deletesUnseen(texts) }
         deleted.formUnion(gone)
-        for id in gone { try purged("note \(id)", member, other: others[id] ?? nil) }
+        for id in gone {
+            // It may be back from another device before anybody looks here
+            histories[member.name]?[id] = nil
+            try purged("note \(id)", member, other: others[id] ?? nil)
+        }
     }
 
     // MARK: - Backups
@@ -473,7 +500,7 @@ final class Household: @unchecked Sendable {
 
     private func restore(_ url: URL, to device: SealedDevice) throws {
         let result = try BackupService.restoreBackup(
-            from: url, password: SealedDevice.password, noteRepo: device.notes, versionRepo: device.versions, attachmentRepo: device.files,
+            from: url, password: password, noteRepo: device.notes, versionRepo: device.versions, attachmentRepo: device.files,
             savedSearchRepo: device.searches, currentKey: key
         )
         guard result.skipped == 0 else { throw Trouble("the backup lacks \(result.skipped)") }
@@ -494,10 +521,8 @@ final class Household: @unchecked Sendable {
         let onlyThere = try Set(old.read { try NoteVersionRecord.fetchAll($0) }.filter(\.isDeviceLocal).flatMap { try marks(sealed: $0.content) })
         member.editor = nil
         member.device = try SealedDevice(on: old.server, as: old.account, joined: isJoinedFirst)
-        if isFromBefore {
-            try member.device.isLocked(with: SealedDevice.password)
-            member.device.clock.set(old.clock.now)
-        }
+        if isFromBefore || movesItself { try member.device.isLocked(with: password) }
+        if isFromBefore { member.device.clock.set(old.clock.now) }
         histories[member.name] = nil
         // Nobody heard of what it deleted and hadn't sent
         let marked = try old.read { try SavedSearchRepository.SavedSearchRecord.fetchAll($0) }.filter { $0.deleted && $0.needsSync }
@@ -659,6 +684,7 @@ final class Household: @unchecked Sendable {
     private func pass(_ member: Member) -> Bool {
         guard !isActing else { return false }
         steps += 1
+        if steps == stopsAt { moving?.cancel() }
         switch line {
         case .good, .bad: return false
         case .closes: return steps >= closesAt
@@ -717,30 +743,46 @@ final class Household: @unchecked Sendable {
         (line, steps, closesAt, actsAt) = (how, 0, 1 + below(40), 1 + below(20))
         say("syncs\(how == .good ? "" : how == .closes ? ", closed at \(closesAt)" : ", \(how)")", member)
         Self.count("synced: \(how)")
-        server.change { state in
-            state.before = { [unowned self] _ in dropped(member) }
-            state.after = { [unowned self] _, _ in dropped(member) }
-        }
-        member.device.around.state.withLock { state in
-            state.passes = { [unowned self] _ in if pass(member) { throw Closed() } }
-            state.typing = { [unowned self] in await saveUnsaved(member) }
-        }
-        removing = []
-        let outcome = try await syncOnce(member, isLineGood: how == .good || how == .busy)
-        server.change { ($0.before, $0.after) = ({ _ in nil }, { _, _ in nil }) }
-        member.device.around.state.withLock { $0 = SealedDevice.Around.State() }
-        try noteRemovedFiles(member)
-
-        if how == .closes, steps >= closesAt {
-            cutOff(member)
-            member.device = member.device.reopened()
-        } else if let outcome {
+        let outcome = try await hooked(member) { try await syncOnce(member, isLineGood: how == .good || how == .busy) }
+        if try !reopens(member), let outcome {
             try judge(outcome, member, isLineBad: how == .bad)
         }
         line = .good
         try await follow(member)
         try look(member)
         guard failures.isEmpty else { throw Trouble(failures.joined(separator: "; ")) }
+    }
+
+    /// With all that can happen in the middle.
+    private func hooked<Outcome>(_ member: Member, _ run: () async throws -> Outcome) async throws -> Outcome {
+        server.change { state in
+            state.before = { [unowned self] request in
+                if request.isCommit, !hasMoved { leavesVersionOne() }
+                return dropped(member)
+            }
+            state.after = { [unowned self] request, reply in
+                if request.isCommit, FakeSealedServer.isSuccess(reply) { isCommitted() }
+                return dropped(member)
+            }
+        }
+        member.device.around.state.withLock { state in
+            state.passes = { [unowned self] _ in if pass(member) { throw Closed() } }
+            state.typing = { [unowned self] in await saveUnsaved(member) }
+        }
+        removing = []
+        let outcome = try await run()
+        server.change { ($0.before, $0.after) = ({ _ in nil }, { _, _ in nil }) }
+        member.device.around.state.withLock { $0 = SealedDevice.Around.State() }
+        try noteRemovedFiles(member)
+        return outcome
+    }
+
+    /// Whether the app was closed in the middle. It's open again then.
+    private func reopens(_ member: Member) throws -> Bool {
+        guard line == .closes, steps >= closesAt else { return false }
+        cutOff(member)
+        member.device = member.device.reopened()
+        return true
     }
 
     private func dropped(_ member: Member) -> FakeSealedServer.Reply? {
@@ -753,7 +795,12 @@ final class Household: @unchecked Sendable {
         let device = member.device
         let isIn = try device.sync.isJoined()
         // A sync by itself goes on with a joining that was cut short, without the password
-        if isIn, try !device.isComparing() || chance(0.6) { return try await device.syncing() }
+        if isIn, try !device.isComparing() || chance(0.6) {
+            let outcome = try await device.syncing()
+            guard life == .replaced, hasMoved, outcome.stop == .needsKey else { return outcome }
+            say("is asked for the password, as the account has another key", member)
+            Self.count("joined the account's next key")
+        }
         if !hasMoved || (!isIn && line != .good && chance(0.2)) {
             let before = server.requests.count
             var failure: (any Error)?
@@ -769,7 +816,7 @@ final class Household: @unchecked Sendable {
         }
         say(isIn ? "goes on joining" : "joins", member)
         Self.count(isIn ? "went on joining with the password" : "joined: \(line)")
-        switch await device.service.join(password: SealedDevice.password) {
+        switch await device.service.join(password: password) {
         case .joined(let outcome, let passwordDiffers):
             guard !passwordDiffers, try device.sync.isJoined() else { throw Trouble("\(member.name) joined, but for its password") }
             return outcome
@@ -783,33 +830,98 @@ final class Household: @unchecked Sendable {
     /// Another device of somebody's does it, one that isn't among these. So each of them is as it was.
     private func moveAccount() throws {
         say("the account moves")
-        let (device, keys) = (members[0].device, members[0].device.items)
-        for name in chance(0.3) ? server.vault(of: device.account).old?.names ?? [] : [] where chance(0.15) {
+        for name in chance(0.3) ? server.vault(of: account).old?.names ?? [] : [] where chance(0.15) {
             say("\(name) is left behind")
             Self.count("left behind: a \(name.split(separator: " ")[0])")
-            server.vault(of: device.account) { $0.old?.lose(name) }
+            server.vault(of: account) { $0.old?.lose(name) }
             // Then whoever still has it brings it, also if somebody had deleted it and that came too late
             putsBack([name])
         }
+        try ends()
+        let wrappedKey = try members[0].device.wrapped(with: password)
+        try server.vault(of: account) { [items] vault in
+            guard let old = vault.old else { return }
+            try old.move(into: &vault, with: items, wrappedKey: wrappedKey)
+        }
+        hasMoved = true
+    }
+
+    /// What was lost under version 1 by now is its own affair.
+    private func ends() throws {
         texts.goesUnderVersionOne(there: try everyText())
         for member in members {
             let named = try files(member)
             lostFiles.formUnion(try Set(named.inNotes.keys).union(named.inVersions.keys).filter(isNowhere))
         }
-        let wrappedKey = try device.wrapped(with: SealedDevice.password)
         // What version 1 had brought back by then is its own affair
         purges.removeAll { purge in
             let id = String(purge.name.split(separator: " ")[1])
             let isWaiting = members.contains { member in
                 member.name == purge.by && (try? member.device.sync.getPendingDeletions().contains { $0.id == id }) == true
             }
-            return !isWaiting && server.vault(of: device.account).old?.has(id) == true
+            return !isWaiting && server.vault(of: account).old?.has(id) == true
         }
-        try server.vault(of: device.account) { vault in
-            guard let old = vault.old else { return }
-            try old.move(into: &vault, with: keys, wrappedKey: wrappedKey)
-        }
+    }
+
+    /// Just before a commit. One that is refused does no harm: the same is done for the next.
+    private func leavesVersionOne() {
+        guard isFromBefore else { return }
+        do { try ends() } catch { failures.append("at the commit: \(error)") }
+    }
+
+    private func isCommitted() {
+        guard !hasMoved else { return } // sent again
         hasMoved = true
+        let vault = server.vault(of: account)
+        do {
+            let old = keys
+            keys = try SyncKeys(syncKey: WrappedSyncKey.unwrap(vault.wrappedKey, password: password, userId: account.userId, generation: vault.generation))
+            guard keys.keyId == vault.keyId, life == .upgraded || keys.keyId != old.keyId else {
+                throw Trouble("the account has another key than it says")
+            }
+            let isOpen = vault.items.values.contains { ((try? $0.item.sealed.open(with: old)) ?? nil) != nil }
+            if life == .replaced, isOpen { throw Trouble("the key before opens something of the new copy") }
+        } catch {
+            failures.append("the account's new key: \(error)")
+        }
+    }
+
+    /// One of these moves the account, or goes on with that, whoever had begun it.
+    private func moveItself(_ member: Member, _ how: Line) async throws {
+        (line, steps, closesAt, actsAt) = (how, 0, 1 + below(70), 1 + below(20))
+        stopsAt = chance(0.2) ? 1 + below(70) : .max
+        let wasMoved = hasMoved
+        say("moves the account\(how == .good ? "" : how == .closes ? ", closed at \(closesAt)" : ", \(how)")\(stopsAt == .max ? "" : ", stopped at \(stopsAt)")", member)
+        server.change { $0.now += 1_000 }
+        let outcome = try await hooked(member) {
+            let service = member.device.service
+            let options = MoveOptions(purpose: life == .upgraded ? .upgrade : .replaceKey(newPassword: nil), password: password, takeOver: true)
+            let task = Task { await service.runMove(options) }
+            moving = task
+            return await task.value
+        }
+        moving = nil
+        let isStopped = steps >= stopsAt
+        stopsAt = .max
+        let isClosed = try reopens(member)
+        Self.count("moved, \(how): \(isClosed ? "closed" : outcome.said)")
+        say("  \(isClosed ? "closed" : outcome.said)", member)
+        if !isClosed {
+            let isFine = outcome.said == "done: joined" || (isStopped && outcome.said.contains("cancelled"))
+                || (how == .bad && (outcome.said.hasPrefix("stopped") || outcome.said.hasPrefix("done")))
+            guard isFine, outcome.asked.isEmpty else { throw Trouble("the move ends with \(outcome.said)") }
+        }
+        line = .good
+        if !hasMoved, chance(0.3), let moveId = try member.device.moveRecord?.moveId {
+            let said = await member.device.service.giveUpMove(moveId).said
+            guard said == "gaveUp" else { throw Trouble("it can't be given up: \(said)") }
+            say("gives the move up", member)
+            Self.count("given up")
+        }
+        guard hasMoved || !wasMoved else { throw Trouble("it's moved no more") }
+        try await follow(member)
+        try look(member)
+        guard failures.isEmpty else { throw Trouble(failures.joined(separator: "; ")) }
     }
 
     /// An honest server is never accused of anything.
@@ -838,11 +950,13 @@ final class Household: @unchecked Sendable {
         var member = members[0]
         let movesAt = steps / 4 + below(steps / 2)
         for step in 0..<steps {
-            if step == movesAt, !hasMoved { try moveAccount() }
+            if step == movesAt, !hasMoved, !movesItself { try moveAccount() }
             // People stay at a device for a while
             if step == 0 || chance(0.35) { member = pick(members) }
             if member === away, step > 2, step < isBack { member = members.first { $0 !== away }! }
-            if chance(0.35) {
+            if movesItself, !hasMoved, step >= movesAt, chance(0.4) {
+                try await moveItself(member, pick([.good, .bad, .closes, .closes, .busy, .busy]))
+            } else if chance(0.35) {
                 try await sync(member, pick([.good, .good, .bad, .closes, .busy, .busy]))
             } else if chance(0.03) {
                 try loseDevice(member)
@@ -905,7 +1019,8 @@ final class Household: @unchecked Sendable {
     /// Everybody syncs until nothing is left to do, and settles what was left open. Of the notes that
     /// others deleted, some are taken out of the bin, and some stay there.
     func settleDown() async throws {
-        if !hasMoved { try moveAccount() }
+        if !hasMoved, !movesItself { try moveAccount() }
+        for _ in 0..<5 where !hasMoved { try await moveItself(pick(members), .good) }
         for member in members where try !leave(member) {
             try await saveInNewNote(member)
             _ = try leave(member)
@@ -1129,14 +1244,14 @@ final class Household: @unchecked Sendable {
 
     /// All that the server has, opened, by name.
     func onServer() throws -> [String: SealedBody] {
-        let (vault, keys) = (server.vault(of: members[0].device.account), members[0].device.items.keys)
-        if let old = vault.old { return try old.bodies(with: members[0].device.items) }
+        let vault = server.vault(of: account)
+        if let old = vault.old { return try old.bodies(with: items) }
         return try vault.items.mapValues { try #require(try $0.item.sealed.open(with: keys)) }
     }
 
     /// What a device would send of all that it has, but for what never leaves it.
     func bodies(_ member: Member) throws -> [String: SealedBody] {
-        let (device, items) = (member.device, member.device.items)
+        let device = member.device
         return try device.read { db in
             var all: [String: SealedBody] = [:]
             for note in try NoteRecord.fetchAll(db) {

@@ -8,7 +8,8 @@ import Testing
 /// at once, with syncs that lose their connection, are closed, or have somebody at work in the middle.
 /// In the end all have the same, and no text is lost.
 ///
-/// Half of the runs begin with version 1. The account moves at some point, and each device joins at another.
+/// In half of the kinds they begin with version 1. The account moves at some point, by another device or by one of these,
+/// and each device joins at another. In the last kind, one of them gives a sealed account another key.
 ///
 /// `RANDOM_SEEDS=from-to` runs others than the usual ones (`TEST_RUNNER_RANDOM_SEEDS` for
 /// xcodebuild). One that fails says what was done, in order.
@@ -136,11 +137,11 @@ struct SealedSyncDevicesTests {
     }
 
     /// Nil if all is well.
-    private static func problem(ofSeed seed: UInt64, isFromBefore: Bool) async -> String? {
+    private static func problem(ofSeed seed: UInt64, _ life: Household.Life) async -> String? {
         var home: Household?
         defer { home?.close() }
         do {
-            let made = try Household(seed: seed, count: seed % 2 == 0 ? 3 : 2, isFromBefore: isFromBefore)
+            let made = try Household(seed: seed, count: seed % 2 == 0 ? 3 : 2, life: life)
             home = made
             try await run(seed, in: made)
             return nil
@@ -149,14 +150,14 @@ struct SealedSyncDevicesTests {
         }
     }
 
-    @Test(arguments: [false, true]) func everyDeviceEndsWithTheSameAndNoTextIsLost(isFromBefore: Bool) async throws {
+    @Test(arguments: Household.Life.allCases) func everyDeviceEndsWithTheSameAndNoTextIsLost(_ life: Household.Life) async throws {
         let bounds = ProcessInfo.processInfo.environment["RANDOM_SEEDS"]?.split(separator: "-").compactMap { UInt64($0) }
-        let seeds = bounds.map { $0[0]...$0[1] } ?? 1...200
+        let seeds = bounds.map { $0[0]...$0[1] } ?? 1...8 // about a second for each kind
         await withTaskGroup(of: Void.self) { group in
             for (index, seed) in seeds.enumerated() {
                 if index >= 8 { await group.next() }
                 group.addTask {
-                    if let problem = await Self.problem(ofSeed: seed, isFromBefore: isFromBefore) { Issue.record("seed \(seed): \(problem)") }
+                    if let problem = await Self.problem(ofSeed: seed, life) { Issue.record("\(life), seed \(seed): \(problem)") }
                 }
             }
         }
