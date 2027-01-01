@@ -1,7 +1,8 @@
 //! What is in an account after a move, and how it gets there
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier};
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
@@ -265,4 +266,69 @@ pub fn by_two_devices(devices: [TestAccount; 2]) {
         assert!(texts.iter().any(|known| known.contains(text)), "{text} isn't among {texts:?}");
     }
     assert!(!texts.contains("text 3 of 0") && !texts.contains("text 3 of 1"));
+}
+
+/// Both kinds of move, one after the other, at a real server: that has memory of its own. Says how long it takes, how
+/// much memory this program has at most, and how long a save in another connection waits for its turn.
+pub fn measured(on_server: &TestAccount, notes: u32, files: u32) {
+    let password = made_up();
+    let device = OldWorld::device_of(on_server, *generate_sync_key(), &password);
+    device.conn().execute_batch("BEGIN").unwrap();
+    for number in 1..=notes {
+        // Not with the interface, which reads the whole list each time
+        let mut note = crate::models::Note { id: id(number), ..crate::models::Note::new(format!("text {number} {}", "word ".repeat(400))) };
+        if number <= files {
+            let data: Vec<u8> = (0..200_000_u32).map(|at| (at.wrapping_mul(number) >> 7) as u8).collect();
+            let file_id = id(100_000 + number);
+            device.files().store(&file_id, "large.bin", "application/octet-stream", data.len() as i64, &data, &device.key).unwrap();
+            let file = crate::change_tests::vault::Vault::attachment(&file_id, "large.bin");
+            note.attachments = vec![crate::models::Attachment { size: data.len() as i64, mime_type: "application/octet-stream".to_string(), ..file }];
+        }
+        device.notes().create_as_given(&note, &device.key).unwrap();
+    }
+    device.conn().execute_batch("UPDATE notes SET needs_sync = 1; COMMIT").unwrap();
+    let begun = Instant::now();
+    sync_vault(device.conn(), &CryptoService::new(), &device.key, false, &|_| {}, &device.link, Instant::now()).unwrap();
+    device.act(|vault| crate::ui::operations::envelope::repair_server_key(&mut vault.app, &password)).unwrap();
+    eprintln!("MEASURED filled in {:?}", begun.elapsed());
+
+    for ask in [Ask::upgrade(&password), Ask::replace(&password)] {
+        let (path, is_over, before) = (device.vault.borrow().path(), Arc::new(AtomicBool::new(false)), memory());
+        let over = is_over.clone();
+        let watching = std::thread::spawn(move || {
+            let saving = crate::db::Database::open_another(&path, crate::test_support::database_password()).unwrap();
+            let (mut longest, mut most, mut saves) = (Duration::ZERO, 0, 0);
+            while !over.load(Ordering::SeqCst) {
+                let begun = Instant::now();
+                // Such as the app writes at any time, and nothing that is sent
+                saving.connection().execute_batch("BEGIN IMMEDIATE; UPDATE settings SET language = language; COMMIT").unwrap();
+                longest = longest.max(begun.elapsed());
+                saves += 1;
+                if saves % 20 == 0 {
+                    most = most.max(memory());
+                }
+                std::thread::park_timeout(Duration::from_millis(10));
+            }
+            (longest, most, saves)
+        });
+        let (begun, mut joining_since) = (Instant::now(), None);
+        let outcome = ask.at(&device, &Clockwork::default(), &mut |event| {
+            if matches!(event, MoveEvent::Joining { .. }) {
+                joining_since.get_or_insert_with(Instant::now);
+            }
+        });
+        let (took, joining) = (begun.elapsed(), joining_since.map(|since: Instant| since.elapsed()));
+        is_over.store(true, Ordering::SeqCst);
+        let (longest, most, saves) = watching.join().unwrap();
+        eprintln!("MEASURED {:?}: {took:?}, {joining:?} of it joining; {before} KiB before and {most} at most; the longest of {saves} saves {longest:?}", ask.purpose);
+        assert_eq!(assert_done(&device, &outcome), (0, false));
+        assert_eq!(device.count("notes"), i64::from(notes));
+    }
+}
+
+/// What this program has now, in KiB
+fn memory() -> u64 {
+    let pid = std::process::id().to_string();
+    let said = std::process::Command::new("ps").args(["-o", "rss=", "-p", &pid]).output().unwrap();
+    String::from_utf8(said.stdout).unwrap().trim().parse().unwrap()
 }

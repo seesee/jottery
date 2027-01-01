@@ -354,14 +354,14 @@ impl Household {
 
     pub fn texts_there(&self) -> BTreeSet<u32> {
         if self.is_in_version_1() {
-            return self.old_texts().into_iter().map(|(_, text)| text).collect();
+            return self.old_texts(true).into_iter().map(|(_, text)| text).collect();
         }
         self.there.borrow().values().flat_map(|note| note.texts.iter().copied()).collect()
     }
 
     fn in_histories_there(&self) -> BTreeSet<InHistory> {
         if self.is_in_version_1() {
-            return self.old_texts();
+            return self.old_texts(false);
         }
         self.there.borrow().iter().flat_map(|(note, there)| there.in_history.iter().map(|text| (note.clone(), *text))).collect()
     }
@@ -552,9 +552,9 @@ impl Household {
         self.account().server.store().old.as_ref().is_some_and(|old| !old.is_sealed)
     }
 
-    fn old_texts(&self) -> BTreeSet<InHistory> {
+    fn old_texts(&self, has_notes: bool) -> BTreeSet<InHistory> {
         let key = self.master_key.unwrap();
-        self.account().server.store().old.as_ref().unwrap().texts(&key).into_iter()
+        self.account().server.store().old.as_ref().unwrap().texts(&key, has_notes).into_iter()
             .flat_map(|(note, text)| numbers_in(&text).into_iter().map(move |number| (note.clone(), number))).collect()
     }
 
@@ -626,6 +626,8 @@ impl Household {
 
     /// A device that hasn't joined does, with whatever it holds.
     fn sync_or_join(&self, home: &Home) -> SealedOutcome {
+        // During a sync that finds another key too
+        let files = home.files();
         if home.has_joined() {
             let outcome = home.device.try_sync();
             if !self.is_moving || outcome.stopped.is_none_or(|stop| stop.reason != StopReason::NeedsKey) {
@@ -635,7 +637,7 @@ impl Household {
         }
         self.say(format!("{} joins", home.name));
         self.count("joining");
-        home.files_of_before.borrow_mut().extend(home.files());
+        home.files_of_before.borrow_mut().extend(files.into_iter().chain(home.files()));
         for (what, holds) in [
             ("an unsent note", "notes WHERE needs_sync = 1"), ("a conflict", "note_sync_metadata WHERE conflict_data IS NOT NULL"),
             ("a held deletion", "held_deletions"), ("a deletion to send", "note_deletions WHERE synced = 0"),

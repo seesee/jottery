@@ -943,3 +943,12 @@ fn two_devices_move_an_account_at_once_through_the_server_of_these_tests() {
     let other = server.another(&account);
     super::moving::whole::by_two_devices([account, other]);
 }
+
+/// `SEALED_SERVER_LARGE` names a file with an account that has nothing yet, with its `userId`.
+#[test]
+#[ignore = "takes long, measures, and needs a real server"]
+fn a_large_account_moves_through_the_real_server() {
+    let file = std::env::var("SEALED_SERVER_LARGE").unwrap();
+    let devices: Vec<TestAccount> = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    super::moving::whole::measured(&devices[0], 20_000, 500);
+}

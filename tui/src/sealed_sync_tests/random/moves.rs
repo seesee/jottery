@@ -210,10 +210,8 @@ impl Household {
         let over = is_over.clone();
         Device::at_points(move |_| {
             passed += 1;
-            if !at_home.has_joined() {
-                // Somebody can attach one before it joins, and take it out again
-                at_home.files_of_before.borrow_mut().extend(at_home.files());
-            }
+            // It joins at the end, also for another key, and somebody can attach one before that and take it out again
+            at_home.files_of_before.borrow_mut().extend(at_home.files());
             if passed <= nth || matches!(how, How::Well | How::Offline) || over.replace(true) {
                 return;
             }

@@ -7,6 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use chrono::{DateTime, Utc};
+
 use super::household::{Home, Household};
 use crate::repository::sealed::ItemKind;
 
@@ -102,6 +104,16 @@ impl Household {
         // a device joins, that is a change made after the deletion
         let of_later: BTreeSet<OnDevice> = self.homes().iter().filter(|home| !home.has_joined())
             .flat_map(|home| home.notes_of_later().into_iter().map(|note| (home.name.clone(), note))).collect();
+        // What goes by itself is dated as it went into the bin. So until a device joins, by the dates again, a change
+        // that came after that wins, and somebody else's putting it in the bin is one. The note stays there then
+        let mut changed_at: BTreeMap<String, DateTime<Utc>> = BTreeMap::new();
+        for home in self.homes() {
+            for note in home.note_ids() {
+                let at = home.device.note(&note).modified_at;
+                changed_at.entry(note).and_modify(|last| *last = at.max(*last)).or_insert(at);
+            }
+        }
+        let has_joined: BTreeSet<String> = self.homes().iter().filter(|home| home.has_joined()).map(|home| home.name.clone()).collect();
         let result = act();
         let mut comebacks = self.comebacks.borrow_mut();
         // One that takes another's place has what its backup has
@@ -112,7 +124,11 @@ impl Household {
             // The other side of a conflict is no part of what its deletion names, so that stays.
             // Until it joins, a device tells nobody that the days of a note are over that came in the bin
             let is_told = |note: &str| [&in_conflict, &of_later].iter().all(|notes| !notes.contains(&(home.name.clone(), note.to_string()))) && home.count_of(&format!("note_deletions WHERE id = '{note}'")) > 0;
-            for note in before.keys().filter(|note| !after.contains_key(*note) && is_told(note) && !self.has_unheard(&home, note)) {
+            let is_outdated = |note: &str| !has_joined.contains(&home.name) && changed_at.get(note).is_some_and(|changed| {
+                let dated: String = home.device.conn().query_row("SELECT deleted_at FROM note_deletions WHERE id = ?1", [note], |row| row.get(0)).unwrap();
+                DateTime::parse_from_rfc3339(&dated).unwrap() < *changed
+            });
+            for note in before.keys().filter(|note| !after.contains_key(*note) && is_told(note) && !is_outdated(note) && !self.has_unheard(&home, note)) {
                 comebacks.is_deleted(&home, note);
             }
         }

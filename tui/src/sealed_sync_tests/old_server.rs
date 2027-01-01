@@ -231,9 +231,9 @@ impl OldServer {
         })
     }
 
-    /// The texts that it has of each note, and of each version's
-    pub fn texts(&self, master_key: &[u8; 32]) -> Vec<(String, String)> {
-        let of_notes = self.notes.iter().map(|(id, (_, note))| (id.clone(), note));
+    /// The texts that it has in the history of each note, and with `has_notes` in the note itself
+    pub fn texts(&self, master_key: &[u8; 32], has_notes: bool) -> Vec<(String, String)> {
+        let of_notes = self.notes.iter().filter(|_| has_notes).map(|(id, (_, note))| (id.clone(), note));
         let of_versions = self.versions.values().map(|(_, version)| (text(version, "noteId"), version));
         of_notes.chain(of_versions).map(|(id, item)| (id, decrypted(&text(item, "content"), master_key))).collect()
     }
