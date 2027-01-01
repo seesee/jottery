@@ -33,6 +33,12 @@ pub fn local_server() -> (std::net::TcpListener, String) {
     (listener, endpoint)
 }
 
+/// What was drawn, a line for each row
+pub fn text_of(buffer: &ratatui::buffer::Buffer) -> String {
+    let row = |y| (0..buffer.area.width).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+    (0..buffer.area.height).map(row).collect::<Vec<_>>().join("\n")
+}
+
 /// An HTTP request as a stub server received it.
 pub struct Request {
     pub method: String,

@@ -108,6 +108,8 @@ pub struct App {
     pub need_redraw: bool,
     /// Selected settings field (0-5: language, theme, sort_order, auto_lock_timeout, sync_enabled, sync_endpoint)
     pub selected_setting: usize,
+    /// How far its fields are scrolled
+    pub settings_scroll: rendering::settings::Scroll,
     /// Settings input buffer (for string/number fields)
     pub setting_input: String,
     /// Database path
@@ -401,6 +403,7 @@ impl App {
             error: None,
             need_redraw: false,
             selected_setting: 0,
+            settings_scroll: Default::default(),
             setting_input: String::new(),
             db_path,
             db: None,
