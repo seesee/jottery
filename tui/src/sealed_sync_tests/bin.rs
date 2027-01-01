@@ -176,3 +176,28 @@ fn a_note_from_an_old_backup_that_was_deleted_since_is_nothing_that_the_server_l
     assert!(outcome.lost_by_server.is_empty(), "{outcome:?}");
     assert!(device.find(&id(1)).is_none_or(|note| note.deleted));
 }
+
+/// Nobody had decided about the other side, and the deletion is built on this one only.
+#[test]
+fn a_note_deleted_for_good_in_the_middle_of_a_conflict_is_back_with_the_other_side_and_can_be_deleted_again() {
+    let account = Account::new();
+    let device = account.device();
+    device.write(&id(1), "base");
+    device.sync();
+    account.change_there(&id(1), |body| body.content = "theirs".to_string());
+    device.edit(&id(1), "mine");
+    device.sync();
+    assert_eq!(device.conflict_text(&id(1)).as_deref(), Some("theirs"));
+
+    device.purge(&id(1));
+    device.sync();
+    device.sync();
+    assert!(!account.is_gone("note", &id(1)));
+    assert_eq!((device.text(&id(1)), device.note(&id(1)).deleted), ("theirs".to_string(), false));
+    assert!(device.conflict(&id(1)).is_none());
+
+    device.purge(&id(1));
+    device.sync();
+    device.sync();
+    assert!(account.is_gone("note", &id(1)) && device.is_deleted_for_good(&id(1)));
+}
