@@ -162,8 +162,9 @@ impl Meeting<'_, '_> {
         match self.own_body() {
             // Nor did a hash from before move with every date, and version 1 merged chains on each device
             Some(own) if has_same_contents(&own, body) && has_same_flags(&own, body) && has_same_dates(&own, body) && self.held.chain == self.chain => {
-                if self.run.is_joining {
-                    // It may be in the bin for a deletion that this account knows nothing of
+                // While joining, it may be in the bin for a deletion that this account knows nothing of.
+                // And what the server lacked has arrived, if the answer to that was lost
+                if self.run.is_joining || self.held.lacked.is_some() {
                     self.run.notes().mark_accepted(self.id, &self.token, &self.held.chain, now)?;
                 }
                 self.run.notes().mark_known(self.id, &self.token)?;

@@ -146,6 +146,37 @@ fn what_has_gone_up_is_not_lacked_any_more() {
     }
 }
 
+/// The answer to the upload was lost, and never comes. A pull says as well that the server has it now.
+#[test]
+fn what_a_pull_brings_is_not_lacked_any_more() {
+    for has_other_chain in [false, true] {
+        let (account, device, note) = shared("First");
+        let search = device.save_search("Search");
+        device.sync();
+        account.server.vault(&account.on_server, |vault| {
+            vault.lose("note", &note);
+            vault.lose("search", &search);
+        });
+        device.conn().execute("UPDATE notes SET accepted_token = NULL", []).unwrap();
+        device.conn().execute("UPDATE saved_searches SET sync_hash = NULL", []).unwrap();
+        account.server.after(|seen, answer| if seen.is("POST sync/push") { Answer::lost() } else { answer });
+        device.start(|start| crate::sealed_sync::sync_sealed(crate::sealed_sync::run::Start { is_full: true, ..start }, &mut |_, _| {}));
+        let marked = || ["notes", "saved_searches"].map(|table| device.count(&format!("{table} WHERE needs_sync = 1 AND missing_hash IS NOT NULL")));
+        for _ in 0..3 {
+            if has_other_chain && marked()[0] == 1 && account.head("note", &note).is_some() {
+                let mut body = account.note(&note).unwrap();
+                body.hash_chain.push(token("other"));
+                account.put_note(body);
+            }
+            device.try_sync();
+        }
+        assert!(account.head("note", &note).is_some() && account.head("search", &search).is_some(), "both arrived");
+        assert_eq!((marked(), device.count("notes WHERE needs_sync = 1")), ([0, 0], 0), "another chain: {has_other_chain}");
+        device.bin(&note);
+        assert!(device.sealed().lacked_tokens(ItemKind::Note).unwrap().is_empty(), "another chain: {has_other_chain}");
+    }
+}
+
 /// An edit that waited already stays one as the server turns out to be behind.
 #[test]
 fn an_edit_of_what_goes_up_again_outlives_a_deletion() {

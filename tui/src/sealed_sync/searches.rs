@@ -25,7 +25,8 @@ pub fn apply_search(run: &mut Run<'_>, id: &str, body: &Body, is_answer: bool) -
                 return take(run, body);
             };
             if held.token == body.content_hash {
-                if !held.is_unsent && !says_the_same(run, &held.row, body) {
+                // What it lacked has arrived, if the answer to that was lost
+                if held.is_only_missing || (!held.is_unsent && !says_the_same(run, &held.row, body)) {
                     return take(run, body);
                 }
                 return searches.mark_known(id, &held.token);
