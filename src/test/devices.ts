@@ -24,7 +24,7 @@ import { bodyOfNote, bodyOfSearch, bodyOfVersion, openSealed } from '../lib/serv
 import { joinWith } from '../lib/services/sealedJoin';
 import { emptyOutcome, type SealedOutcome } from '../lib/services/sealedRun';
 import { syncSealed } from '../lib/services/sealedSync';
-import { isInConflict, sentKey, syncRepository } from '../lib/services/syncRepository';
+import { isInConflict, isUnsent, sentKey, syncRepository } from '../lib/services/syncRepository';
 import { syncService } from '../lib/services/syncService';
 import { isLocked, notes, settings } from '../lib/stores/appStore';
 import type { Attachment, ExportData, Note, NoteSyncMetadata, NoteVersion, SavedSearch, SealedItem } from '../lib/types';
@@ -53,6 +53,7 @@ function random(seed: number): () => number {
 /** A text that somebody typed, which has to be somewhere for ever, unless one of these is true */
 interface Typed {
   mark: string;
+  at: number;
   /** Where it was typed */
   by: string;
   /** Its save had finished, so that the app may be closed */
@@ -73,7 +74,10 @@ interface Typed {
   inHistoryOf: Set<string>;
   /** Its note went from the device where it was typed, and was the note's text there, without anybody there deleting it */
   isTaken: boolean;
-  /** The same by a deletion from before that device joined: it beats an older change that whoever deleted the note never saw, in version 1 and as it joins */
+  /**
+   * Its note went by a deletion made with version 1, later than any change of the note as it was: that beats
+   * a change that whoever deleted the note never saw, in version 1 and as a device joins
+   */
   isTakenBefore?: boolean;
   /** It was nowhere any more when the account was moved */
   isLostBefore?: boolean;
@@ -111,11 +115,17 @@ export interface Device {
   account: TestAccount;
   editor?: Editor;
   backup?: Awaited<ReturnType<typeof createBatchedBackup>>;
+  /** What of `edited` is in that */
+  editedInBackup?: Set<string>;
   /** Files that nothing names, as the app was closed or a sync stopped before they could go. The app has a tidy-up for them */
   strays: Set<string>;
-  /** What each note said when it was last looked at, and the notes that were deleted for good here */
-  texts: Map<string, string>;
+  /** What each note said when it was last looked at, and its date, and the notes that were deleted for good here */
+  texts: Map<string, { text: string; modifiedAt: string }>;
   deleted: Set<string>;
+  /** Notes that somebody changed here, which no server is known to have taken yet. Putting one in the bin doesn't count */
+  edited: Set<string>;
+  /** The changes of each note that have been seen here */
+  known: Map<string, Set<string>>;
   /** The chain of each note when it was last looked at */
   chains: Map<string, string[]>;
 }
@@ -131,10 +141,16 @@ export class Household {
   readonly leaks: string[] = [];
   /** Notes that somebody deleted for good. One that others had changed meanwhile can be back */
   readonly deleted = new Set<string>();
-  /** Those of them that were deleted at a device that hadn't joined yet */
-  private readonly deletedBefore = new Set<string>();
+  /** When each of them was last deleted at a device that hadn't joined yet */
+  private readonly deletedBefore = new Map<string, number>();
   /** All that each of them had been, as far as the device knew that deleted it. As that it may not be back */
   private readonly deletedAs = new Map<string, Set<string>>();
+  /** When each was last, and whether somebody had changed it unseen by who deleted it, or has since. Without that it may not be back at all */
+  private readonly deletedAt = new Map<string, number>();
+  private readonly isUnseen = new Map<string, boolean>();
+  /** The changes of each note that people made, and those that each state of a note has in it, by its date. No two things happen at one time */
+  private readonly changes = new Map<string, Set<string>>();
+  private readonly changesIn = new Map<string, Set<string>>();
   /** Files that were only on a device that then got an old backup */
   readonly leftFiles = new Set<string>();
   /** How often each thing was done, over all runs of a test */
@@ -185,7 +201,7 @@ export class Household {
     this.keys = await deriveSyncKeys(SYNC_KEY);
     for (let n = 0; n < count; n++) {
       const account = this.server.account(this.devices[0]?.account);
-      this.devices.push({ name: 'ABC'[n], factory: new IDBFactory(), keyBytes: new Uint8Array(32).fill(this.old ? 1 : n + 1), account, strays: new Set(), texts: new Map(), deleted: new Set(), chains: new Map() });
+      this.devices.push({ name: 'ABC'[n], factory: new IDBFactory(), keyBytes: new Uint8Array(32).fill(this.old ? 1 : n + 1), account, strays: new Set(), texts: new Map(), deleted: new Set(), edited: new Set(), known: new Map(), chains: new Map() });
       await this.use(this.devices[n]);
       await this.setUp();
     }
@@ -295,7 +311,7 @@ export class Household {
 
   /** Text that is like no other */
   private text(): Typed {
-    const typed: Typed = { mark: `<${++this.count}>`, by: this.device.name, isSaved: false, isUnsaved: false, isCutOff: false, inHistoryOf: new Set(), isTaken: false, isTypedOver: false, isDeleted: false, deletedFrom: new Set(), isLeft: false, isHistoryLeft: false };
+    const typed: Typed = { mark: `<${++this.count}>`, at: this.clock, by: this.device.name, isSaved: false, isUnsaved: false, isCutOff: false, inHistoryOf: new Set(), isTaken: false, isTypedOver: false, isDeleted: false, deletedFrom: new Set(), isLeft: false, isHistoryLeft: false };
     this.typed.push(typed);
     return typed;
   }
@@ -391,7 +407,12 @@ export class Household {
       if (!note || versions.length === 0) return;
       await this.leaveEditor();
       this.say(`goes back to a version of ${this.name(note)}`);
-      await noteService.restoreNoteVersion(note.id, this.pick(versions).versionKey);
+      await noteService.restoreNoteVersion(note.id, this.pick(versions).versionKey).catch(error => {
+        // The device that has the file may be one that hasn't joined. The app says so, and nothing changes
+        if (!this.old || !(error instanceof Error) || !error.message.includes('could not be fetched')) throw error;
+        this.say('can\'t yet, as a file of it is still to come');
+        Household.count('went back to a version too early');
+      });
     },
     combine: async () => {
       const chosen = await this.chosen(({ locked, archived }) => !locked && !archived);
@@ -458,6 +479,7 @@ export class Household {
       await this.leaveEditor();
       this.say('backs up');
       this.device.backup = await createBatchedBackup();
+      this.device.editedInBackup = new Set(this.device.edited);
     },
   };
 
@@ -469,25 +491,74 @@ export class Household {
     const chosen = name ?? this.pick(all);
     Household.count(chosen);
     this.pass(1000 + this.below(100_000));
-    await this.acts[chosen]();
+    await this.changing(this.acts[chosen]);
     await this.lookAtTexts();
     // In the middle of a sync, that is still to clear up
     if (!this.isSyncing) await this.lookForLeaks();
   }
 
+  /** What a person does, so that it is known which notes that changed */
+  private async changing<Result>(act: () => Promise<Result>): Promise<Result> {
+    const spell = ({ contentHash, modifiedAt, pinned, archived, locked, color }: Note) => JSON.stringify([contentHash, modifiedAt, pinned, archived, locked, color]);
+    const before = new Map((await this.allNotes()).map(note => [note.id, note]));
+    try {
+      return await act();
+    } finally {
+      for (const note of await this.allNotes()) {
+        const was = before.get(note.id);
+        if (was && (spell(was) === spell(note) || this.isOnlyBinning(was, note))) continue;
+        this.device.edited.add(note.id);
+        const change = `${note.id} ${note.modifiedAt}`;
+        this.changes.set(note.id, (this.changes.get(note.id) ?? new Set()).add(change));
+        this.device.known.set(note.id, (this.device.known.get(note.id) ?? new Set()).add(change));
+        if (this.isUnseen.has(note.id)) this.isUnseen.set(note.id, true);
+      }
+      await this.seeChanges();
+      await this.forgetTaken();
+    }
+  }
+
+  /** Who sees a state of a note has seen all that it was made from */
+  private async seeChanges(): Promise<void> {
+    for (const { id, modifiedAt } of await this.allNotes()) {
+      const known = this.device.known.get(id) ?? new Set<string>();
+      const state = `${id} ${modifiedAt}`;
+      const all = this.changesIn.get(state) ?? new Set(known);
+      this.changesIn.set(state, all);
+      this.device.known.set(id, new Set([...known, ...all]));
+    }
+  }
+
+  private isOnlyBinning = (was: Note, is: Note) => !was.deleted && is.deleted && was.content === is.content && !this.device.edited.has(is.id);
+
+  /** What a server took is for everybody to see */
+  private async forgetTaken(): Promise<void> {
+    for (const id of this.device.edited) {
+      const note = await getDB().get(STORES.NOTES, id) as Note | undefined;
+      if (!note || !isUnsent(note, await syncRepository.getNoteSyncMetadata(id) ?? undefined)) this.device.edited.delete(id);
+    }
+  }
+
   /** What the notes here say, and said before, and what is in their history */
   private async lookAtTexts(): Promise<void> {
+    await this.seeChanges();
     const versions = await getDB().getAll(STORES.NOTE_VERSIONS) as NoteVersion[];
     for (const { noteId, content } of versions) {
       const text = await this.openText(content);
       for (const typed of this.typed) if (text.includes(typed.mark)) typed.inHistoryOf.add(noteId);
     }
-    const now = new Map<string, string>();
-    for (const { id, content } of await this.allNotes()) now.set(id, await this.openText(content));
-    const isIn = await this.isIn();
-    for (const [id, text] of this.device.texts) {
+    const now: Device['texts'] = new Map();
+    for (const { id, content, modifiedAt } of await this.allNotes()) now.set(id, { text: await this.openText(content), modifiedAt });
+    // Seen again, it has to stay from here on, or go for a reason of its own
+    for (const typed of this.typed) if (typed.isTakenBefore && [...now.values()].some(({ text }) => text.includes(typed.mark))) typed.isTakenBefore = false;
+    for (const [id, { text, modifiedAt }] of this.device.texts) {
       if (now.has(id) || this.device.deleted.has(id)) continue;
-      for (const typed of this.typed) if (typed.by === this.device.name && text.includes(typed.mark)) typed[isIn && !this.deletedBefore.has(id) ? 'isTaken' : 'isTakenBefore'] = true;
+      const isBefore = Date.parse(modifiedAt) <= (this.deletedBefore.get(id) ?? -Infinity);
+      for (const typed of this.typed) {
+        if (!text.includes(typed.mark)) continue;
+        if (isBefore) typed.isTakenBefore = true;
+        else if (typed.by === this.device.name) typed.isTaken = true;
+      }
     }
     this.device.texts = now;
     this.device.chains = new Map((await this.allNotes()).map(({ id, contentHash, hashChain = [] }) => [id, [...(contentHash ? [contentHash] : []), ...hashChain]]));
@@ -526,7 +597,7 @@ export class Household {
     const note = await find();
     if (!note) return;
     this.say(`${what} ${this.name(note)}`);
-    await act(note.id);
+    await this.changing(() => act(note.id));
     await this.follow();
   }
 
@@ -556,7 +627,7 @@ export class Household {
     if (this.isSyncing) Household.count('settled during a sync');
     this.say(`settles ${id.slice(0, 4)}: ${way}`);
     try {
-      await ways[way]!(id, info.side);
+      await this.changing<unknown>(() => ways[way]!(id, info.side));
     } catch (error) {
       // The app says so, and the conflict stays. At the end every file is there
       if (!isDuring || !(error instanceof Error) || !error.message.includes('could not be fetched')) throw error;
@@ -588,7 +659,12 @@ export class Household {
     const isIn = await this.isIn();
     for (const id of ids) {
       this.deleted.add(id);
-      if (!isIn) this.deletedBefore.add(id);
+      if (!isIn) this.deletedBefore.set(id, this.clock);
+      this.device.edited.delete(id);
+      this.deletedAt.set(id, this.clock);
+      const known = this.device.known.get(id);
+      // One whose answer was lost goes up again as a change, also if whoever deleted it had it from the server
+      this.isUnseen.set(id, [...this.changes.get(id) ?? []].some(change => !known?.has(change)) || this.devices.some(({ edited }) => edited.has(id)));
       this.device.deleted.add(id);
       this.deletedAs.set(id, new Set(this.device.chains.get(id)));
     }
@@ -617,7 +693,7 @@ export class Household {
     editor.isSaving = true;
     try {
       const { noteId } = editor.session;
-      const saved = await editor.session.save();
+      const saved = await this.changing(() => editor.session.save());
       if (saved?.isNew) {
         this.say(`goes on in a new note ${this.name(saved.note)}`);
         const old = await getDB().get(STORES.NOTES, noteId) as Note | undefined;
@@ -704,6 +780,7 @@ export class Household {
     const isJoining = isIn && (await syncRepository.getSealedDevice())?.joinStage !== undefined;
     const outcome = isIn ? await syncSealed(this.device.account) : await this.syncToday();
     if (isJoining) await this.excuseFilesFromBefore();
+    await this.forgetTaken();
     if (!points.isClosed && !outcome.stopped) await this.lookForLeaks();
     await this.lookAtTexts();
     if (outcome.error && !points.isClosed) throw outcome.error;
@@ -812,7 +889,7 @@ export class Household {
     const historyHere = await this.historyHere();
     const { stored } = await this.files();
     // What was deleted there and hadn't gone up by now is in the backup again, and nobody knows that it was deleted
-    for (const { id, synced } of await getDB().getAll(STORES.DELETIONS)) if (!synced) this.deletedAs.delete(id);
+    for (const { id, synced } of await getDB().getAll(STORES.DELETIONS)) if (!synced) { this.deletedAs.delete(id); this.isUnseen.delete(id); }
     if (device.editor) this.cutOff(device.editor);
     device.editor?.stop();
     device.editor = undefined;
@@ -821,6 +898,8 @@ export class Household {
     device.texts = new Map();
     device.strays = new Set();
     device.deleted = new Set();
+    device.edited = new Set(device.editedInBackup);
+    device.known = new Map();
     device.chains = new Map();
     this.current = undefined;
     await this.use(device);
@@ -910,6 +989,7 @@ export class Household {
   async settleDown(): Promise<void> {
     for (const device of this.devices) {
       await this.use(device);
+      this.pass(1000);
       await this.leaveEditor();
     }
     for (let left = 8; ; left--) {
@@ -927,7 +1007,7 @@ export class Household {
           isSettled = false;
           this.say(`decides about ${id.slice(0, 4)}, which is held`);
           Household.count('a note held in the bin');
-          await noteService.restoreNote(id);
+          await this.changing(() => noteService.restoreNote(id));
           await this.syncInPeace();
         }
       }
@@ -1005,7 +1085,8 @@ export class Household {
       }
       if (typed.inHistoryOf.size > 0) {
         // Whether or not all of it had come to the device that deleted it
-        const isGone = [...typed.inHistoryOf].every(id => there.get(`note ${id}`)?.type === 'deletion');
+        // If a third device brings the note back, it has none of the versions that it never got
+        const isGone = [...typed.inHistoryOf].every(id => there.get(`note ${id}`)?.type === 'deletion' || (this.deletedAt.get(id) ?? 0) > typed.at);
         if (isGone && !typed.isTaken) Household.count('an old version that went with a note, unseen by who deleted it');
         else lost.push(`${typed.mark}, which was in a history`);
       } else if (typed.overLater) Household.count(`typed over: ${typed.overLater}`);
@@ -1014,10 +1095,13 @@ export class Household {
     return lost;
   }
 
-  /** Notes that were deleted for good and are back, although nobody had changed them, nor took them out of the bin since */
+  /**
+   * Notes that were deleted for good and are back, although nobody had changed them unseen by who deleted
+   * them, nor took them out of the bin since. By its token alone one wouldn't be found that a device sent as a change
+   */
   async broughtBack(): Promise<string[]> {
     return [...await this.onServer()].flatMap(([name, body]) =>
-      body.type === 'note' && !body.deleted && body.contentHash && this.deletedAs.get(body.id)?.has(body.contentHash) ? [name] : []);
+      body.type === 'note' && !body.deleted && (this.isUnseen.get(body.id) === false || (body.contentHash && this.deletedAs.get(body.id)?.has(body.contentHash))) ? [name] : []);
   }
 
   /** What version 1's server has, until the account is moved */

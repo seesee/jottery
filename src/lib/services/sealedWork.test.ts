@@ -392,6 +392,18 @@ describe('a version that the server skips though its note is in step', () => {
     expect(vault.server.held(vault.account, 'version', ID(31))).toBeDefined();
   });
 
+  it('is no change of the note, so a deletion that comes before it has gone up again takes it', async () => {
+    const note = await skipped();
+    vault.server.vaultOf(vault.account).items.clear();
+    vault.server.before = async request => isPush(request) && vault.server.requests.some(isItem) ? json({}, 500) : undefined;
+    expect((await syncSealed(vault.account)).stopped).toBe('serverError');
+    vault.server.before = undefined;
+    vault.server.plant(vault.account, await sealedDeletion(vault.keys, note.id, [token('gone'), note.contentHash!]));
+    await synced(vault);
+    expect(await noteOf(note.id)).toBeUndefined();
+    expect(vault.server.held(vault.account, 'note', note.id)?.gone).toBe(true);
+  });
+
   it('says nothing if the note isn\'t there yet, as that is known', async () => {
     const note = await noteService.createNote('mine');
     await getDB().put(STORES.NOTE_VERSIONS, await version(note.id));
