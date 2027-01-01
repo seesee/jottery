@@ -102,6 +102,32 @@ describe('a pulled note', () => {
     expect(JSON.stringify(await noteOf(note.id))).toBe(before);
   });
 
+  it('that is as it is here but for its chain brings that, and the next change goes on from it', async () => {
+    const [note] = await shared('mine');
+    const body = (await serverBody<'note'>(vault, 'note', note.id))!;
+    const hashChain = [note.contentHash!, token('another way')];
+    await plantNote({ ...body, hashChain });
+    await synced(vault);
+    expect(await noteOf(note.id)).toMatchObject({ hashChain, parentHash: token('another way'), needsSync: false });
+    expect(await versionsOf(note.id)).toEqual([]);
+    vault.server.requests = [];
+    await synced(vault);
+    expect(pushes(vault)).toEqual([]);
+    await noteService.updateNote(note.id, { content: 'mine, and more' });
+    expect((await noteOf(note.id))!.hashChain!.slice(1)).toEqual(hashChain);
+  });
+
+  it('with another chain leaves that of an unsent change alone', async () => {
+    const [note] = await shared('mine');
+    const body = (await serverBody<'note'>(vault, 'note', note.id))!;
+    await noteService.updateNote(note.id, { content: 'mine, and more' });
+    const before = (await noteOf(note.id))!;
+    await plantNote({ ...body, hashChain: [note.contentHash!, token('another way')] });
+    await synced(vault);
+    expect((await noteOf(note.id))!.hashChain).toEqual(before.hashChain);
+    expect(await serverBody(vault, 'note', note.id)).toMatchObject({ content: 'mine, and more', hashChain: before.hashChain });
+  });
+
   it('that this device already went on from changes nothing', async () => {
     const [note] = await shared('mine');
     await noteService.updateNote(note.id, { content: 'mine, and more' });

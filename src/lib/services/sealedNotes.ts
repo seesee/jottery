@@ -18,7 +18,7 @@ import { newToken } from './sealedFormat';
 import { bodyOfNote, bodyOfVersion, deletionFrom, noteFrom, UnwritableItem, versionFrom } from './sealedItems';
 import { readIn, type SealedRun } from './sealedRun';
 import {
-  asRemote, change, lackedByServer, markVersionsUnsent, noteAsLocal, noteAsServers, noteIn, putNote, removeNote, SETTLED,
+  asRemote, change, hasChainOf, lackedByServer, markVersionsUnsent, noteAsLocal, noteAsServers, noteIn, putNote, removeNote, SETTLED,
   type Change, type HeldNote,
 } from './sealedState';
 import { countLive, filesOf } from './sealedWork';
@@ -138,9 +138,9 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
           after: () => { keeps(replaced); shown(); },
         };
       }
-      // A flag from before there were tokens can differ under the same one
+      // A flag from before there were tokens can differ under the same one, and so can its chain
       const own = action === 'take' ? await ownBody(run, note) : undefined;
-      const isSame = own && body.type === 'note' && contentsOf(own) === contentsOf(body) && flagsOf(own) === flagsOf(body)
+      const isSame = own && hasChainOf(note, local, remote) && body.type === 'note' && contentsOf(own) === contentsOf(body) && flagsOf(own) === flagsOf(body)
         && !(run.isJoining && datesOf(own) !== datesOf(body)); // Nor did it move with every date
       if (action !== 'take' || body.type !== 'note' || isSame) {
         // Restored from a backup, it has no sync state. From here on the server is known to have had it

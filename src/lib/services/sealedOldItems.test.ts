@@ -105,6 +105,19 @@ describe('a note in step with the old server', () => {
     expect(pushes(vault)).toEqual([]);
   });
 
+  it('that has another chain there under the same hash gets that, and so does a saved search', async () => {
+    await there(1, [hash('note 1'), hash('their way')], { content: 'text 1', tags: [] });
+    await plant(await sealed(vault.keys, searchBody({ id: ID(2), name: 'search 2', query: '#work', order: 1, hashChain: [hash('search 2'), hash('their way')] })));
+    await joined({
+      notes: [await oldNote(1, { hashChain: [hash('note 1'), hash('my way')] })],
+      searches: [await oldSearch(2, { contentHash: hash('search 2'), hashChain: [hash('search 2'), hash('my way')] })],
+    });
+    expect(await note(1)).toMatchObject({ hashChain: [hash('note 1'), hash('their way')], needsSync: false });
+    expect(await search(2)).toMatchObject({ hashChain: [hash('search 2'), hash('their way')], needsSync: false });
+    expect(await historyOf(1)).toEqual([]);
+    expect(pushes(vault)).toEqual([]);
+  });
+
   it('that is newer there, is taken, and nobody is asked', async () => {
     await there(1, [token('newer'), hash('note 1')]);
     const { lostByServer, conflictNoteIds } = await joined({ notes: [await oldNote(1)] });

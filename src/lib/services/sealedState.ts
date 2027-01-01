@@ -146,6 +146,13 @@ export async function searchAsLocal(keys: SyncKeys, { search, deletion }: HeldSe
   };
 }
 
+/**
+ * Whether an item under the server's own token was also built on the same as there. Version 1 left
+ * devices with one hash and different chains, and the next change on each would carry that on.
+ */
+export const hasChainOf = ({ hashChain }: Pick<Note, 'hashChain'>, local: { chain: string[] }, { chain }: { chain: string[] }): boolean =>
+  [hashChain, local.chain].some(own => own?.join() === chain.join());
+
 /** What the server has, by the opened body alone */
 export function asRemote(body: NoteBody | SearchBody | DeletionBody): RemoteItem & { state: 'live' | 'gone' } {
   return {
