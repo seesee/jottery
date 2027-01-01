@@ -46,7 +46,7 @@ import {
   hashOf, isOwnText, keepCommitText, requireSyncOn, opensWith, ownConnection, readSituation, sendOwedKey, settleOwnKey, STOPS, storeFor, wrapOnce,
   type AccountSituation, type Asker, type CommitText, type WrappedOnce,
 } from './sealedVault';
-import { alone } from './syncLock';
+import { alone, whileMoving } from './syncLock';
 import { moveItemKey, putMoveIn, startMoveIn, storedKeyOf, syncRepository } from './syncRepository';
 import { syncService } from './syncService';
 import { envelopeOpenedBy, type Envelope } from './vaultPassword';
@@ -271,7 +271,9 @@ interface Moving extends Run {
  * Move the account that this device is connected to, or go on with that. Call it again after
  * whatever it says, with what it asks for.
  */
-export async function runMove(options: MoveOptions): Promise<MoveOutcome> {
+export const runMove = (options: MoveOptions): Promise<MoveOutcome> => whileMoving(() => runIt(options));
+
+async function runIt(options: MoveOptions): Promise<MoveOutcome> {
   const copiedNoteIds: string[] = [];
   const commits: Run['commits'] = { isLost: false };
   const result = await resultOf(async () => {
@@ -1334,7 +1336,7 @@ export type GaveUp =
  * @param moveId - As the record has it
  */
 export async function giveUpMove(moveId: string, options: Pick<MoveOptions, 'signal' | 'onWaiting' | 'pace'> = {}): Promise<GaveUp> {
-  const result = await alone(async (): Promise<GaveUp> => {
+  const result = await whileMoving(() => alone(async (): Promise<GaveUp> => {
     try {
       const run = await startRun({ purpose: 'upgrade', password: '', ...options }, [], { isLost: false });
       run.asker = { ...run.asker, server: run.server };
@@ -1350,7 +1352,7 @@ export async function giveUpMove(moveId: string, options: Pick<MoveOptions, 'sig
       const stop = stopFor(error);
       return { state: 'stopped', reason: stop?.reason ?? 'failed', ...(stop?.retryAfterSeconds !== undefined && { retryAfterSeconds: stop.retryAfterSeconds }), ...(!stop && { error }) };
     }
-  });
+  }));
   if (result === 'taken') return { state: 'syncIsRunning' };
   return result.state === 'stopped' && await isUncertain() ? { ...result, mayBeDone: true } : result;
 }

@@ -189,11 +189,18 @@ describe('the upgrade', () => {
     await runMove({ purpose: 'upgrade', password: PASSWORD, signal: AbortSignal.abort() });
     world.server.before = async ({ path }) => path.endsWith('/next/commit') ? new Response(JSON.stringify({ error: 'no', code: 'account_disabled' }), { status: 403 }) : undefined;
     expect((await runMove({ purpose: 'upgrade', password: PASSWORD })).state).toBe('stopped');
-    let held = [{ name: 'another vault', mode: 'exclusive' }];
+    /** The locks of both windows. What the other holds is what this one asked for before */
+    let held: string[] = [];
+    let asked: string[] = [];
+    vi.stubGlobal('navigator', { onLine: true, locks: {
+      query: async () => ({ held: held.map(name => ({ name, mode: 'exclusive' })) }),
+      request: async (name: string, _options: unknown, run: (lock: object) => unknown) => { asked.push(name); return run({}); },
+    } });
     await syncLock.alone(async () => {});
-    vi.stubGlobal('navigator', { onLine: true, locks: { query: async () => ({ held }), request: async (name: string, _options: unknown, run: (lock: object) => unknown) => { held = [{ name, mode: 'exclusive' }]; return run({}); } } });
-    expect(await lookAtAccount()).toMatchObject({ kind: 'unfinished' });
-    await syncLock.alone(async () => {}); // which names the lock of this vault
+    [held, asked] = [asked, []];
+    expect(await lookAtAccount()).toMatchObject({ kind: 'unfinished' }); // that window only syncs
+    await syncLock.whileMoving(async () => {});
+    held = asked;
     expect(await lookAtAccount()).toEqual({ kind: 'none' });
     expect(isLookDue()).toBe(true);
     held = [];

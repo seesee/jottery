@@ -21,7 +21,7 @@ import { inThisTurn, join, joinWith, joinWithOwnKey, type JoinResult, type JoinS
 import type { MovePurpose } from './sealedMove';
 import { stopFor, SyncStopped } from './sealedRun';
 import { checkServerPassword, ownConnection, putFirstKey, readSituation, rewrapSyncKey, type AccountSituation, type Asker } from './sealedVault';
-import { alone, isTakenElsewhere } from './syncLock';
+import { alone, isMovedElsewhere } from './syncLock';
 import { getServerStatus } from './syncClient';
 import { syncRepository } from './syncRepository';
 import { syncService } from './syncService';
@@ -164,7 +164,7 @@ async function needOf(asker: Asker, found: AccountSituation, password?: string):
   isMovingElsewhere = false;
   if (begun && (situation === 'current' || situation === 'needsUpgrade')) {
     await showCase(notes);
-    isMovingElsewhere = await isTakenElsewhere();
+    isMovingElsewhere = await isMovedElsewhere();
     return isMovingElsewhere ? NONE : begun;
   }
 
