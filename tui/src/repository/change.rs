@@ -100,7 +100,7 @@ pub(super) fn has_same_files(one: &[Attachment], other: &[Attachment]) -> bool {
 
 /// Whether two states of a note are the same in everything that its history keeps, so that
 /// nothing is lost with one of them.
-pub(super) fn has_same_contents(one: &Note, other: &Note) -> bool {
+pub(crate) fn has_same_contents(one: &Note, other: &Note) -> bool {
     one.content == other.content
         && one.tags == other.tags
         && has_same_files(&one.attachments, &other.attachments)

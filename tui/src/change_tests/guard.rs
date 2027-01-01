@@ -63,6 +63,7 @@ const STATEMENTS: &[(&str, &str, usize)] = &[
     ("repository/restored.rs", "compare_restored", 1),
     ("repository/sealed_state.rs", "send_what_nobody_has", 3),
     ("repository/sealed_state.rs", "put_in_conflict", 1),
+    ("repository/sealed_state.rs", "put_beside", 1),
     ("repository/sealed_state.rs", "rebase_on_deletion", 1),
     ("repository/sealed_state.rs", "bin_as_deleted", 1),
     ("repository/sealed_state.rs", "mark_files_complete", 1),
@@ -125,6 +126,7 @@ const CALLS: &[(&str, &str, usize)] = &[
     ("sealed_sync/notes.rs", "ignore", 1),
     ("sealed_sync/notes.rs", "push", 1),
     ("sealed_sync/notes.rs", "rebase", 3),
+    ("sealed_sync/notes.rs", "stand_beside", 1),
     ("sealed_sync/notes.rs", "resend_deletion", 1),
     ("sealed_sync/notes.rs", "take_over", 3),
     ("sealed_sync/notes.rs", "with_same_state", 3),
@@ -151,7 +153,7 @@ const CALLS: &[(&str, &str, usize)] = &[
     ("ui/operations/sync.rs", "resolve_keep_both", 1),
 ];
 
-const STORING_AS_GIVEN: &str = r"(store_as_given|create_as_given|insert_version_from_sync|apply_stored|set_sync_state|record_deletion|take_deletion|outlast_deletion|apply_held_deletions|set_first_hash|take_from_server|insert_from_server|insert_unless_kept|rebase_on_deletion|bin_as_deleted|mark_accepted|mark_earlier_accepted|mark_known|mark_unsent|send_versions_again|put_in_conflict|keep_in_history|give_new_id)";
+const STORING_AS_GIVEN: &str = r"(store_as_given|create_as_given|insert_version_from_sync|apply_stored|set_sync_state|record_deletion|take_deletion|outlast_deletion|apply_held_deletions|set_first_hash|take_from_server|insert_from_server|insert_unless_kept|rebase_on_deletion|bin_as_deleted|mark_accepted|mark_earlier_accepted|mark_known|mark_unsent|send_versions_again|put_beside|put_in_conflict|keep_in_history|give_new_id)";
 
 /// Rust source as its code, without strings and comments, and its strings. Both keep their
 /// place, so that a string can be told to be in a function.

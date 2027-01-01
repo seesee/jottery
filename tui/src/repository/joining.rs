@@ -11,8 +11,11 @@ use rusqlite::params;
 use super::note::IN_CONFLICT;
 use super::saved_search::StoredSearch;
 use super::sealed::{ItemKind, SealedSyncRepository, StoredDeletion};
+use super::sync::SyncRepository;
 use super::{NoteRepository, SavedSearchRepository};
+use crate::chain::{beside, repair_chain, ChainItem};
 use crate::crypto::sealed::{new_token, SyncKeys};
+use crate::models::sync::ConflictData;
 use crate::sealed_body::{date_for_token, is_token};
 use crate::sealed_join_rules::{after_full_pull, prepare_to_join, token_before_joining, AfterPull, JoiningItem, OldItem, PulledOver};
 
@@ -48,6 +51,8 @@ struct OldRow {
     accepted_token: Option<String>,
     is_unsent: bool,
     is_only_binned: bool,
+    /// The chain of the other side, if it waits in a conflict
+    other_side: Option<Vec<String>>,
 }
 
 /// What such a row gets
@@ -61,6 +66,18 @@ struct Prepared {
 
 fn real(token: Option<&str>) -> Option<&str> {
     token.filter(|token| is_token(token))
+}
+
+/// The tokens of a conflict's other side, its own first. One from before there were hashes has the one that the account
+/// gave it
+fn chain_of(conflict: &ConflictData, keys: &SyncKeys) -> Option<Vec<String>> {
+    let date = conflict.server_modified_at.to_rfc3339();
+    let item = OldItem { kind: ItemKind::Note, id: &conflict.note_id, date: &date, content_hash: conflict.server_content_hash.as_deref() };
+    let own = real(conflict.server_content_hash.as_deref()).map(str::to_string).or_else(|| token_before_joining(&item, keys))?;
+    let chain = repair_chain(&ChainItem {
+        content_hash: Some(&own), parent_hash: conflict.server_parent_hash.as_deref(), hash_chain: conflict.server_hash_chain.as_deref(), accepted_token: None,
+    });
+    Some(chain.into_iter().filter(|token| is_token(token)).collect())
 }
 
 impl OldRow {
@@ -88,7 +105,19 @@ impl OldRow {
             accepted_token: self.accepted_token.as_deref(),
             unsent: true,
         };
-        let revision = prepare_to_join(&joining, &new_token(), keys).context("An unsent item got no token")?;
+        let token = new_token();
+        let revision = prepare_to_join(&joining, &token, keys).context("An unsent item got no token")?;
+        // Of version 1's conflicts nobody can tell yet whether the two are the same, as they don't say what is in
+        // the bin there. The pull can
+        if let Some(revision) = self.other_side.as_ref().and_then(|theirs| beside(&revision.hash_chain[1..], theirs, &token)) {
+            return Ok(Prepared {
+                content_hash: revision.content_hash,
+                parent_hash: revision.parent_hash,
+                hash_chain: Some(serde_json::to_string(&revision.hash_chain)?),
+                accepted_token: None,
+                is_unsent: true,
+            });
+        }
         Ok(Prepared {
             content_hash: revision.content_hash,
             parent_hash: revision.parent_hash,
@@ -151,7 +180,12 @@ impl SealedSyncRepository<'_> {
                 needs_sync = ?5, only_binned = ?6, lost_hash = NULL
              WHERE id = ?7",
         )?;
-        for row in old_rows(&mut stmt)? {
+        let conflicts = SyncRepository::new(self.conn);
+        let in_conflict: HashSet<String> = conflicts.get_conflict_note_ids()?.into_iter().collect();
+        for mut row in old_rows(&mut stmt)? {
+            if in_conflict.contains(&row.id) {
+                row.other_side = conflicts.get_note_sync(&row.id)?.and_then(|sync| chain_of(&sync.conflict_data?, keys));
+            }
             let prepared = row.prepared(ItemKind::Note, keys)?;
             update.execute(params![
                 prepared.content_hash, prepared.parent_hash, prepared.hash_chain, prepared.accepted_token,
@@ -319,6 +353,7 @@ fn old_rows(stmt: &mut rusqlite::Statement<'_>) -> Result<Vec<OldRow>> {
             accepted_token: row.get(6)?,
             is_unsent: row.get(7)?,
             is_only_binned: row.get(8)?,
+            other_side: None,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

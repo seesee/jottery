@@ -6,7 +6,7 @@
 use anyhow::Result;
 
 use super::run::Run;
-use crate::chain::{is_cut_before, place_on, ChainItem};
+use crate::chain::{beside, is_cut_before, place_on, ChainItem};
 use crate::crypto::sealed::new_token;
 use crate::models::sync::{AttachmentRef, ConflictData};
 use crate::models::Note;
@@ -14,7 +14,7 @@ use crate::pull_rules::{decide_pull, LocalItem, PullAction, RemoteItem};
 use crate::repository::sealed::{encrypt_extra, ItemKind};
 use crate::repository::sealed_state::{has_same_contents, has_same_dates, has_same_flags, HeldNote, KeptFor};
 use crate::repository::sync::SyncRepository;
-use crate::repository::StoredNote;
+use crate::repository::{self, StoredNote};
 use crate::sealed_body::{as_read_back, Body, DeletionBody, NoteBody, VersionBody};
 use crate::sealed_items::{deletion_from, note_from, stored_chain, SealedItems};
 use crate::ui::operations::sync::{encrypt_tags, readable_part, servers_side, state_of_servers_side};
@@ -72,8 +72,9 @@ pub fn own_body(run: &Run<'_>, id: &str) -> Option<NoteBody> {
 
 /// Settle a conflict from before this device joined, in the caller's transaction. Its other side
 /// isn't what this account has, and goes into the note's history, unless what the account has was built
-/// on it: `chain` is that copy's. The note itself is unsent, and the rules say what becomes of it.
-pub fn end_old_conflict(run: &mut Run<'_>, id: &str, chain: &[String]) -> Result<()> {
+/// on it: `chain` is that copy's, and `body` what it says. The note itself is unsent, and the rules say what
+/// becomes of it.
+pub fn end_old_conflict(run: &mut Run<'_>, id: &str, chain: &[String], body: Option<&NoteBody>) -> Result<()> {
     if !run.notes().is_in_conflict(id)? {
         return Ok(());
     }
@@ -81,8 +82,8 @@ pub fn end_old_conflict(run: &mut Run<'_>, id: &str, chain: &[String]) -> Result
     if held.conflict.as_ref().is_some_and(|conflict| is_from_here(conflict, run)) {
         return Ok(());
     }
-    let mut meeting = Meeting { run, id, held, token: String::new(), chain: chain.to_vec() };
-    meeting.keep_lost_side()?;
+    let mut meeting = Meeting { run, id, held, token: chain.first().cloned().unwrap_or_default(), chain: chain.to_vec() };
+    meeting.keep_lost_side(body)?;
     SyncRepository::new(meeting.run.conn).clear_conflict(id)
 }
 
@@ -116,7 +117,7 @@ pub fn apply_note(run: &mut Run<'_>, id: &str, theirs: TheirNote<'_>, arrival: &
     let meeting = Meeting { run, id, held, token: token.clone(), chain };
 
     if meeting.held.row.is_some() && meeting.held.token == meeting.token {
-        return meeting.with_same_state(theirs, action, arrival);
+        return meeting.with_same_state(theirs, action);
     }
     match (action, theirs) {
         (PullAction::Report, _) => Ok(()), // Only for what didn't open
@@ -140,19 +141,14 @@ pub fn apply_note(run: &mut Run<'_>, id: &str, theirs: TheirNote<'_>, arrival: &
 
 impl Meeting<'_, '_> {
     /// Both sides have the same revision. A revision is one state, so there is little to do.
-    fn with_same_state(mut self, theirs: TheirNote<'_>, action: PullAction, arrival: &Arrival<'_>) -> Result<()> {
+    fn with_same_state(mut self, theirs: TheirNote<'_>, action: PullAction) -> Result<()> {
         let TheirNote::Live(body) = theirs else {
             return Ok(());
         };
         let now = self.run.now();
         if self.held.is_in_conflict {
-            // If the other side has this token as well, that the server sends it says nothing of whose state it
-            // has: version 1 gave no other for the bin, a pin, a lock or the archive
-            if self.held.conflict.as_ref().is_some_and(|conflict| conflict.server_content_hash.as_ref() == Some(&self.token)) {
-                return self.conflict(body, arrival);
-            }
-            // The server took this side, so the other one is over
-            self.keep_lost_side()?;
+            // The server took this side, so the other one, which never has the same token, is over
+            self.keep_lost_side(Some(body))?;
             if self.own_body().is_some_and(|own| has_same_contents(&own, body) && has_same_flags(&own, body)) {
                 return self.take_over(body);
             }
@@ -221,12 +217,14 @@ impl Meeting<'_, '_> {
 
     /// The other side of a conflict that is about to be replaced, or to end without anybody being
     /// asked, goes into the note's history. It needn't if the server's copy was built on it:
-    /// another device then knew it.
-    fn keep_lost_side(&mut self) -> Result<()> {
+    /// another device then knew it. With the very token of that copy it is the same state, or one that version 1
+    /// gave the same token: what `body`, the copy, says tells which.
+    fn keep_lost_side(&mut self, body: Option<&NoteBody>) -> Result<()> {
         let Some(conflict) = &self.held.conflict else {
             return Ok(());
         };
-        if conflict.server_content_hash.as_ref().is_some_and(|hash| self.chain.contains(hash)) {
+        let has_its_token = conflict.server_content_hash.as_ref() == Some(&self.token);
+        if !has_its_token && conflict.server_content_hash.as_ref().is_some_and(|hash| self.chain.contains(hash)) {
             return Ok(());
         }
         let side = match servers_side(&self.run.crypto, self.run.key, conflict) {
@@ -241,7 +239,20 @@ impl Meeting<'_, '_> {
                 return Ok(());
             }
         };
-        let is_kept = self.run.versions().keep_state(&state_of_servers_side(conflict, side), self.run.now(), self.run.key)?;
+        let mut state = state_of_servers_side(conflict, side);
+        if has_its_token {
+            let is_same = body.is_some_and(|body| {
+                let mut copy = note_from(body, None, self.run.now());
+                copy.set_syntax_name(body.syntax_language.as_deref().unwrap_or("markdown")); // As a conflict's side is read
+                repository::has_same_contents(&state, &copy)
+            });
+            if is_same {
+                return Ok(());
+            }
+            // Who looks for that token is to find the copy
+            (state.content_hash, state.parent_hash) = (Some(new_token()), None);
+        }
+        let is_kept = self.run.versions().keep_state(&state, self.run.now(), self.run.key)?;
         self.run.has_more_to_push |= is_kept;
         Ok(())
     }
@@ -267,7 +278,7 @@ impl Meeting<'_, '_> {
         if self.held.row.is_some() && self.run.link.gate.would_be_overwritten(self.id, body.locked, body.archived) {
             return self.conflict(body, arrival);
         }
-        self.keep_lost_side()?;
+        self.keep_lost_side(Some(body))?;
         self.take_over(body)
     }
 
@@ -336,18 +347,31 @@ impl Meeting<'_, '_> {
         // Two devices can have done the same to a note, or have copied one as they moved the account. There is
         // nothing to choose between then ("The same note on both sides" in docs/sync-protocol.md)
         if self.own_body().is_some_and(|own| has_same_contents(&own, body) && has_same_flags(&own, body)) {
-            self.keep_lost_side()?;
+            self.keep_lost_side(Some(body))?;
             self.send_all_of_it()?;
             return self.take_over(body);
         }
+        self.stand_beside()?;
         let theirs = self.their_side(body, arrival)?;
         // As the same side can come again, with the same token
         if self.held.conflict.as_ref().is_some_and(|conflict| is_from_here(conflict, self.run) && conflict.has_same_servers_side(&theirs)) {
             return Ok(());
         }
-        self.keep_lost_side()?;
+        self.keep_lost_side(Some(body))?;
         self.run.outcome.conflicts.insert(self.id.to_string());
         self.run.notes().put_in_conflict(self.id, &self.held.token, self.held.accepted.as_deref(), &theirs)
+    }
+
+    /// The two sides of a conflict never have one token, and this side's chain doesn't hold the other's. Or the
+    /// same copy coming again, a newer one or joining again would end it with nobody asked ("The same note on
+    /// both sides" in docs/sync-protocol.md).
+    fn stand_beside(&mut self) -> Result<()> {
+        let Some(revision) = beside(&self.held.chain, &self.chain, &new_token()) else {
+            return Ok(());
+        };
+        self.run.notes().put_beside(self.id, &revision)?;
+        (self.held.token, self.held.chain, self.held.accepted) = (revision.content_hash, revision.hash_chain, None);
+        Ok(())
     }
 
     /// Whoever pushes a note hears which of its files the server lacks, and this one isn't pushed. The server can
@@ -459,7 +483,7 @@ impl Meeting<'_, '_> {
             if self.held.conflict.as_ref().is_some_and(|conflict| is_from_here(conflict, self.run) && conflict.has_same_servers_side(&theirs)) {
                 return Ok(());
             }
-            self.keep_lost_side()?;
+            self.keep_lost_side(None)?;
             self.run.outcome.conflicts.insert(self.id.to_string());
             self.run.notes().put_in_conflict(self.id, &self.held.token, self.held.accepted.as_deref(), &theirs)?;
             return self.run.notes().send_versions_again(self.id);
@@ -523,7 +547,7 @@ impl Meeting<'_, '_> {
                 self.run.outcome.lost_by_server.insert(self.id.to_string());
             }
         }
-        self.keep_lost_side()?;
+        self.keep_lost_side(None)?;
         self.run.sealed().take_waiting_versions(self.id)?;
         if self.held.row.as_ref().is_some_and(|row| row.deleted) {
             return self.run.notes().bin_as_deleted(self.id, &self.chain, self.run.now());

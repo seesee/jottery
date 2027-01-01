@@ -225,7 +225,11 @@ fn settle_first(run: &mut Run<'_>, kind: ItemKind, id: &str, body: &Body) -> Res
     let chain = stored_chain(token, chain);
     let modified_at = modified_at.map(|at| at.to_rfc3339());
     let server = modified_at.as_deref().map_or(ServerItem::Gone, |modified_at| ServerItem::Live { modified_at, chain: &chain });
-    join::settle_first(run, kind, id, &server, &chain)
+    let note = match body {
+        Body::Note(body) => Some(body),
+        _ => None,
+    };
+    join::settle_first(run, kind, id, &server, &chain, note)
 }
 
 /// While this device joins, the server is known to have something under this id once the cursor is stored
@@ -234,7 +238,7 @@ fn came_from_server(run: &mut Run<'_>, kind: ItemKind, id: &str) -> Result<()> {
     if !run.is_joining || !matches!(kind, ItemKind::Note | ItemKind::Search) {
         return Ok(());
     }
-    join::settle_first(run, kind, id, &ServerItem::Unverified, &[])?;
+    join::settle_first(run, kind, id, &ServerItem::Unverified, &[], None)?;
     run.brought.push((kind, id.to_string()));
     Ok(())
 }

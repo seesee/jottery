@@ -570,6 +570,11 @@ impl Household {
         }
 
         self.check_nothing_went(home, &before);
+        for note in home.conflicts() {
+            let side = home.device.conflict(&note).and_then(|conflict| conflict.server_content_hash);
+            let chain = home.device.note(&note).hash_chain.unwrap_or_default();
+            assert!(!side.is_some_and(|side| chain.contains(&side)), "{note} waits at {} in a conflict with what it's built on", home.name);
+        }
         if self.is_moving {
             // What this device owes the key goes with its syncs
             self.look_at_password(home, None);

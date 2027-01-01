@@ -327,6 +327,16 @@ impl NoteRepository<'_> {
         Ok(true)
     }
 
+    /// Give a note that is about to be in conflict the place that `beside` gives it. What a server accepted
+    /// under the token that both sides have may have been either.
+    pub fn put_beside(&self, id: &str, revision: &Revision) -> Result<()> {
+        self.conn.execute(
+            "UPDATE notes SET content_hash = ?1, parent_hash = ?2, hash_chain = ?3, accepted_token = NULL, needs_sync = 1 WHERE id = ?4",
+            params![revision.content_hash, revision.parent_hash, serde_json::to_string(&revision.hash_chain)?, id],
+        )?;
+        Ok(())
+    }
+
     /// Have the user choose between a note and the server's side. Its own side stays unsent.
     pub fn put_in_conflict(&self, id: &str, token: &str, accepted: Option<&str>, theirs: &ConflictData) -> Result<()> {
         self.conn.execute(

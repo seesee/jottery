@@ -22,6 +22,7 @@ use crate::crypto::sealed::{SealedDataError, SyncKeys};
 use crate::repository::joining::OldDeletionRow;
 use crate::repository::sealed::{ItemKind, SealedSyncRepository};
 use crate::repository::sync::SyncRepository;
+use crate::sealed_body::NoteBody;
 use crate::sealed_join_rules::{read_old_date, settle_old_deletion, OldDeletion, ServerItem, Situation};
 use crate::sealed_client::VaultRef;
 use crate::sealed_replies::{Vault, VaultState};
@@ -271,10 +272,10 @@ fn enter_with_password(account: &AccountVault<'_>, reading: &Reading, password: 
 
 /// Settle what waited here from before for an item that the pull brought, so that the rules of any
 /// pull can go on with it, in the transaction that stores the item. `chain` is the server's, or none if
-/// what it has can't be verified.
-pub fn settle_first(run: &mut Run<'_>, kind: ItemKind, id: &str, server: &ServerItem<'_>, chain: &[String]) -> Result<()> {
+/// what it has can't be verified, and `body` what it says of a note that isn't deleted.
+pub fn settle_first(run: &mut Run<'_>, kind: ItemKind, id: &str, server: &ServerItem<'_>, chain: &[String], body: Option<&NoteBody>) -> Result<()> {
     if kind == ItemKind::Note {
-        notes::end_old_conflict(run, id, chain)?;
+        notes::end_old_conflict(run, id, chain, body)?;
     }
     for deletion in run.sealed().old_deletions(Some(id))?.into_iter().filter(|deletion| deletion.kind == kind) {
         settle_deletion(run, &deletion, server)?;
@@ -308,7 +309,7 @@ fn settle_deletion(run: &mut Run<'_>, deletion: &OldDeletionRow, server: &Server
 /// up, and with that this device has joined.
 pub fn finish(run: &mut Run<'_>) -> Result<()> {
     for id in SyncRepository::new(run.conn).get_conflict_note_ids()? {
-        notes::end_old_conflict(run, &id, &[])?;
+        notes::end_old_conflict(run, &id, &[], None)?;
     }
     for deletion in run.sealed().old_deletions(None)? {
         settle_deletion(run, &deletion, &ServerItem::Absent)?;

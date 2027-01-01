@@ -4,12 +4,15 @@
 
 use std::collections::BTreeSet;
 
-use super::device::{file_body, id, long_ago, note_body, Account, Device};
+use serde_json::json;
+
+use super::device::{file_body, id, long_ago, note_body, Account, Device, LONG_AGO};
+use super::joining::vault::{join, joiner, old, Old};
 use super::server::Answer;
 use crate::change_tests::vault::{token, Choice};
 use crate::repository::VersionReason;
 use crate::sealed_body::NoteBody;
-use crate::sealed_sync::{run::Start, sync_sealed};
+use crate::sealed_sync::{run::Start, sync_sealed, JoinResult};
 use crate::ui::operations::sync::NoteAsOpened;
 
 /// The same note as this device has, as another one sent it
@@ -214,8 +217,8 @@ fn a_conflict_over_a_flag_that_has_no_token_of_its_own_waits_for_the_person() {
         // It's open here, so nothing is taken over it
         device.link.gate.set_open_note(Some(NoteAsOpened::new(&id(1), None)));
         device.sync();
-        let side = device.conflict(&id(1)).expect(name);
-        assert_eq!(side.server_content_hash.as_deref(), Some(device.token(&id(1)).as_str()), "{name}");
+        assert!(device.conflict(&id(1)).is_some(), "{name}");
+        assert_apart(&device, name);
 
         device.link.gate.set_open_note(None);
         let is_as_before = || {
@@ -274,4 +277,277 @@ fn a_conflict_is_over_as_the_server_has_this_side_s_token_and_the_other_side_ano
     device.sync();
     assert!(device.conflict(&id(1)).is_none());
     assert_eq!(device.note(&id(1)).content, "mine");
+}
+
+// ------------------------------------------------------------ The two sides of a conflict never have one token
+
+/// What one token can stand for two states of: the bin, and a file that was added
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum By {
+    Bin,
+    File,
+}
+
+/// A device whose note waits in a conflict with what the server has under the very same token
+struct OneToken {
+    account: Account,
+    device: Device,
+    by: By,
+    mine: NoteBody,
+    token: String,
+}
+
+impl OneToken {
+    fn new(by: By) -> Self {
+        let account = Account::new();
+        let device = account.device();
+        super::entries::connect(&device);
+        device.vault.borrow_mut().app.settings.sync_enabled = false;
+        Self::of(account, device, by)
+    }
+
+    fn of(account: Account, device: Device, by: By) -> Self {
+        device.write(&id(1), "before");
+        device.sync();
+        device.edit(&id(1), "mine");
+        device.sync();
+        let mine = account.note(&id(1)).unwrap();
+        let mut theirs = mine.clone();
+        match by {
+            By::Bin => (theirs.deleted, theirs.deleted_at) = (true, Some(long_ago())),
+            By::File => theirs.attachments.push(account.put_file("theirs.txt")),
+        }
+        account.put_note(theirs);
+        // It's open here, so nothing is taken over it
+        device.link.gate.set_open_note(Some(NoteAsOpened::new(&id(1), None)));
+        device.sync();
+        device.link.gate.set_open_note(None);
+        let conflict = Self { account, device, by, token: mine.content_hash.clone(), mine };
+        conflict.waits("mine");
+        conflict
+    }
+
+    /// Nobody has chosen, and both sides are as they were
+    fn waits(&self, text: &str) {
+        let side = self.device.conflict(&id(1)).unwrap_or_else(|| panic!("{:?}: nobody has chosen", self.by));
+        assert_eq!(side.server_content_hash.as_ref(), Some(&self.token));
+        assert!(if self.by == By::Bin { side.server_in_bin == Some(true) } else { side.server_attachments.len() == 1 }, "{:?}", self.by);
+        self.is_mine(text);
+        assert!(self.device.is_unsent(&id(1)));
+        assert_apart(&self.device, &format!("{:?}", self.by));
+    }
+
+    fn is_mine(&self, text: &str) {
+        let note = self.device.note(&id(1));
+        assert_eq!((note.content.as_str(), note.deleted, note.attachments.len()), (text, false, 0), "{:?}", self.by);
+    }
+
+    /// The conflict is over, and nothing but the bin, which no history knows, went with the other side
+    fn is_over(&self, device: &Device, account: &Account) {
+        assert!(device.conflict(&id(1)).is_none() && !device.is_unsent(&id(1)), "{:?}", self.by);
+        self.is_mine("mine");
+        let kept = device.history(&id(1)).iter().filter(|version| version.attachments.len() == 1).count();
+        assert_eq!(kept, usize::from(self.by == By::File), "{:?}", self.by);
+        device.sync();
+        let other = account.device();
+        other.sync();
+        assert_eq!(other.history(&id(1)).iter().filter(|version| version.attachments.len() == 1).count(), kept, "{:?}", self.by);
+    }
+}
+
+fn sync_all(device: &Device) {
+    device.start(|start| sync_sealed(Start { is_full: true, ..start }, &mut |_, _| {}));
+    device.sync();
+}
+
+/// The token says nothing of who knew what, so this side has another, and isn't built on the other side
+fn assert_apart(device: &Device, about: &str) {
+    let (note, side) = (device.note(&id(1)), device.conflict(&id(1)).unwrap());
+    let (chain, token) = (note.hash_chain.unwrap(), side.server_content_hash.unwrap());
+    assert!(!chain.contains(&token) && chain.first() == note.content_hash.as_ref(), "{about}: {chain:?} and {token}");
+    assert_ne!(note.accepted_token.as_ref(), Some(&token), "{about}");
+}
+
+#[test]
+fn the_same_side_again_leaves_a_conflict_waiting_that_was_over_one_token() {
+    for by in [By::Bin, By::File] {
+        let world = OneToken::new(by);
+        let (before, chain) = (world.mine.parent_hash.clone(), world.device.note(&id(1)).hash_chain.unwrap());
+        assert_eq!((chain.len(), chain.get(1)), (world.mine.hash_chain.len(), before.as_ref()), "it's built on what the other side was built on");
+        sync_all(&world.device);
+        world.waits("mine");
+        assert_eq!(world.device.note(&id(1)).hash_chain.unwrap(), chain);
+    }
+}
+
+#[test]
+fn an_edit_in_such_a_conflict_leaves_it_waiting_and_is_what_goes_up_if_it_is_chosen() {
+    for by in [By::Bin, By::File] {
+        let world = OneToken::new(by);
+        world.device.edit(&id(1), "mine, longer");
+        sync_all(&world.device);
+        world.waits("mine, longer");
+        world.device.settle(&id(1), Choice::Mine);
+        world.device.sync();
+        let there = world.account.note(&id(1)).unwrap();
+        assert_eq!((there.content.as_str(), there.deleted, there.attachments.len()), ("mine, longer", false, 0));
+        assert!(there.hash_chain.contains(&world.token));
+        assert!(by == By::Bin || world.device.history(&id(1)).iter().any(|version| version.attachments.len() == 1));
+    }
+}
+
+#[test]
+fn what_another_device_makes_of_the_other_side_of_such_a_conflict_is_still_to_be_chosen() {
+    for by in [By::Bin, By::File] {
+        let world = OneToken::new(by);
+        let newer = world.account.change_there(&id(1), |note| note.content = "theirs, longer".to_string());
+        sync_all(&world.device);
+        world.is_mine("mine");
+        let side = world.device.conflict(&id(1)).unwrap_or_else(|| panic!("{by:?}: nobody has chosen"));
+        assert_eq!((side.server_content_hash.as_ref(), side.server_in_bin, side.server_attachments.len()), (Some(&newer.content_hash), Some(newer.deleted), newer.attachments.len()));
+        assert_eq!(world.device.conflict_text(&id(1)).as_deref(), Some("theirs, longer"));
+        world.device.settle(&id(1), Choice::Servers);
+        world.device.sync();
+        assert!(by == By::Bin || world.device.history_texts(&id(1)).contains("mine"), "the side that is dropped is in the history");
+        assert_eq!(world.device.text(&id(1)), "theirs, longer");
+    }
+}
+
+#[test]
+fn such_a_conflict_still_waits_after_another_device_has_replaced_the_key() {
+    use super::moving::{account_of, assert_done, NewWorld};
+    for by in [By::Bin, By::File] {
+        let NewWorld { server, account, device, password, .. } = NewWorld::new();
+        let world = OneToken::of(account, device, by);
+        let other = world.account.device();
+        super::entries::connect(&other);
+        other.vault.borrow_mut().app.settings.sync_enabled = false;
+        super::keys::set_local_password(&other, &password);
+        other.sync();
+        assert_done(&other, &super::moving::Ask::replace(&password).by(&other));
+        let joined = joiner(&world.device, |joiner| crate::sealed_sync::join(joiner, Some(&password), &mut |_, _| {}));
+        assert!(matches!(joined, JoinResult::Joined { .. }), "{by:?}: {joined:?}");
+        world.waits("mine");
+        sync_all(&world.device);
+        world.waits("mine");
+        assert!(account_of(&server, &other).note(&id(1)).is_some());
+    }
+}
+
+/// The other side had the same token as the note that is there now, and isn't what that was made of
+#[test]
+fn such_a_conflict_is_over_once_the_server_has_this_side_and_the_other_is_in_the_history() {
+    for by in [By::Bin, By::File] {
+        let world = OneToken::new(by);
+        world.account.put_note(world.mine.clone());
+        sync_all(&world.device);
+        world.is_over(&world.device, &world.account);
+
+        // As this device joins again
+        let world = OneToken::new(by);
+        let moved = Old::moved(&world.account);
+        moved.put_note(world.mine.clone());
+        join(&moved, &world.device);
+        world.is_over(&world.device, &moved);
+    }
+}
+
+/// A device of version 1 whose note, "text 1", waits in a conflict with what the server has under the same hash.
+/// Some notes of the first days have none
+fn one_hash(by: By, has_hash: bool) -> (Old, String) {
+    let old = old();
+    old.in_conflict(1);
+    let hash = if has_hash { token("same") } else { old.legacy("note", &id(1), LONG_AGO) };
+    let chain = if has_hash { vec![hash.clone(), token("base")] } else { vec![hash.clone()] };
+    let (stored, stored_chain) = (has_hash.then(|| hash.clone()), has_hash.then(|| chain.clone()));
+    old.set_note(1, json!({ "content_hash": stored, "parent_hash": chain.get(1), "hash_chain": stored_chain.as_ref().map(|chain| json!(chain).to_string()), "accepted_token": null }));
+    let mut side = serde_json::to_value(old.device.conflict(&id(1)).unwrap()).unwrap();
+    for (field, value) in [
+        ("serverContent", json!(old.encrypted("text 1"))), ("serverContentHash", json!(stored)), ("serverParentHash", json!(chain.get(1))), ("serverHashChain", json!(stored_chain)),
+    ] {
+        side[field] = value;
+    }
+    let chain: Vec<&str> = chain.iter().map(String::as_str).collect();
+    let mut theirs = NoteBody { tags: old.device.note(&id(1)).tags, ..note_body(&id(1), "text 1", &chain) };
+    match by {
+        // Version 1 doesn't say in a conflict that the other side is in the bin
+        By::Bin => (theirs.deleted, theirs.deleted_at) = (true, Some(long_ago())),
+        By::File => {
+            let file = old.account.put_file("theirs.txt");
+            side["serverAttachments"] = json!([{ "id": file.id, "filename": old.encrypted(&file.filename), "mimeType": file.mime_type, "size": file.size, "data": file.id }]);
+            theirs.attachments.push(file);
+        }
+    }
+    old.set_conflict(1, &side);
+    old.account.put_note(theirs);
+    (old, hash)
+}
+
+fn joined(old: Old, by: By, token: String) -> OneToken {
+    join(&old.account, &old.device);
+    OneToken { mine: old.account.note(&id(1)).unwrap(), account: old.account, device: old.device, by, token }
+}
+
+#[test]
+fn a_conflict_over_one_hash_of_version_1_still_waits_once_this_device_has_joined() {
+    for has_hash in [true, false] {
+        for by in [By::Bin, By::File] {
+            let (old, token) = one_hash(by, has_hash);
+            let world = joined(old, by, token);
+            world.waits("text 1");
+            // Of a side without a hash nobody can tell that it's the same, so the history has it too
+            assert_eq!(world.device.history(&id(1)).is_empty(), has_hash, "both sides are still there");
+            sync_all(&world.device);
+            world.waits("text 1");
+        }
+    }
+}
+
+/// The hash that both had is in the chain of the edit, which wasn't built on the other side
+#[test]
+fn an_edit_from_before_this_device_joined_leaves_such_a_conflict_waiting_too() {
+    for by in [By::Bin, By::File] {
+        let (old, token) = one_hash(by, true);
+        old.device.edit(&id(1), "text 1, longer");
+        assert!(old.device.conflict(&id(1)).is_some() && old.device.note(&id(1)).hash_chain.unwrap().contains(&token), "{by:?}: version 1 is as it was");
+        let world = joined(old, by, token);
+        world.waits("text 1, longer");
+        world.device.settle(&id(1), Choice::Mine);
+        world.device.sync();
+        assert_eq!(world.account.note(&id(1)).unwrap().content, "text 1, longer");
+        assert!(by == By::Bin || world.device.history(&id(1)).iter().any(|version| version.attachments.len() == 1));
+    }
+}
+
+/// What is chosen is built on the other side, which the person has seen. Nobody is asked again, whatever
+/// happens before it is sent
+#[test]
+fn what_was_chosen_in_such_a_conflict_goes_up_without_another_question() {
+    for by in [By::Bin, By::File] {
+        let is_there = |device: &Device, account: &Account, text: &str| {
+            assert!(device.conflict(&id(1)).is_none() && !device.is_unsent(&id(1)), "{by:?}");
+            let there = account.note(&id(1)).unwrap();
+            assert_eq!((there.content.as_str(), there.deleted, there.attachments.len()), (text, false, 0), "{by:?}");
+            assert!(by == By::Bin || device.history(&id(1)).iter().any(|version| version.attachments.len() == 1));
+        };
+        // The app was ended, and the other side comes again before this one goes up
+        let mut world = OneToken::new(by);
+        world.device.settle(&id(1), Choice::Mine);
+        assert!(world.device.note(&id(1)).hash_chain.unwrap().contains(&world.token));
+        let kept = world.device.keep();
+        world.device.put_back(&kept);
+        sync_all(&world.device);
+        is_there(&world.device, &world.account, "mine");
+        // The account got a new key
+        let world = OneToken::new(by);
+        world.device.settle(&id(1), Choice::Mine);
+        let moved = Old::moved(&world.account);
+        join(&moved, &world.device);
+        is_there(&world.device, &moved, "mine");
+        // It was chosen in version 1
+        let (old, _) = one_hash(by, true);
+        old.device.settle(&id(1), Choice::Mine);
+        join(&old.account, &old.device);
+        is_there(&old.device, &old.account, "text 1");
+    }
 }

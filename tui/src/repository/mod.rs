@@ -20,6 +20,7 @@ pub mod sealed_state;
 pub mod sealed_work;
 
 pub use change::{History, ServersSide, Settled};
+pub(crate) use change::has_same_contents;
 pub use note::{NoteRepository, StoredNote};
 pub use note_version::{NoteVersionRepository, NoteVersion, StoredVersion, VersionReason};
 pub use settings::SettingsRepository;

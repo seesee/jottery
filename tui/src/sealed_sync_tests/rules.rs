@@ -4,15 +4,17 @@
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use super::device::{id, note_body, Account, Device};
-use super::joining::vault::{old_device, join};
+use super::device::{id, note_body, Account, Device, LONG_AGO};
+use super::joining::vault::{join, old, old_device};
 use super::server::Answer;
+use crate::chain::beside;
 use crate::change_tests::vault::token;
 use crate::crypto::sealed::RevisionKind;
 use crate::pull_rules::{LocalItem, PullAction, RemoteItem};
 use crate::models::Note;
 use crate::repository::sealed::{ItemKind, StoredDeletion};
-use crate::sealed_body::{read_body, Body, BodyItem, BodyKind};
+use crate::repository::sync::SyncRepository;
+use crate::sealed_body::{read_body, Body, BodyItem, BodyKind, NoteBody};
 use crate::sealed_items::note_from;
 
 #[derive(Deserialize)]
@@ -22,6 +24,7 @@ struct Fixture {
     cases_while_joining: Vec<Case>,
     same_note: Map<String, Value>,
     cases_of_same_note: Vec<SameNoteCase>,
+    cases_of_open_conflict: Vec<OpenConflictCase>,
 }
 
 fn fixture() -> Fixture {
@@ -44,6 +47,40 @@ struct SameNoteCase {
     remote: RemoteItem,
     differs: Map<String, Value>,
     action: PullAction,
+}
+
+/// The two sides of a conflict, which differ in what `differs` says, and the place that this side gets
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenConflictCase {
+    name: String,
+    local: LocalItem,
+    other_side: Place,
+    differs: Map<String, Value>,
+    // Named so that a case without it is refused
+    #[serde(deserialize_with = "Option::deserialize")]
+    becomes: Option<Place>,
+    is_over: bool,
+}
+
+#[derive(Deserialize)]
+struct Place {
+    token: String,
+    chain: Vec<String>,
+}
+
+/// One of the two notes of a case: 0 is this device's, and 1 the other
+fn side_of(same_note: &Map<String, Value>, differs: &Map<String, Value>, side: usize, chain: &[String], account: &Account) -> NoteBody {
+    let chain = named(chain);
+    let mut note = same_note.clone();
+    note.extend(differs.iter().map(|(field, sides)| (field.clone(), sides[side].clone())));
+    note.extend([("contentHash", json!(chain[0])), ("parentHash", json!(chain.get(1))), ("hashChain", json!(chain))].map(|(field, value)| (field.to_string(), value)));
+    let id = note["id"].as_str().unwrap();
+    let item = BodyItem { kind: BodyKind::Note, id, rev: &account.keys.revision_id(RevisionKind::Note, id, &chain[0]).unwrap() };
+    match read_body(&item, Value::Object(note.clone()).to_string().as_bytes(), &account.keys) {
+        Ok(Body::Note(body)) => body,
+        other => panic!("no note can be like that: {other:?}"),
+    }
 }
 
 fn named(chain: &[String]) -> Vec<String> {
@@ -218,19 +255,8 @@ fn two_sides_that_differ_in_nothing_that_counts_are_one_note() {
         let (LocalItem::Live { chain, unsent: true, only_binned, deleted_elsewhere, .. }, RemoteItem::Live { chain: their_chain, .. }) = (local, remote) else {
             panic!("{name}");
         };
-        let body = |side: usize, chain: &[String]| {
-            let chain = named(chain);
-            let mut note = same_note.clone();
-            note.extend(differs.iter().map(|(field, sides)| (field.clone(), sides[side].clone())));
-            note.extend([("contentHash", json!(chain[0])), ("parentHash", json!(chain.get(1))), ("hashChain", json!(chain))].map(|(field, value)| (field.to_string(), value)));
-            let id = note["id"].as_str().unwrap();
-            let item = BodyItem { kind: BodyKind::Note, id, rev: &account.keys.revision_id(RevisionKind::Note, id, &chain[0]).unwrap() };
-            match read_body(&item, Value::Object(note.clone()).to_string().as_bytes(), &account.keys) {
-                Ok(Body::Note(body)) => body,
-                other => panic!("{name}: no note can be like that: {other:?}"),
-            }
-        };
-        let (own, theirs) = (body(0, chain), body(1, their_chain));
+        let side = |side: usize, chain: &[String]| side_of(&same_note, differs, side, chain, &account);
+        let (own, theirs) = (side(0, chain), side(1, their_chain));
         let id = own.id.clone();
         let note = Note { needs_sync: true, ..note_from(&own, None, super::device::long_ago()) };
         device.notes().create_as_given(&note, &device.key).unwrap();
@@ -249,5 +275,57 @@ fn two_sides_that_differ_in_nothing_that_counts_are_one_note() {
             assert_eq!(dates, (theirs.created_at, theirs.modified_at, theirs.archived_at, theirs.locked_at, theirs.deleted_at), "{name}");
             assert_eq!((note.content_hash.as_deref(), note.deleted), (Some(theirs.content_hash.as_str()), theirs.deleted), "{name}");
         }
+    }
+}
+
+/// As version 1 left the conflict, which is brought along as the device joins. How one is stored that a sync of a
+/// sealed account finds is in `alike`.
+#[test]
+fn this_side_of_an_open_conflict_gets_the_place_that_the_fixture_gives_it() {
+    let Fixture { same_note, cases_of_open_conflict, .. } = fixture();
+    assert!(cases_of_open_conflict.len() >= 12);
+    for OpenConflictCase { name, local, other_side, differs, becomes, is_over } in &cases_of_open_conflict {
+        let LocalItem::Live { chain, .. } = local else { panic!("{name}") };
+        assert_eq!(other_side.chain.first(), Some(&other_side.token), "{name}");
+        let place = beside(chain, &other_side.chain, "new").map(|revision| (revision.content_hash, revision.hash_chain));
+        let expected = becomes.as_ref().map(|place| (place.token.clone(), place.chain.clone()));
+        // Whoever compares the two first doesn't ask for a place if they are the same
+        assert!(place == expected || *is_over, "{name}: {place:?}");
+
+        let old = old();
+        let own = side_of(&same_note, differs, 0, chain, &old.account);
+        let theirs = side_of(&same_note, differs, 1, &other_side.chain, &old.account);
+        let note = Note { needs_sync: true, ..note_from(&own, None, super::device::long_ago()) };
+        old.device.notes().create_as_given(&note, &old.device.key).unwrap();
+        let encrypted = |text: &str| old.encrypted(text);
+        let conflict = json!({
+            "noteId": theirs.id, "serverContent": encrypted(&theirs.content), "serverTags": theirs.tags.iter().map(|tag| encrypted(tag)).collect::<Vec<_>>(),
+            "serverModifiedAt": theirs.modified_at, "serverVersion": theirs.version,
+            "serverAttachments": theirs.attachments.iter().map(|file| json!({
+                "id": file.id, "filename": encrypted(&file.filename), "mimeType": file.mime_type, "size": file.size, "data": file.id,
+            })).collect::<Vec<_>>(),
+            "serverPinned": theirs.pinned, "serverArchived": theirs.archived, "serverArchivedAt": theirs.archived_at, "serverLocked": theirs.locked,
+            "serverLockedAt": theirs.locked_at, "serverSyntaxLanguage": theirs.syntax_language, "serverWordWrap": theirs.word_wrap, "serverColor": theirs.color,
+            "detectedAt": LONG_AGO, "serverContentHash": theirs.content_hash, "serverParentHash": theirs.parent_hash, "serverHashChain": theirs.hash_chain,
+        });
+        SyncRepository::new(old.device.conn()).set_conflict(&own.id, &serde_json::from_value(conflict).unwrap()).unwrap();
+        old.account.put_note(theirs.clone());
+        join(&old.account, &old.device);
+
+        let note = old.device.note(&own.id);
+        assert_eq!((old.device.conflict(&own.id).is_none(), !old.device.is_unsent(&own.id)), (*is_over, *is_over), "{name}");
+        let chain = note.hash_chain.unwrap();
+        if *is_over {
+            assert_eq!(note.content_hash, Some(theirs.content_hash), "{name}");
+            continue;
+        }
+        let rest = match becomes {
+            Some(place) => named(&place.chain[1..]),
+            // Joining gives every unsent note a token
+            None => named(match local { LocalItem::Live { chain, .. } => chain, _ => unreachable!() }),
+        };
+        assert_eq!((chain.first(), &chain[1..]), (note.content_hash.as_ref(), &rest[..]), "{name}");
+        assert!(!chain.contains(&theirs.content_hash), "{name}");
+        assert_eq!(note.content, own.content, "{name}");
     }
 }
