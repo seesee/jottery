@@ -1,6 +1,6 @@
 # Sealed sync: design
 
-Status: approved by the owner on 2026-12-30. Stages 1 and 2 of the rollout, the format with its rules and the server, are built, but unreleased, and no client uses them yet. For the server's routes, fields and limits, `docs/sync-protocol.md` is the reference, and is right where this differs.
+Status: approved by the owner on 2026-12-30. Stages 1 to 4 of the rollout are built, and are in release 1.9.0 with the server's setting off. Stage 5, which refuses version 1 for everybody, waits for a later release that has no number yet; where this says 2.0.0, that was the plan at the time. For the server's routes, fields and limits, `docs/sync-protocol.md` is the reference, and is right where this differs.
 
 Covers `jottery-wnu3`, `jottery-y2lk`, `jottery-qx44`, `jottery-4i4i`, and with them `jottery-uy5r`, `jottery-h2kq` and `jottery-kwlc`.
 
