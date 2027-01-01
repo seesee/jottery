@@ -26,6 +26,7 @@ struct TestAccount: Sendable {
     let endpoint, apiKey: String
     let generation: Int
     let keyId: String
+    var userId = "a-user"
 }
 
 /// A server of version 2 of the sync protocol, in memory. It does what docs/sync-protocol.md
@@ -41,6 +42,9 @@ final class FakeSealedServer: Sendable {
         var state = "ready"
         var generation = 1
         var keyId = ChangeVault.syncKeys.keyId
+        var wrappedKey = "opaque"
+        var keyWrites = 1
+        var keyUpdatedAt: String { "write \(keyWrites)" }
         /// By name.
         var items: [String: Held] = [:]
         var blobs: [String: Data] = [:]
@@ -55,6 +59,14 @@ final class FakeSealedServer: Sendable {
             seq += 1
             items[item.name] = Held(item: item, seq: seq)
         }
+
+        mutating func write(_ wrapped: String) {
+            wrappedKey = wrapped
+            keyWrites += 1
+        }
+
+        /// As its owner has the notes deleted, or before it has any.
+        mutating func empty(at generation: Int) { self = Vault(state: "empty", generation: generation, keyId: "", seq: seq) }
     }
 
     struct State: Sendable {
@@ -68,6 +80,8 @@ final class FakeSealedServer: Sendable {
         /// Without version 2, or without the account's approval.
         var isOld = false
         var isDisabled = false
+        /// Whether it accepts first keys and moves.
+        var isSealedSyncOn = true
         /// Items that it refuses with a 400, by themselves or with others.
         var isBad: @Sendable (WireItem) -> Bool = { _ in false }
         /// Versions that it passes over though it has the note.
@@ -116,7 +130,8 @@ final class FakeSealedServer: Sendable {
             let vault = state.vaults[vaultId, default: Vault()]
             state.vaults[vaultId] = vault
             return TestAccount(
-                endpoint: "https://\(transport.host)", apiKey: apiKey, generation: vault.generation, keyId: vault.keyId
+                endpoint: "https://\(transport.host)", apiKey: apiKey, generation: vault.generation, keyId: vault.keyId,
+                userId: "user of \(vaultId)"
             )
         }
     }
@@ -156,6 +171,9 @@ extension ScriptedServer.Request {
 
     var apiKey: String { String((headers["Authorization"] ?? "").dropFirst("Bearer ".count)) }
 
+    /// The body of a `PUT /vault/key`.
+    var keyWrite: FakeSealedServer.KeyBody? { try? JSONDecoder().decode(FakeSealedServer.KeyBody.self, from: body) }
+
     var pushed: [WireItem] { (try? JSONDecoder().decode(FakeSealedServer.PushBody.self, from: body))?.items ?? [] }
 }
 
@@ -165,6 +183,7 @@ extension FakeSealedServer {
     struct VaultName: Decodable { let generation: Int, keyId: String }
     struct PushBody: Decodable { let items: [WireItem] }
     struct PullBody: Decodable { let cursor: String, limit: Int? }
+    struct KeyBody: Decodable { let generation: Int, keyId, wrappedKey: String, replace: Bool? }
 
     static let pageBytes = 16 * 1024 * 1024
     static let maxItemBytes = 11 * 1024 * 1024
@@ -211,7 +230,11 @@ private extension FakeSealedServer.State {
         }
         // As an older server answers its unknown paths
         if isOld, route.first == "v2" { return Fake.refuse(401) }
-        if route == ["v2", "vault"] { return Self.standing(of: vault) }
+        if route == ["v2", "vault"] { return standing(of: vault) }
+        if route == ["v2", "vault", "key"] {
+            defer { vaults[device] = vault }
+            return putKey(request, to: &vault)
+        }
 
         guard let named = request.body.isEmpty || request.method == "PUT"
             ? Int(request.query["generation"] ?? "").map({ (generation: $0, keyId: request.query["keyId"]) })
@@ -236,18 +259,40 @@ private extension FakeSealedServer.State {
         }
     }
 
-    static func standing(of vault: Fake.Vault) -> Fake.Reply {
+    func putKey(_ request: Fake.Request, to vault: inout Fake.Vault) -> Fake.Reply {
+        let ifMatch = request.headers["If-Match"]?.trimmingCharacters(in: ["\""])
+        guard request.method == "PUT", let body = request.keyWrite, (1...Int(FieldRules.maxWhole)).contains(body.generation),
+              SealedRules.isRev(body.keyId), !body.wrappedKey.isEmpty, ifMatch != nil || body.replace != nil else { return Fake.refuse(400) }
+        guard body.wrappedKey.utf8.count <= 8_192 else { return Fake.refuse(413) }
+        let isFirst = ifMatch == nil && body.replace == false
+        if isFirst, vault.state == "empty", body.generation >= vault.generation {
+            guard isSealedSyncOn else { return Fake.refuse(403, "sealed_sync_off") }
+            guard !vault.isMoving else { return Fake.refuse(409, "move_in_progress") }
+            (vault.state, vault.generation, vault.keyId) = ("ready", body.generation, body.keyId)
+        } else {
+            guard vault.state == "ready", body.generation == vault.generation, body.keyId == vault.keyId else {
+                return Fake.refuse(409, "vault_changed")
+            }
+            guard !isFirst, ifMatch == nil || ifMatch == vault.keyUpdatedAt else { return Fake.refuse(409, "key_changed") }
+        }
+        vault.write(body.wrappedKey)
+        struct Written: Encodable { let generation: Int, keyUpdatedAt: String }
+        return Fake.json(Written(generation: vault.generation, keyUpdatedAt: vault.keyUpdatedAt))
+    }
+
+    func standing(of vault: Fake.Vault) -> Fake.Reply {
         struct Move: Encodable { let device = "Laptop", startedAt = "then", lastActivity = "then", mine = false }
         struct Standing: Encodable {
             let state: String, generation: Int
             let keyId, wrappedKey, keyUpdatedAt: String?
             let move: Move?
-            let sealedSync = true
+            let sealedSync: Bool
         }
         let isReady = vault.state == "ready"
         return Fake.json(Standing(
             state: vault.state, generation: vault.generation, keyId: isReady ? vault.keyId : nil,
-            wrappedKey: isReady ? "opaque" : nil, keyUpdatedAt: isReady ? "then" : nil, move: vault.isMoving ? Move() : nil
+            wrappedKey: isReady ? vault.wrappedKey : nil, keyUpdatedAt: isReady ? vault.keyUpdatedAt : nil,
+            move: vault.isMoving ? Move() : nil, sealedSync: isSealedSyncOn
         ))
     }
 

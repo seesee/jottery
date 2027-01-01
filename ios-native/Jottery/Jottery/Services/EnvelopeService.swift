@@ -630,7 +630,8 @@ enum EnvelopeService {
         encryptionRepo: EncryptionRepository,
         newPassword: String,
         masterKeyData: Data,
-        replacing vault: EncryptionMetadata? = nil
+        replacing vault: EncryptionMetadata? = nil,
+        owing rewrapped: SyncKeyRewrapped? = nil
     ) throws {
         // Generate new device salt and derive new device key
         let newDeviceSalt = CryptoService.generateSalt()
@@ -658,7 +659,8 @@ enum EnvelopeService {
             localWrappedMaster: localBlob,
             wrappingKdfVersion: CryptoService.wrappingKdfVersion,
             verification: verificationJSON,
-            replacing: vault
+            replacing: vault,
+            owing: rewrapped
         )
 
         Log.debug("[Envelope] Local password re-wrap complete")
@@ -688,7 +690,7 @@ enum EnvelopeService {
                 Log.debug("[Envelope] Server re-wrap skipped — no userId")
                 return true
             }
-            // A sealed account has another key, which nothing wraps anew yet
+            // A sealed account has another key (`SealedVaultService.sendOwedKey`)
             guard try !syncRepo.isJoined() else { return false }
 
             // Saved before the upload, so that neither a failure nor the app

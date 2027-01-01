@@ -10,7 +10,7 @@ import Testing
 @MainActor
 struct SealedStateTests {
 
-    private let password = "notes-password-correct-horse"
+    private let password = MadeUp.password
     private let syncKey = Data((0..<32).map { UInt8($0 ^ 0xA5) })
     private var keyId: String { get throws { try SyncKeys(syncKey: syncKey).keyId } }
 
@@ -23,6 +23,7 @@ struct SealedStateTests {
     private func key(_ state: AppState) throws -> SymmetricKey { try #require(state.keyManager.masterKey) }
 
     private func join(_ state: AppState) throws {
+        if try state.syncRepo?.getMetadata()?.userId == nil { try state.syncRepo?.beginAccount(userId: MadeUp.userId) }
         try #require(state.syncRepo).join(syncKey: syncKey, generation: 3, keyId: keyId, key: key(state))
     }
 
@@ -354,9 +355,9 @@ struct SealedStateTests {
         let state = try await makeVault()
         try join(state)
 
-        try await state.changePassword(currentPassword: password, newPassword: "another-password-entirely-9")
+        try await state.changePassword(currentPassword: password, newPassword: MadeUp.nextPassword)
         state.lock()
-        try await state.unlock(password: "another-password-entirely-9")
+        try await state.unlock(password: MadeUp.nextPassword)
 
         #expect(try state.syncRepo?.syncKey(key: key(state)) == syncKey)
     }

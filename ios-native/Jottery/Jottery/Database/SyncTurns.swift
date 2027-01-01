@@ -32,19 +32,21 @@ final class SyncTurns: Sendable {
     /// Send an account's wrapped key once those before it have been answered. The server keeps the one that
     /// comes last, which has to be the newest. Another account's has its own line, as a server that doesn't
     /// answer is only given up on after a minute.
-    func sendInLine(of account: String, _ send: @escaping @Sendable () async throws -> Void) async throws {
+    func sendInLine<Value: Sendable>(
+        of account: String, _ send: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value {
         let sending = state.withLock { state in
             let before = state.lastKeys[account]
             let sending = Task {
                 await before?.value
-                try await send()
+                return try await send()
             }
             state.lastKeys[account] = Task { _ = try? await sending.value }
             state.keysInLine += 1
             return sending
         }
         defer { state.withLock { $0.keysInLine -= 1 } }
-        try await sending.value
+        return try await sending.value
     }
 }
 

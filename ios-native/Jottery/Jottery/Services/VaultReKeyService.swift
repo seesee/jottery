@@ -19,7 +19,7 @@ import GRDB
 /// - `attachments`: the blob data, which the server then needs again
 /// - `saved_searches`: name and query
 /// - all three of those, and each attachment: the fields of a sealed body this client doesn't know
-/// - `sealed_sync`: the sync key
+/// - `sealed_sync`: the sync key, and `sealed_move`: one that is pending
 /// - `note_sync_metadata`: conflicts waiting for the user
 /// - `settings`: category names and tag colours
 /// - `encryption_metadata`: the verification token (replaced with `newMetadata`)
@@ -69,17 +69,20 @@ enum VaultReKeyService {
 
     /// Re-encrypt everything from `oldKey` to `newKey` and store `newMetadata`,
     /// all in one transaction. Notes and saved searches are flagged for sync,
-    /// since their server copies (if any) are under the old key.
+    /// since their server copies (if any) are under the old key. `rewrapped` is for a change of the
+    /// password (`SyncRepository.owe`).
     @discardableResult
     static func reKey(
         database: DatabaseManager,
         from oldKey: SymmetricKey,
         to newKey: SymmetricKey,
-        newMetadata: EncryptionMetadata
+        newMetadata: EncryptionMetadata,
+        owing rewrapped: SyncKeyRewrapped? = nil
     ) throws -> Summary {
         let keys = ReKeyer(oldKey: oldKey, newKey: newKey)
         return try database.dbPool.write { db in
             var summary = Summary()
+            if let rewrapped { try SyncRepository.owe(rewrapped, in: db) }
             // The sync key can be on the new key already, like any other row
             let keyOfSyncKey = (try? SyncRepository.syncKey(key: oldKey, in: db)) == nil ? newKey : oldKey
 
@@ -155,6 +158,12 @@ enum VaultReKeyService {
                 try db.execute(
                     sql: "UPDATE sealed_sync SET sync_key = ?",
                     arguments: [keys.required(stored, "sealed_sync", "1")]
+                )
+            }
+
+            if let stored = try String.fetchOne(db, sql: "SELECT pending_key FROM sealed_move") {
+                try db.execute(
+                    sql: "UPDATE sealed_move SET pending_key = ?", arguments: [keys.required(stored, "sealed_move", "1")]
                 )
             }
 

@@ -60,6 +60,7 @@ actor SealedSync {
     let store: SealedStore
     let items: SealedItems
     let client: SealedClient
+    let account: SealedVaultService
     /// Files that the server didn't have, by id.
     let absentFiles: AbsentFiles
 
@@ -116,6 +117,7 @@ actor SealedSync {
             endpoint: endpoint, apiKey: apiKey, generation: joining.generation, keys: items.keys,
             configuration: surroundings.configuration
         )
+        account = SealedVaultService(db: db, key: key, client: client)
         self.absentFiles = absentFiles
     }
 
@@ -151,6 +153,7 @@ actor SealedSync {
 
     private func rounds(pullsAll: Bool) async throws {
         try await checkVault()
+        try await sendOwedKey()
         if pullsAll { try store.write(SyncRepository.beginFullPull) }
 
         for _ in 1...Self.maxRounds {
@@ -214,16 +217,27 @@ actor SealedSync {
     /// Go on only if the account is the one that this device has joined. A server that is behind
     /// this device comes first: whatever else it says is from before what is known here.
     private func checkVault() async throws {
-        let vault = try await client.vault()
-        if vault.generation < store.joining.generation { throw SealedSyncStop.lowerGeneration }
-        switch vault.state {
-        case .legacy: throw SealedSyncStop.needsUpgrade
-        case .empty: throw SealedSyncStop.serverEmpty
-        case .ready: break
+        switch try await account.readSituation().situation {
+        case .current: return
+        case .oldServer: throw SealedSyncStop.oldServer
+        case .lowerGeneration: throw SealedSyncStop.lowerGeneration
+        case .needsUpgrade: throw SealedSyncStop.needsUpgrade
+        case .serverEmpty, .newAccount: throw SealedSyncStop.serverEmpty
+        // The key that a move of this device made, or one that it has to join with
+        case .committed, .needsKey: throw SealedSyncStop.needsKey
         }
-        guard vault.generation == store.joining.generation, vault.key?.id == store.joining.keyId else {
-            throw SealedSyncStop.needsKey
+    }
+
+    /// The key that a change of the notes password left waiting. The sync doesn't need it, so what passes
+    /// doesn't end it.
+    private func sendOwedKey() async throws {
+        do {
+            outcome.keySending = try await account.sendOwedKey()
+        } catch {
+            guard let stop = SealedSyncStop(error), stop.isPassing else { throw error }
+            setBack(by: stop)
         }
+        if outcome.keySending == .vaultChanged { try await checkVault() }
     }
 
     private func end(for error: any Error) async {

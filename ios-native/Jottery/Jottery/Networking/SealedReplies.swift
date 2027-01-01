@@ -12,6 +12,8 @@ enum SealedSyncError: Error, Equatable, Sendable {
     case vaultChanged
     /// 409: the wrapped key was written meanwhile.
     case keyChanged
+    /// 409: a device is moving the account.
+    case moveInProgress
     /// 507: nothing was stored. Deletions still go, in a push of their own.
     case storageQuotaExceeded
     /// 403: the operator lets no account in yet.
@@ -184,9 +186,12 @@ extension SealedVault: Decodable {
         key = Key(
             id: try fields.text(.keyId, where: SealedRules.isRev),
             wrapped: try fields.text(.wrappedKey) { (1...SealedRules.maxWrappedKeyBytes).contains($0.utf8.count) },
-            updatedAt: try fields.text(.keyUpdatedAt) { !$0.isEmpty && SyncValidation.opaqueToken($0) != nil }
+            updatedAt: try fields.text(.keyUpdatedAt, where: Self.isKeyTime)
         )
     }
+
+    /// Only compared and sent back.
+    static func isKeyTime(_ time: String) -> Bool { !time.isEmpty && SyncValidation.opaqueToken(time) != nil }
 }
 
 extension SealedVault.Move: Decodable {

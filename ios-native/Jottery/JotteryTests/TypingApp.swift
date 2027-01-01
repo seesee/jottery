@@ -13,6 +13,7 @@ enum TypingApp {
         state.keyManager.unlockWithKeyData(SealedDevice.key.withUnsafeBytes { Data($0) })
         state.isLocked = false
         if joined {
+            try SyncRepository(db: #require(state.db)).beginAccount(userId: MadeUp.userId)
             try SyncRepository(db: #require(state.db)).join(
                 syncKey: ChangeVault.syncKey, generation: 1, keyId: ChangeVault.syncKeys.keyId,
                 key: SealedDevice.key

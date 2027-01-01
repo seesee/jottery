@@ -33,11 +33,12 @@ struct TestDevice: Sendable {
         session = URLSession(configuration: configuration)
     }
 
-    func ask(_ method: String, _ path: String, _ body: Data? = nil) async throws -> Answer {
+    func ask(_ method: String, _ path: String, _ body: Data? = nil, ifMatch: String? = nil) async throws -> Answer {
         var request = URLRequest(url: try #require(URL(string: "\(account.endpoint)/api/\(path)")))
         request.httpMethod = method
         request.setValue("Bearer \(account.apiKey)", forHTTPHeaderField: "Authorization")
-        request.setValue(method == "PUT" ? "application/octet-stream" : "application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(path.hasPrefix("v2/blobs") ? "application/octet-stream" : "application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(ifMatch, forHTTPHeaderField: "If-Match")
         request.httpBody = body
         let (data, response) = try await session.data(for: request)
         return Answer(status: try #require(response as? HTTPURLResponse).statusCode, body: data)
@@ -84,6 +85,25 @@ struct TestDevice: Sendable {
 
     func put(_ id: String, _ data: Data = Data(count: 29)) async throws -> Int {
         try await ask("PUT", "v2/blobs/\(id)?\(query())", data).status
+    }
+
+    struct KeyThere: Decodable, Equatable { let generation: Int, wrappedKey, keyUpdatedAt: String? }
+
+    func key() async throws -> KeyThere { try decoded(await ask("GET", "v2/vault")) }
+
+    /// Returns the status and the code, or the time that the key was written at.
+    func putKey(
+        _ wrapped: String, replace: Bool? = nil, ifMatch: String? = nil, generation: Int? = nil, keyId: String? = nil
+    ) async throws -> String {
+        var body: [String: JSONValue] = [
+            "generation": .integer(Int64(generation ?? account.generation)), "keyId": .string(keyId ?? account.keyId),
+            "wrappedKey": .string(wrapped),
+        ]
+        body["replace"] = replace.map(JSONValue.bool)
+        let answer = try await ask("PUT", "v2/vault/key", JSONEncoder().encode(body), ifMatch: ifMatch)
+        struct Written: Decodable { let generation: Int, keyUpdatedAt: String }
+        guard answer.status == 200 else { return "\(answer.status) \(answer.code ?? "")" }
+        return try JSONDecoder().decode(Written.self, from: answer.body).keyUpdatedAt
     }
 
     func file(_ id: String) async throws -> Answer { try await ask("GET", "v2/blobs/\(id)?\(query())") }
@@ -314,6 +334,36 @@ let acceptanceCases = [
         let huge = WireItem(data: WireItem.bytes(6 * mb))
         expectAccepted(try await server.push(huge), huge)
         #expect(try await server.put(newId(), Data(count: 5 * mb + 1)) == 413)
+    },
+
+    AcceptanceCase("writes the wrapped key only over the one that is meant") { server async throws in
+        let before = try #require(try await server.key().keyUpdatedAt)
+        let first = try await server.putKey("one", ifMatch: before)
+        #expect(try await server.key() == .init(generation: server.account.generation, wrappedKey: "one", keyUpdatedAt: first))
+        #expect(try await server.putKey("two", ifMatch: before) == "409 key_changed")
+        #expect(try await server.putKey("two", replace: false) == "409 key_changed")
+        // The header goes before the field, with or without quotes
+        #expect(try await server.putKey("two", replace: true, ifMatch: before) == "409 key_changed")
+        let second = try await server.putKey("two", ifMatch: "\"\(first)\"")
+        let third = try await server.putKey("three", replace: true)
+        #expect(Set([before, first, second, third]).count == 4)
+        #expect(try await server.key().wrappedKey == "three")
+    },
+
+    AcceptanceCase("takes no wrapped key of another vault, or one that says too little") { server async throws in
+        let other = String(repeating: "A", count: 22)
+        for (generation, keyId) in [(2, nil), (nil, other), (2, other)] as [(Int?, String?)] {
+            for replace in [true, false] {
+                #expect(try await server.putKey("one", replace: replace, generation: generation, keyId: keyId) == "409 vault_changed")
+            }
+            #expect(try await server.putKey("one", ifMatch: "then", generation: generation, keyId: keyId) == "409 vault_changed")
+        }
+        #expect(try await server.putKey("one") == "400 ")
+        #expect(try await server.putKey("", replace: true) == "400 ")
+        #expect(try await server.putKey("one", replace: true, generation: 0) == "400 ")
+        #expect(try await server.putKey("one", replace: true, keyId: "short") == "400 ")
+        #expect(try await server.putKey(String(repeating: "a", count: 8_193), replace: true).hasPrefix("413"))
+        #expect(try await server.putKey(String(repeating: "a", count: 8_192), replace: true).hasPrefix("4") == false)
     },
 
     AcceptanceCase("refuses another generation or key") { server async throws in

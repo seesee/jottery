@@ -180,6 +180,17 @@ actor SyncService {
         return outcome.changes
     }
 
+    /// Where this device's account stands, and its key, joined or not. It asks the server nothing by itself.
+    func sealedVault() async throws -> SealedVaultService {
+        guard let apiKey = await syncClient.apiKey else { throw SealedSyncStop.revoked }
+        let endpoint = await syncClient.endpoint
+        guard !isShutDown else { throw SealedSyncStop.locked }
+        return SealedVaultService(
+            db: syncRepo.db, key: key,
+            client: SealedClient(endpoint: endpoint, apiKey: apiKey, configuration: surroundings.configuration)
+        )
+    }
+
     /// The account's files, for what asks for one outside a sync.
     func sealedFiles() async throws -> SealedFiles {
         guard let apiKey = await syncClient.apiKey else { throw SealedSyncStop.revoked }

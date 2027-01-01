@@ -1200,6 +1200,11 @@ final class AppState {
         }
     }
 
+    /// What became of the wrapped key of the last password change, on a device that has joined a sealed
+    /// account. Nil if it still waits. After `passwordChangedElsewhere`, the user has to hear that new
+    /// devices need the password of the other one.
+    private(set) var sealedKeySending: SealedVaultService.KeySending?
+
     /// The last of these, for tests to wait for.
     @ObservationIgnored private(set) var keySending: Task<Void, Never>?
 
@@ -2768,12 +2773,14 @@ final class AppState {
                 }
             }
 
+            let rewrapped = try await syncKey(under: newPassword, key: SymmetricKey(data: masterKeyData))
             // Synchronous: local re-wrap (throws on failure so the UI sees the error)
             try EnvelopeService.changePasswordLocal(
                 encryptionRepo: encryptionRepo,
                 newPassword: newPassword,
                 masterKeyData: masterKeyData,
-                replacing: metadata
+                replacing: metadata,
+                owing: rewrapped
             )
             pendingAccountKeyMerge?.notesPassword = newPassword
 
@@ -2783,6 +2790,7 @@ final class AppState {
             }
 
             // Background: server re-wrap
+            if rewrapped.joining != nil { return sendOwedKey() }
             sendKey(
                 masterKeyData, wrappedWith: newPassword, vault: try encryptionRepo.get(),
                 over: db?.syncTurns.connection
@@ -2825,13 +2833,15 @@ final class AppState {
             var newMetadata = metadata
             newMetadata.salt = newSalt.base64EncodedString()
             newMetadata.verification = verificationJSON
+            let rewrapped = try await syncKey(under: newPassword, key: currentKey)
             try await performReKey(
                 of: metadata, to: newKey, whenStored: { self.pendingAccountKeyMerge?.notesPassword = newPassword }
             ) { [newMetadata] in
                 try VaultReKeyService.reKey(
-                    database: db, from: currentKey, to: newKey, newMetadata: newMetadata
+                    database: db, from: currentKey, to: newKey, newMetadata: newMetadata, owing: rewrapped
                 )
             }
+            if rewrapped.joining != nil { return sendOwedKey() }
 
             // Try envelope migration after legacy password change. Not while the user is asked about the
             // account's key: that is wrapped with the old password until they answer.
@@ -2844,6 +2854,27 @@ final class AppState {
                         vault: newMetadata
                     )
                 }
+            }
+        }
+    }
+
+    /// The key of the sealed account that this device has joined, if it has, wrapped with a new notes
+    /// password. `key` is the vault's of now.
+    private func syncKey(under newPassword: String, key: SymmetricKey) async throws -> SyncKeyRewrapped {
+        guard let db, let syncRepo, try syncRepo.isJoined() else { return .notJoined }
+        return try await SealedVaultService.rewrapped(db: db, key: key, password: newPassword)
+    }
+
+    /// Send what the change of the password left the server owed. If that fails, the next sync does it.
+    private func sendOwedKey() {
+        guard settings.syncEnabled else { return }
+        keySending = Task { [syncService] in
+            do {
+                guard let syncService else { throw SealedSyncStop.offline }
+                sealedKeySending = try await syncService.sealedVault().sendOwedKey()
+            } catch {
+                Log.debug("[Sealed] the server is still owed the key under the new password: \(error)")
+                reportError(L.changePasswordServerKeyPending, duration: .seconds(8))
             }
         }
     }

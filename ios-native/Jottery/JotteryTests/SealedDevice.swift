@@ -57,7 +57,10 @@ struct SealedDevice: Sendable {
             .appendingPathComponent("jottery-sealed-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let db = try TestFolder.database(in: dir)
-        self.init(on: server, as: account ?? server.account(), over: db, clock: TestClock(), live: live)
+        let account = account ?? server.account()
+        // The service is of one connection, so this comes before it
+        try SyncRepository(db: db).beginAccount(userId: account.userId)
+        self.init(on: server, as: account, over: db, clock: TestClock(), live: live)
         if joined { try join() }
     }
 

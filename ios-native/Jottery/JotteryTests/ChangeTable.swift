@@ -222,6 +222,9 @@ struct ChangeVault: Sendable {
         .legacyToken(kind: "search", id: searchId, date: modifiedAt)
     static let syncKey = Data(repeating: 9, count: 32)
     static let syncKeys = try! SyncKeys(syncKey: syncKey)
+    /// Of a later copy of the account.
+    static let otherSyncKey = Data(repeating: 5, count: 32)
+    static let otherKeyId = try! SyncKeys(syncKey: otherSyncKey).keyId
 
     // MARK: - A Conflict
 

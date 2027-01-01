@@ -55,7 +55,7 @@ extension SealedSyncStop {
         }
         guard let error = error as? SealedSyncError else { return nil }
         self = switch error {
-        case .vaultChanged, .keyChanged: .moving
+        case .vaultChanged, .keyChanged, .moveInProgress: .moving
         case .storageQuotaExceeded: .overQuota
         case .sealedSyncOff: .switchedOff
         case .oldServer: .oldServer
@@ -123,6 +123,9 @@ struct SealedSyncOutcome: Sendable {
     /// part of it couldn't be done, that is told here too.
     var stop: SealedSyncStop?
     var failure: (any Error)?
+    /// What became of a wrapped key that the server was owed for a change of the notes password. If it
+    /// couldn't be sent, it still is.
+    var keySending = SealedVaultService.KeySending.nothingOwed
     /// Whether everything that the server had was pulled, whatever became of the rest.
     var hasPulled = false
     /// How long the server asked to be left alone, though `stop` may name something else.

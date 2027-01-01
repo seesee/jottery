@@ -35,7 +35,7 @@ struct SealedJoining: Equatable, Sendable {
     let generation: Int
     let keyId: String
     /// The stored sync key, which is encrypted anew at each joining.
-    fileprivate let mark: String
+    let mark: String
 }
 
 /// Something deleted for good. Today's sync removes the row once the server has
@@ -155,9 +155,10 @@ extension SyncRepository {
     }
 
     /// Hold `syncKey`, encrypted under the vault's `key`. Whatever an earlier key
-    /// or generation left is cleared first. Throws `SyncIsRunning` while a sync of version 1 is, as
+    /// or generation left is cleared first, a pending key too: this one is it, or it leads nowhere any
+    /// more. `keyUpdatedAt` is the time of the wrapped key that `syncKey` was in. Throws `SyncIsRunning` while a sync of version 1 is, as
     /// what its server answers would be taken for the sealed account's.
-    func join(syncKey: Data, generation: Int, keyId: String, key: SymmetricKey) throws {
+    func join(syncKey: Data, generation: Int, keyId: String, keyUpdatedAt: String? = nil, key: SymmetricKey) throws {
         guard try SyncKeys(syncKey: syncKey).keyId == keyId else { throw SealedDataError.unsupportedKey }
         let stored = try CryptoService.serializeEncryptedJSON(CryptoService.encrypt(syncKey, key: key))
         let turns = db.syncTurns
@@ -166,9 +167,10 @@ extension SyncRepository {
             try Self.leave(in: db)
             try Self.forgetUploads(in: db)
             try db.execute(
-                sql: "INSERT INTO sealed_sync (id, sync_key, generation, key_id) VALUES (1, ?, ?, ?)",
-                arguments: [stored, generation, keyId]
+                sql: "INSERT INTO sealed_sync (id, sync_key, generation, key_id, key_updated_at) VALUES (1, ?, ?, ?, ?)",
+                arguments: [stored, generation, keyId, keyUpdatedAt]
             )
+            try Self.hasSeen(generation, isJoined: true, in: db)
         }
     }
 
@@ -198,7 +200,8 @@ extension SyncRepository {
 
     /// Forget the key and everything that was true of one account on one server,
     /// as part of `db`'s transaction. Notes, versions and searches stay, with
-    /// their hashes and chains, and so do conflicts and unsent deletions.
+    /// their hashes and chains, and so do conflicts and unsent deletions. So does the highest generation
+    /// seen, for the day this device comes back.
     static func leave(in db: Database) throws {
         // Not for an account that never joined, which goes on as it always has
         if try isJoined(in: db) { try forgetUploads(in: db) }
@@ -207,6 +210,10 @@ extension SyncRepository {
             DELETE FROM sealed_unverified;
             DELETE FROM sealed_held_back;
             DELETE FROM sealed_lost_uploads;
+            DELETE FROM sealed_move;
+            DELETE FROM sealed_move_items;
+            UPDATE notes SET is_brought = 0 WHERE is_brought != 0;
+            UPDATE saved_searches SET is_brought = 0 WHERE is_brought != 0;
             UPDATE note_deletions SET sent = 0 WHERE sent = 1;
             UPDATE note_versions SET sent = 0 WHERE sent = 1;
             """)
@@ -234,18 +241,6 @@ extension SyncRepository {
             UPDATE sealed_sync SET cursor = NULL, is_pulling_all = 1, unrecorded = 0;
             DELETE FROM sealed_unverified WHERE is_replaced = 0 AND NOT \(isAboutPush);
             """)
-    }
-
-    // MARK: - Generations
-
-    /// The highest that a server has named for this account, or 0. A lower one means that the server was
-    /// put back to an earlier day, or makes it up. It stays when this device leaves the account.
-    func seenGeneration(userId: String) throws -> Int {
-        try db.dbPool.read { try Self.seenGeneration(userId: userId, in: $0) }
-    }
-
-    static func seenGeneration(userId: String, in db: Database) throws -> Int {
-        try Int.fetchOne(db, sql: "SELECT generation FROM sealed_accounts WHERE user_id = ?", arguments: [userId]) ?? 0
     }
 
     // MARK: - Deletions
