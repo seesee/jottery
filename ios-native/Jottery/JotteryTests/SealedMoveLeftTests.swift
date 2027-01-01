@@ -217,6 +217,36 @@ struct SealedMoveLeftTests {
         #expect(kept.allSatisfy { $0.id == "my-note" }, "\(kept.map(\.id))")
     }
 
+    enum Again: CaseIterable, Sendable { case givenUp, forgotten }
+
+    /// The record of the move is new by then, and the copy isn't. `isFull`: version 1 takes nothing of this device any
+    /// more, so what goes over the person's text here goes over the only one there is.
+    @Test("What the person wrote in a copy is there after another move, also if its note was changed", arguments: Again.allCases, [false, true])
+    func aTouchedCopyOutlivesItsMove(_ again: Again, isFull: Bool) async throws {
+        let (device, agreed, first) = try await Self.halfway()
+        switch again {
+        case .givenUp: #expect(await device.service.giveUpMove(try #require(try device.moveRecord).moveId).said == "gaveUp")
+        case .forgotten: device.server.vault(of: device.account) { $0.move = nil }
+        }
+        if !isFull { try device.edit(first, "hours of work") }
+        let (isTyped, isEdited) = (OSAllocatedUnfairLock(initialState: !isFull), OSAllocatedUnfairLock(initialState: false))
+        device.server.change {
+            $0.before = { request in
+                if isFull, request.step == "POST v1/sync/push" { return FakeSealedServer.refuse(507, "storage_quota_exceeded") }
+                do {
+                    if request.isItems, !isTyped.withLock({ let was = $0; $0 = true; return was }) { try device.edit(first, "hours of work") }
+                    if request.isCommit, !isEdited.withLock({ let was = $0; $0 = true; return was }) { try Self.edits(device) }
+                } catch { Issue.record(error) }
+                return nil
+            }
+        }
+        let (outcome, _, copied) = await Self.goesOn(device, agreed)
+        #expect(outcome.said.hasPrefix("done: joined"))
+        #expect(try device.text(first) == "hours of work")
+        let second = try #require(copied.first { $0 != first })
+        #expect(try device.text(second) == "# Kept\nEDITED")
+    }
+
     /// Once it was at the server, that says so even after the move was given up.
     @Test("A copy that the person has deleted for good isn't made again", arguments: [true, false]) func aDeletedCopyStaysDeleted(isGivenUp: Bool) async throws {
         let (device, agreed, copy) = try await Self.halfway()

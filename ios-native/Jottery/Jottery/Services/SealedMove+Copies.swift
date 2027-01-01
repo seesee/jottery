@@ -112,7 +112,8 @@ extension SealedMove {
                 if !isCurrent {
                     let stored = try NoteRecord.fetchOne(db, key: body.id)
                     rows[source.key]?.copiedFrom = entry
-                    rows[source.key]?.copiedAs = Self.mark(of: stored ?? made)
+                    // One that was there already is as an earlier move made it, and has been touched if it differs from that
+                    rows[source.key]?.copiedAs = Self.mark(of: isNew || isBehind ? stored ?? made : made)
                 }
                 try SyncRepository.settle(rows.values, of: move.stored, in: db)
                 return true
