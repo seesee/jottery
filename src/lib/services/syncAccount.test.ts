@@ -349,6 +349,24 @@ describe('the server\'s notes were deleted', () => {
     expect(get(syncsEnded)).toBe(ended + 1); // so that it is looked at whether another device has uploaded
   });
 
+  it('on a device of version 1, an unlock sends no key before the answer, as it does to any other account', async () => {
+    const world = await oldWorld();
+    world.old.wrappedKey = null;
+    const sentKeys = () => asked(world).filter(request => request === 'PUT /api/v1/auth/wrapped-key');
+    onUnlocked(followUp);
+    world.server.vaultOf(world.account).state = 'empty';
+    await unlock(PASSWORD);
+    await accountSeen();
+    expect(get(accountNeed)).toMatchObject({ kind: 'emptied' });
+    for (let n = 0; n < 3; n++) await lookAtAccount(); // longer than it takes
+    expect(asked(world).filter(request => request.endsWith('/wrapped-key'))).toEqual([]);
+
+    world.server.vaultOf(world.account).state = 'legacy';
+    await unlock(PASSWORD);
+    await vi.waitFor(() => expect(sentKeys()).toHaveLength(1));
+    onUnlocked(undefined);
+  });
+
   it('and goes on if the server no longer offers it, as nothing asks any more', async () => {
     const world = await oldWorld();
     await putRows({ notes: [await oldNote(1, { needsSync: true })] });
