@@ -8,21 +8,12 @@ import Testing
 @MainActor
 @Suite(.lettingGo, .serialized)
 struct AccountScreenTests {
+    private typealias Dialogue = OpenDialogue
     private typealias Quick = MadeUp.Quick
 
     private func open(_ dialogue: AccountDialogue, _ app: AccountApp) throws -> ShownScreen {
         app.account.dialogue = dialogue
         return try ShownScreen(Dialogue(), app: app.state)
-    }
-
-    /// Whichever is open, as in its sheet.
-    private struct Dialogue: View {
-        @Environment(AppState.self) private var appState
-        @State private var last = AccountDialogue.move
-
-        var body: some View {
-            AccountDialogueView(dialogue: appState.account.dialogue ?? last, account: appState.account)
-        }
     }
 
     private func upgrading(_ plant: (inout OldAccount) throws -> Void = { try $0.plantMuch() }) async throws -> AccountApp {
@@ -108,7 +99,7 @@ struct AccountScreenTests {
                   neverSays: [.elsewhereTakeOver, .elsewhereUnnamed], buttons: [.close]),
             Shown(step: .elsewhere(SealedMover(device: nil, lastActivity: nil), canTakeOver: true),
                   says: [.elsewhereUnnamed, .elsewhereTakeOverHint, .elsewherePassword], neverSays: [.elsewhereWait], buttons: [.close]),
-            Shown(step: .gaveUp, says: [.moveGaveUp], buttons: [.close]),
+            Shown(step: .gaveUp, says: [.stopCancelledTitle, .moveGaveUp], neverSays: [.moveUpgradeTitle], buttons: [.close]),
             Shown(step: .done(.init(leftBehind: 0)), says: [.moveUpgradeDone, .moveUpgradeDoneBody],
                   neverSays: [.joinDoneDiffers, .moveOldCopies, .replaceOpenDevices], buttons: [.close]),
             Shown(kind: .replaceKey, step: .done(.init(leftBehind: 0, mayHoldOldCopies: true, passwordDiffers: true)),
@@ -240,8 +231,9 @@ struct AccountScreenTests {
         await app.device.service.setUnsavedTextHandler { await pulling.wait() }
         try screen.type(Quick.nextPassword)
         try await screen.presses(.carryOn)
-        await screen.shows(.joinWorking)
         await screen.shows("no way out") { $0.buttons.allSatisfy { $0 == L.commonShowPassword } }
+        // Nobody knows yet whether it's right
+        #expect(!screen.says(.joinGettingTitle))
         await checking.open()
         await before.value
         await screen.shows(.joinGettingTitle, .moveKeepOpen, .movePauses)

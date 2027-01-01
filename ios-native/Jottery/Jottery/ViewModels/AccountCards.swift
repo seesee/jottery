@@ -348,7 +348,8 @@ extension MoveView.Step {
 extension MoveView {
     var title: AccountText {
         switch step {
-        case .running, .gaveUp: kind.title
+        case .running: kind.title
+        case .gaveUp: .stopCancelledTitle
         case .givingUp: .moveGiveUpTitle
         case .password: .movePasswordTitle
         case .agree: .leftTitle

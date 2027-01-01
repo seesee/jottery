@@ -67,11 +67,13 @@ struct AccountDialogueFrame<Content: View>: View {
                         .font(.title2.bold())
                         .accessibilityAddTraits(.isHeader)
                         .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+                        // The corners of the row, though nobody sees them, would cut into a longer title
+                        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                 }
                 content
             }
             .listSectionSpacing(.compact)
+            .contentMargins(.top, 8, for: .scrollContent)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -282,7 +284,6 @@ struct AccountPasswordView: View {
                 label: usesOwn ? .joinDevicePassword : .notesPassword, password: $password, problem: problem, isBusy: isBusy
             )
             .onSubmit(start)
-            if isBusy { AccountParagraphs(isIn ? .joinGivingOwn : .joinWorking) }
             if case .stopped(let reason) = said { AccountStopSection(reason: reason) }
             AccountButtons {
                 AccountButton(
@@ -350,7 +351,7 @@ struct UploadAgainView: View {
                 AccountParagraphs(.emptiedBody, .safe)
                 AccountPasswordSection(password: $password, problem: problem, isBusy: isBusy)
                     .onSubmit(upload)
-                if isBusy { AccountParagraphs(.emptiedWorking) }
+                if appState.account.isUploadingAgain { AccountParagraphs(.emptiedWorking) }
                 if case .stopped(let reason) = said { AccountStopSection(reason: reason) }
                 AccountButtons {
                     AccountButton(label: L.account(.emptiedUpload), isMain: true, isBusy: isBusy, isOff: password.isEmpty, action: upload)

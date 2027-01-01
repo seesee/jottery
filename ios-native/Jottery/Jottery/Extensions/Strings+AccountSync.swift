@@ -12,11 +12,11 @@ enum AccountText: String, CaseIterable, Sendable {
         upgradeStopHere = "upgrade.stopHere", upgradeGoAhead = "upgrade.goAhead", upgradeRefused = "upgrade.refused",
         upgradeBegunOn = "upgrade.begunOn", upgradeBegun = "upgrade.begun"
     case joinTitle = "join.title", joinUpgraded = "join.upgraded", joinReplaced = "join.replaced", joinOwn = "join.own",
-        joinNewPassword = "join.newPassword", joinGettingTitle = "join.gettingTitle", joinWorking = "join.working",
-        joinWrong = "join.wrong", joinWrongHere = "join.wrongHere", joinAlmost = "join.almost", joinGoesOn = "join.goesOn",
-        joinDone = "join.done", joinDoneDiffers = "join.doneDiffers", joinUnknown = "join.unknown",
-        joinUseOwnHint = "join.useOwnHint", joinDevicePassword = "join.devicePassword", joinUseOwn = "join.useOwn",
-        joinEnter = "join.enter", joinGivingOwn = "join.givingOwn", joinDamaged = "join.damaged"
+        joinNewPassword = "join.newPassword", joinGettingTitle = "join.gettingTitle", joinWrong = "join.wrong",
+        joinWrongHere = "join.wrongHere", joinAlmost = "join.almost", joinGoesOn = "join.goesOn", joinDone = "join.done",
+        joinDoneDiffers = "join.doneDiffers", joinUnknown = "join.unknown", joinUseOwnHint = "join.useOwnHint",
+        joinDevicePassword = "join.devicePassword", joinUseOwn = "join.useOwn", joinEnter = "join.enter",
+        joinDamaged = "join.damaged"
     case passwordDiffersTitle = "password.differsTitle", passwordDiffers = "password.differs",
         passwordCannotOpenTitle = "password.cannotOpenTitle", passwordCannotOpen = "password.cannotOpen",
         passwordDamagedTitle = "password.damagedTitle", passwordDamaged = "password.damaged",

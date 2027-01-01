@@ -36,7 +36,7 @@ struct AccountApp {
         state.settings.syncEndpoint = device.account.endpoint
         state.syncEnabled = true
         state.syncClient = SyncClient(
-            endpoint: device.account.endpoint, apiKey: device.account.apiKey, configuration: device.server.configuration
+            endpoint: device.account.endpoint, apiKey: device.account.apiKey, configuration: device.configuration
         )
         state.autoSyncPause = { _ in try? await Task.sleep(for: .seconds(1_000)) }
         account.pause = { _ in await Task.yield() }

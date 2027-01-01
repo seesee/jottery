@@ -49,6 +49,7 @@ struct SealedDevice: Sendable {
     let service: SyncService
     /// To a real server, if there is one, and then `server` has nothing.
     private let live: URLSessionConfiguration?
+    var configuration: URLSessionConfiguration { live ?? server.configuration }
 
     private var key: SymmetricKey { Self.key }
     var items: SealedItems { SealedItems(key: Self.key, keys: ChangeVault.syncKeys) }

@@ -103,10 +103,10 @@ struct SealedHealthSections: View {
                 Text(L.account(.healthFetchAgain))
             }
         }
-        .buttonStyle(.bordered)
+        .accountButton(isMain: false)
         if canReplace {
             Button(L.account(.healthReplace)) { toReplace = item }
-                .buttonStyle(.bordered)
+                .accountButton(isMain: false)
         }
     }
 }
@@ -126,6 +126,8 @@ struct UnsentNotice: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal)
         .padding(.vertical, 8)
-        .background(.orange.opacity(0.15))
+        .background(.orange.opacity(0.15), ignoresSafeAreaEdges: .horizontal)
+        // On a small screen nothing would be left of the note at the largest sizes
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 }

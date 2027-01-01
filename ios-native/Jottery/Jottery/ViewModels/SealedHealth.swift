@@ -20,11 +20,13 @@ struct SealedHealth: Equatable {
     var lost: [(id: String, title: String?)] = []
     /// That there was no room to list.
     var more = 0
+    /// This device's copy of something is to go in the place of the server's, and hasn't yet.
+    var isReplacing = false
 
     var isEmpty: Bool { unverified.isEmpty && held.isEmpty && lost.isEmpty && more == 0 }
 
     static func == (one: SealedHealth, other: SealedHealth) -> Bool {
-        one.unverified == other.unverified && one.more == other.more
+        one.unverified == other.unverified && one.more == other.more && one.isReplacing == other.isReplacing
             && one.held.elementsEqual(other.held) { $0.reason == $1.reason && $0.rows == $1.rows }
             && one.lost.elementsEqual(other.lost) { $0.id == $1.id && $0.title == $1.title }
     }
@@ -43,7 +45,9 @@ extension SyncedAccount {
             let isJoined = try repository.isJoined()
             var health = SealedHealth()
             // One that this device's copy is about to replace is settled, until a sync says otherwise
-            health.unverified = try repository.unverifiedItems().filter { !$0.isReplaced }
+            let items = try repository.unverifiedItems()
+            health.isReplacing = items.contains(where: \.isReplaced)
+            health.unverified = items.filter { !$0.isReplaced }
                 .map { row($0.kind, $0.id, of: $0.noteId, $0.text, isJoined ? $0 : nil) }
             for held in try repository.heldBackItems() {
                 let row = row(held.kind, held.id, of: nil, held.text)

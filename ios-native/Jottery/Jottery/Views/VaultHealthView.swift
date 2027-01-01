@@ -58,9 +58,12 @@ struct VaultHealthView: View {
             if model.isScanning {
                 progressRow(L.healthScanning)
             } else if let report = model.report {
-                if report.isHealthy, sealed?.isEmpty == true {
-                    Label(L.healthAllGood, systemImage: "checkmark.seal.fill")
-                        .foregroundStyle(.green)
+                if report.isHealthy, let sealed, sealed.isEmpty {
+                    // Too early to say while the server's copy of something is still to be replaced
+                    if !sealed.isReplacing {
+                        Label(L.healthAllGood, systemImage: "checkmark.seal.fill")
+                            .foregroundStyle(.green)
+                    }
                 } else {
                     Label(L.healthProblemsFound, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)

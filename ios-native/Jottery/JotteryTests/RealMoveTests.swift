@@ -213,6 +213,83 @@ struct RealMoveTests {
         #expect(try late.moveRows() == 0)
     }
 
+    /// Everything that the two people of it do, they do on the screens.
+    @MainActor
+    @Test("One phone upgrades while another syncs, which then joins; and is asked again after a new key")
+    func theWholeWay() async throws {
+        let all = try await devices("screens")
+        let (one, two) = (try await AccountApp(all[0]), try await AccountApp(all[1]))
+        func isOpen(_ dialogue: AccountDialogue, _ app: AccountApp) throws -> ShownScreen {
+            app.account.dialogue = dialogue
+            return try ShownScreen(OpenDialogue(), app: app.state)
+        }
+        for app in [one, two] { await app.state.triggerSync() }
+        let before = try await everything(one.device)
+        #expect(before.notes.count > 120)
+        #expect(try await everything(two.device).notes == before.notes)
+
+        // The upgrade, and the other goes on with today's sync until that is refused
+        await one.account.look()
+        #expect(one.account.topCard?.title == AccountWords(.upgradeTitle))
+        let upgrade = try isOpen(.upgrade, one)
+        try upgrade.type(MadeUp.password)
+        try await upgrade.presses(.upgradeStart)
+        await waitUntil { one.account.dialogue == .move }
+        let late = try two.device.note("written during the upgrade")
+        var syncs = 0
+        while one.account.move?.step.isEnd == false {
+            await two.state.triggerSync()
+            syncs += 1
+        }
+        await one.isIdle()
+        await upgrade.shows(.moveUpgradeDone, .moveUpgradeDoneBody)
+        upgrade.close()
+        #expect(syncs > 0)
+
+        await two.state.triggerSync()
+        await two.account.look()
+        #expect(two.account.topCard?.title == AccountWords(.joinTitle))
+        let join = try isOpen(.password, two)
+        try join.type(MadeUp.thirdPassword)
+        try await join.presses(.carryOn)
+        await waitUntil { join.says(.joinWrong) }
+        try join.type(MadeUp.password)
+        try await join.presses(.carryOn)
+        await waitUntil { join.says(.joinDone) }
+        join.close()
+        for app in [two, one, two] { _ = try await app.device.synced() }
+        let after = try await everything(one.device)
+        #expect(after.notes[late] != nil && after.notes.filter { $0.key != late } == before.notes)
+        #expect(try await everything(two.device) == after)
+
+        // The new key, with a new password
+        await one.account.look()
+        let replace = try isOpen(.replaceKey, one)
+        try replace.type(MadeUp.password)
+        try await replace.presses(.replaceCheck)
+        await waitUntil { replace.says(.replaceKeep) }
+        try replace.press(try #require(replace.buttons.first { $0.contains(L.account(.replaceKeep)) }))
+        try await replace.presses(.replaceStart)
+        await waitUntil { one.account.dialogue == .move }
+        await one.isIdle()
+        await replace.shows(.moveReplaceDone, .replaceOpenDevices)
+        replace.close()
+
+        try two.device.edit(late, "changed before it heard of the new key")
+        await two.state.triggerSync()
+        await two.account.look()
+        #expect(two.account.topCard?.title == AccountWords(.joinTitle))
+        let again = try isOpen(.password, two)
+        try again.type(MadeUp.password)
+        try await again.presses(.carryOn)
+        await waitUntil { again.says(.joinDone) }
+        again.close()
+        for app in [two, one] { _ = try await app.device.synced() }
+        #expect(try one.device.text(late) == "changed before it heard of the new key")
+        #expect(try await everything(one.device) == everything(two.device))
+        #expect(one.account.topCard == nil && two.account.topCard == nil)
+    }
+
     @Test("A move that is given up leaves the account as it was, and a later one moves all of it") func aMoveIsGivenUp() async throws {
         let all = try await devices("givenUp")
         let device = all[0]

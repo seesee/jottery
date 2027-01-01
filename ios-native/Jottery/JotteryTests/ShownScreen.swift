@@ -4,6 +4,16 @@ import UIKit
 
 @testable import Jottery
 
+/// Whichever dialogue about the account is open, as in its sheet.
+struct OpenDialogue: View {
+    @Environment(AppState.self) private var appState
+    @State private var last = AccountDialogue.move
+
+    var body: some View {
+        AccountDialogueView(dialogue: appState.account.dialogue ?? last, account: appState.account)
+    }
+}
+
 /// A screen of the app in a window of its own, as somebody with VoiceOver has it: what it says, and what can be pressed.
 @MainActor
 final class ShownScreen {

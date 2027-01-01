@@ -86,8 +86,20 @@ struct AccountCardRow: View {
 
 extension View {
     /// Bordered, so that in a row of a list only the button itself is pressed.
-    @ViewBuilder
-    func accountButton(isMain: Bool) -> some View {
-        if isMain { buttonStyle(.borderedProminent) } else { buttonStyle(.bordered) }
+    func accountButton(isMain: Bool) -> some View { modifier(AccountButtonLook(isMain: isMain)) }
+}
+
+private struct AccountButtonLook: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var size
+    let isMain: Bool
+
+    func body(content: Content) -> some View {
+        // Round ends cut into a label of several lines
+        let shape = size.isAccessibilitySize ? ButtonBorderShape.roundedRectangle(radius: 20) : .automatic
+        if isMain {
+            content.buttonStyle(.borderedProminent).buttonBorderShape(shape)
+        } else {
+            content.buttonStyle(.bordered).buttonBorderShape(shape)
+        }
     }
 }

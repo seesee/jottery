@@ -576,6 +576,8 @@ final class SyncedAccount {
     func uploadAgain(_ password: String) async -> AccountSaid {
         await inLine { [self] in
             guard await app.verifyVaultPassword(password) else { return .wrong(.joinWrongHere) }
+            isUploadingAgain = true
+            defer { isUploadingAgain = false }
             do {
                 if let answer = try await giveFirstKey(password) {
                     if answer.isIn { await lookNow() }
@@ -695,6 +697,8 @@ final class SyncedAccount {
 
     /// Goes up with each count, as what is stored can have changed though there is as much of it.
     private(set) var counts = 0
+    /// The password was right, and this device's notes are going up to an emptied account.
+    private(set) var isUploadingAgain = false
 
     func countOutOfStep() {
         counts += 1

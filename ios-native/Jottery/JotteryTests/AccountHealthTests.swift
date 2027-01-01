@@ -114,6 +114,8 @@ struct AccountHealthTests {
         #expect(try !only(app).isReplaced)
         try await screen.answers(L.account(.healthReplace))
         await screen.shows(.healthReplaced)
+        // The server still has the other
+        #expect(!screen.texts.contains(L.healthAllGood))
         #expect(app.account.unsentNotes.isEmpty)
         try await app.device.synced()
         #expect(try app.device.textOnServer(id) == "mine")
@@ -205,7 +207,13 @@ struct AccountHealthTests {
         defer { screen.close() }
         await screen.shows(.conflictAcceptDeletion)
         #expect(!screen.buttons.contains(L.conflictKeepBoth) && !screen.buttons.contains(L.conflictKeepServer))
-        #expect(!screen.texts.contains { $0.contains("theirs") })
+        let conflict = try #require(app.state.pendingConflicts.first)
+        let side = try ShownScreen(
+            NavigationStack { ConflictDetailView(conflict: conflict, showing: .server) }, app: app.state
+        )
+        await side.shows(.conflictDeleted)
+        #expect(!side.texts.contains { $0.contains("theirs") }, "what there was before is no side of it any more")
+        side.close()
         try await screen.presses(.conflictAcceptDeletion)
         await waitUntil { app.state.pendingConflicts.isEmpty }
         // As a deletion that is pulled: by way of the bin, where the text still is

@@ -99,7 +99,7 @@ struct ConflictDetailView: View {
     private let latest: ConflictInfo
 
     @State private var conflict: ConflictInfo
-    @State private var version = ConflictVersion.local
+    @State private var version: ConflictVersion
     @State private var problem: Problem?
     /// Another tap meanwhile would answer something else.
     @State private var isResolving = false
@@ -120,8 +120,9 @@ struct ConflictDetailView: View {
         }
     }
 
-    init(conflict: ConflictInfo) {
+    init(conflict: ConflictInfo, showing version: ConflictVersion = .local) {
         latest = conflict
+        _version = State(initialValue: version)
         _conflict = State(initialValue: conflict)
     }
 
