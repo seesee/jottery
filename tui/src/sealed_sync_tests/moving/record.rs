@@ -139,18 +139,45 @@ fn a_page_counts_as_read_only_once_the_copy_has_all_of_it() {
     }
     world.device.sync();
     world.server.store().page_limit = 3;
+    let first = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let (kept, mut has_begun) = (first.clone(), false);
+    world.server.after(move |seen, answer| {
+        has_begun |= seen.line() == "POST vault/next";
+        let mut kept = kept.lock().unwrap();
+        if has_begun && seen.is("POST sync/pull") && kept.is_none() {
+            *kept = answer.value()["nextCursor"].as_str().map(str::to_string);
+        }
+        answer
+    });
     let mut pushes = 0;
     world.server.before(move |seen| {
         pushes += usize::from(seen.is(ITEMS));
         (seen.is(ITEMS) && pushes > 1).then(|| Answer::coded(403, "sealed_sync_off"))
     });
     assert!(matches!(world.ask().by(&world.device).result, MoveResult::SwitchedOff));
+    let record = world.device.sealed().move_record(&world.device.account.user_id).unwrap().unwrap();
+    assert_eq!(Some(record.cursor), first.lock().unwrap().take(), "the second page isn't there yet");
     world.server.behave();
     world.server.seen();
     assert_done(&world.device, &world.ask().by(&world.device));
     let names = names_sent(&world.server);
     assert_eq!(names.len(), 6, "{names:?}");
     assert_eq!(world.server.vault(&world.moved().on_server, |vault| vault.all().len()), 9);
+}
+
+/// The server would say so too, but it isn't to be relied on for it.
+#[test]
+fn what_was_only_named_is_sent_before_the_commit_and_not_after_it() {
+    for purpose in PURPOSES {
+        let world = Either::new(purpose);
+        sent(&world);
+        world.device.conn().execute("UPDATE move_items SET state = 'named', rev = NULL WHERE kind = 'note'", []).unwrap();
+        world.server.vault(&world.device.account, |vault| vault.moving.as_mut().unwrap().items.retain(|(kind, _), _| kind != "note"));
+        assert!(matches!(world.run().result, MoveResult::Done { .. }), "{purpose:?}");
+        let lines = lines(&world.server);
+        let commits = lines.iter().filter(|line| *line == COMMIT).count();
+        assert_eq!((commits, lines.iter().any(|line| line == ITEMS)), (1, true), "{purpose:?}: {lines:?}");
+    }
 }
 
 // ---------------------------------------------------------------- Whose it is

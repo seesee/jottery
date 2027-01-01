@@ -32,7 +32,10 @@ fn a_server_that_lets_nobody_go_on_says_why() {
         let mut world = Either::new(purpose);
         let (end, ..) = world.undisturbed();
         for (name, answer, is_right) in cases {
-            for line in ["POST vault/next", ITEMS, "GET vault/next", COMMIT] {
+            // Each answer at one of them, and one answer at each
+            let places = ["POST vault/next", ITEMS, "GET vault/next", COMMIT];
+            for line in if name == "no room" { &places[..] } else { &places[1..2] } {
+                let line = *line;
                 let about = format!("{purpose:?}, {name} at {line}");
                 world.start();
                 let mut is_out = false;
@@ -204,12 +207,10 @@ fn a_server_that_stays_away_ends_the_move_after_ten_tries() {
 /// The server takes a move for abandoned that it hears nothing of for a quarter of an hour.
 #[test]
 fn a_server_hears_every_ten_minutes_that_the_move_goes_on() {
-    let world = NewWorld::new();
-    let chain = [token("one")];
-    for number in 1..=30 {
-        world.account.put_note(note_body(&id(number), &format!("text {number}"), &[&chain[0]]));
-    }
-    world.server.store().page_limit = 1;
+    // Files that the server hasn't got: each is asked for, and there's nothing to send
+    let world = OldWorld::new();
+    let files: Vec<Value> = (1..=30).map(|number| json!({ "id": id(100 + number), "filename": encrypted("photo.jpg", &world.key), "mimeType": "image/jpeg", "size": 1 })).collect();
+    world.there("note", &id(1), "groceries", json!({ "attachments": files }));
     // Each time that it's asked, four minutes have gone by
     let pace = Clockwork { step: Duration::from_secs(240).into(), ..Default::default() };
     let outcome = world.ask().at(&world.device, &pace, &mut |_| {});

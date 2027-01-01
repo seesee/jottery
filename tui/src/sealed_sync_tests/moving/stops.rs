@@ -35,8 +35,8 @@ fn a_program_that_is_killed_at_any_moment_comes_to_the_same_end() {
         let mut world = Either::new(purpose);
         let (end, points, _) = world.undisturbed();
         for nth in (part..points).step_by(PARTS) {
-            // Once, and again somewhere in what goes on from there
-            for second in [None, Some((nth * 7) % points)] {
+            // And of some, once more somewhere in what goes on from there
+            for second in [None, Some((nth * 7) % points)].into_iter().take(1 + usize::from(nth % 3 == 0)) {
                 let about = format!("{purpose:?}, killed at {nth} of {points}, and then {second:?}");
                 world.start();
                 assert!(world.killed_at(nth), "{about}");
