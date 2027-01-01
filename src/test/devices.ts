@@ -238,8 +238,13 @@ export class Household {
     const { generation, keyId } = this.device.account;
     const nothing = emptyOutcome();
     if (!this.old!.isSealed) {
+      const { length } = this.server.requests;
       const { success, error } = await syncService.syncNow();
       if (!success) this.say(`can't sync: ${error}`);
+      // Nothing of version 2, neither asked for nor stored
+      const asked = this.server.requests.slice(length).filter(({ path }) => !path.startsWith('/api/v1/'));
+      const stored = points.isClosed ? [] : [...await getDB().getAllKeys(STORES.SEALED_SYNC), ...await getDB().getAllKeys(STORES.SEALED_MOVE)];
+      if (asked.length + stored.length > 0) throw new Error(`it hasn't joined, and yet: ${JSON.stringify([asked, stored])}`);
       await this.excuseStrays();
       return { ...nothing, ...(!success && { stopped: 'offline' }) };
     }

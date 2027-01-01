@@ -153,6 +153,25 @@ describe('a note in step with the old server', () => {
     for (const n of [1, 2, 3]) expect(await note(n)).toMatchObject({ deleted: true, deletionHeld: true, needsSync: false });
   });
 
+  it('of which the account has a copy that can\'t be verified isn\'t sent over that, wherever the app is closed', async () => {
+    for (let stop = 1, isStopped = true; isStopped; stop++) {
+      if (stop > 1) { await closeVault(); reset(); vault = await oldVault(); }
+      await there(1, [hash('another')]);
+      const damaged = vault.server.held(vault.account, 'note', ID(1))!;
+      damaged.data = `${damaged.data.slice(0, -8)}AAAAAAA=`;
+      await putRows({ notes: [await oldNote(1)] });
+      closeAt(stop);
+      await join(PASSWORD);
+      isStopped = points.isClosed;
+      reset();
+      await reopen();
+      const { stopped, unverified } = await syncRepository.isJoined() ? await syncSealed(vault.account) : await joined();
+      expect([stop, stopped, unverified.map(({ id }) => id)]).toEqual([stop, undefined, [ID(1)]]);
+      expect([stop, pushes(vault)]).toEqual([stop, []]);
+      expect(await textOf(1)).toBe('text 1');
+    }
+  });
+
   it('without a hash is known by the token that every device makes for it', async () => {
     const own = await legacyToken(vault.keys, 'note', ID(1), legacyDate(EARLIER));
     await there(1, [token('newer'), own]);
@@ -486,7 +505,7 @@ describe('one of each', () => {
       let isTyped = false;
       actAt(at, async () => {
         isTyped = true;
-        for (const n of [1, 2, 3, 4, 6, 11]) await noteService.updateNote(ID(n), { content: `typed ${n}` });
+        for (const n of [1, 2, 3, 4, 6, 7, 11]) await noteService.updateNote(ID(n), { content: `typed ${n}` });
       });
       expect(await join(PASSWORD)).toMatchObject({ state: 'joined' });
       reset();
@@ -494,8 +513,8 @@ describe('one of each', () => {
       if (!isTyped) continue;
       await syncSealed(vault.account);
       const end = await ending();
-      for (const n of [1, 2, 3, 4, 6, 11]) expect([at, n, (end[`here ${n}`] as string[])[0]]).toEqual([at, n, `typed ${n}`]);
-      for (const n of [1, 3, 4, 11]) expect([at, n, end[`there note ${n}`]]).toEqual([at, n, `typed ${n}`]);
+      for (const n of [1, 2, 3, 4, 6, 7, 11]) expect([at, n, (end[`here ${n}`] as string[])[0]]).toEqual([at, n, `typed ${n}`]);
+      for (const n of [1, 3, 4, 7, 11]) expect([at, n, end[`there note ${n}`]]).toEqual([at, n, `typed ${n}`]);
       ends.add(JSON.stringify(end));
     }
     // With what came down typed over or not
@@ -522,7 +541,6 @@ describe('while it joins', () => {
   it('a note that another device uploaded and deleted since the pull ended isn\'t brought back', async () => {
     await putRows({ notes: [await oldNote(1), await oldNote(2)] });
     await there(3, [token('only there')]);
-    closeAt(1);
     points.pass = async () => {
       if ((await device())?.joinStage !== 'compare') return;
       points.isClosed = true;
@@ -531,7 +549,9 @@ describe('while it joins', () => {
     };
     await join(PASSWORD);
     reset();
-    expect((await device())!.joinStage).toBe('compare');
+    expect(await device()).toMatchObject({ joinStage: 'compare' });
+    // Not until what the account lacks is known
+    expect((await device())!.lastFullPull).toBeUndefined();
     await goneThere(1, [token('gone'), hash('note 1')]);
     expect((await syncSealed(vault.account)).stopped).toBeUndefined();
     expect(await note(1)).toBeUndefined();
