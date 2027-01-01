@@ -351,8 +351,11 @@ mod tests {
 
         sealed.discard_move(&pending.user_id, "another key").unwrap();
         assert_eq!((sealed.move_record(&pending.user_id).unwrap(), sealed.count_move_rows().unwrap()), (Some(record), 1));
+        // Another key for the same move doesn't go over the one that there is
+        assert!(!sealed.save_pending_key(&made(), &[7; 32]).unwrap());
+        assert_eq!(sealed.pending_key_id(&pending.user_id).unwrap(), Some(pending.key_id()));
         // A later one starts with nothing of this
-        sealed.save_pending_key(&made(), &[7; 32]).unwrap();
+        assert!(sealed.save_pending_key(&PendingKey { move_id: Some("the next move".to_string()), ..made() }, &[7; 32]).unwrap());
         let record = sealed.move_record(&pending.user_id).unwrap().unwrap();
         assert_eq!((record.cursor.as_str(), sealed.count_move_rows().unwrap()), ("", 0));
         sealed.discard_move(&pending.user_id, &record.key_id).unwrap();

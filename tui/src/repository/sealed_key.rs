@@ -317,10 +317,19 @@ impl SealedSyncRepository<'_> {
 
     /// Store a key before anything is sent under it, in place of any before it. The record of what
     /// that one's move had read goes with it. `remember_wrapping` goes in the same transaction.
-    pub fn save_pending_key(&self, pending: &PendingKey, local_key: &[u8; 32]) -> Result<()> {
+    ///
+    /// False if there is one for the same move: another copy of the program can have got it where a disk knows
+    /// no locks, and may have sent something under it.
+    pub fn save_pending_key(&self, pending: &PendingKey, local_key: &[u8; 32]) -> Result<bool> {
         let crypto = CryptoService::new();
         let stored = serde_json::to_string(&crypto.wrap_master_key(local_key, pending.sync_key.as_slice())?)?;
         atomically(self.conn, || {
+            let is_taken: bool = self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM pending_key WHERE user_id = ?1 AND move_id = ?2)", params![pending.user_id, pending.move_id], |row| row.get(0),
+            )?;
+            if is_taken {
+                return Ok(false);
+            }
             self.forget_move()?;
             self.conn.execute(
                 "INSERT INTO pending_key (id, user_id, purpose, sync_key, key_id, generation, move_id) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)",
@@ -328,7 +337,8 @@ impl SealedSyncRepository<'_> {
                     pending.user_id, pending.purpose.as_str(), stored, pending.key_id(), i64::try_from(pending.generation)?, pending.move_id,
                 ],
             )?;
-            self.forget_keys_owed_to_nobody()
+            self.forget_keys_owed_to_nobody()?;
+            Ok(true)
         })
     }
 

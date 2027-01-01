@@ -7,6 +7,9 @@ use serde_json::json;
 
 use super::either::{Either, PURPOSES};
 use super::*;
+use crate::crypto::sealed::generate_sync_key;
+use crate::repository::sealed::SealedSyncRepository;
+use crate::repository::sealed_key::{KeyPurpose, PendingKey};
 use crate::repository::sealed_move::FILE;
 use crate::sealed_sync::run::StopReason;
 use crate::sealed_sync_tests::device::{id, note_body};
@@ -430,4 +433,26 @@ fn nothing_is_stored_for_a_move_that_has_been_replaced_by_another() {
     assert_eq!(stop_of(&outcome), (MoveStop::Sync(StopReason::Left), false));
     assert_eq!(world.device.count("move_items"), 0);
     assert_eq!(world.device.count("pending_key WHERE key_id = 'another'"), 1);
+}
+
+/// On a disk that knows no locks two copies of the program can move it at once. What the other has sent under its
+/// key would be in the account, and open for nobody.
+#[test]
+fn a_key_that_another_copy_of_the_program_has_stored_for_the_move_is_used_and_not_replaced() {
+    for purpose in PURPOSES {
+        let mut world = Either::new(purpose);
+        world.start();
+        let (server, on_server, others) = (world.server.clone(), world.device.account.clone(), generate_sync_key());
+        let key = others.clone();
+        world.device.once_answered(&world.server, "GET vault/next", move |vault| {
+            let (move_id, generation) = server.vault(&on_server, |vault| vault.moving.as_ref().map(|moving| (moving.id.clone(), moving.generation))).unwrap();
+            let purpose = if purpose == MovePurpose::Upgrade { KeyPurpose::Upgrade } else { KeyPurpose::Replace };
+            let pending = PendingKey { user_id: on_server.user_id.clone(), purpose, sync_key: key, generation, move_id: Some(move_id) };
+            let conn = vault.app.db.as_ref().unwrap().connection();
+            assert!(SealedSyncRepository::new(conn).save_pending_key(&pending, &vault.app.key.unwrap()).unwrap());
+        });
+        let outcome = world.run();
+        assert!(matches!(outcome.result, MoveResult::Done { join: JoinResult::Joined { .. }, .. }), "{purpose:?}: {outcome:?}");
+        assert_eq!(world.device.sealed().sync_key(&world.device.key).unwrap(), Some(others), "{purpose:?}");
+    }
 }

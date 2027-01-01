@@ -795,10 +795,15 @@ impl<'a, 'e> Run<'a, 'e> {
                 self.end_move(&started.move_id)?;
                 return Err(SealedSyncError::VaultChanged.into());
             }
+            // Its key is damaged, and makes room for another
+            record.iter().filter(|record| is_its(record)).try_for_each(|record| self.discard(record))?;
 
             let list = self.ask(|account| Ok(account.client.list_move(None)?))?;
             if list.as_ref().is_some_and(|list| list.started.move_id == started.move_id && list.items.is_empty() && list.blobs.is_empty()) {
-                return Ok((self.keep_new_key(started)?, String::new()));
+                if let Some(pending) = self.keep_new_key(started)? {
+                    return Ok((pending, String::new()));
+                }
+                continue; // Another copy of the program has it by now, so its key is there
             }
             if tries == MAX_STARTS {
                 break;
@@ -811,8 +816,8 @@ impl<'a, 'e> Run<'a, 'e> {
         Err(SealedSyncError::UnreadableReply.into())
     }
 
-    /// Before anything is sent that only this key opens
-    fn keep_new_key(&self, started: StartedMove) -> Result<Pending> {
+    /// Before anything is sent that only this key opens. None if there is one for this move already
+    fn keep_new_key(&self, started: StartedMove) -> Result<Option<Pending>> {
         let pending = Pending::new(started, generate_sync_key());
         let stored = PendingKey {
             user_id: self.user_id.clone(),
@@ -821,8 +826,8 @@ impl<'a, 'e> Run<'a, 'e> {
             generation: pending.started.generation,
             move_id: Some(pending.started.move_id.clone()),
         };
-        self.account.store(|| self.sealed().save_pending_key(&stored, self.joiner.key))?;
-        Ok(pending)
+        let is_kept = self.account.store(|| self.sealed().save_pending_key(&stored, self.joiner.key))?;
+        Ok(is_kept.then_some(pending))
     }
 
     // ------------------------------------------------------------ Pages
