@@ -1192,7 +1192,7 @@ fn perform_cli_sync(db_path: &Path, db: Database, key: [u8; 32], password: &Pass
 }
 
 /// Open the vault for a command that changes a note, and find that note.
-fn open_note(db_path: &Path, password: Option<String>, id: &str) -> Result<(App, models::Note)> {
+fn open_note(db_path: &Path, password: Option<String>, id: &str) -> Result<(App, models::Note, Password)> {
     let password = get_password(password, db_path)?;
     let db = Database::open(db_path, &password)
         .context("Failed to open database. Check your password.")?;
@@ -1206,26 +1206,33 @@ fn open_note(db_path: &Path, password: Option<String>, id: &str) -> Result<(App,
         .cloned()
         .context(t!("error.file_not_found"))?;
 
-    Ok((app, note))
+    Ok((app, note, password))
 }
 
 /// Push a change made by a command, if this device syncs. The change is safe
-/// locally whatever happens, so a failure here is a warning.
-fn sync_if_connected(app: &mut App) {
+/// locally whatever happens, so a failure here is a warning. Nothing of the account is looked at before this.
+fn sync_if_connected(app: &mut App, password: &Password) {
     let syncs = app.sync_metadata().is_some_and(|metadata| metadata.sync_enabled);
     if syncs {
+        command::prepare(app, password);
         match ui::operations::sync::perform_sync(app, false) {
             Ok(outcome) => {
                 report_sync(app, &outcome);
             }
-            Err(e) => errln!("⚠ {}", t!("sync.failed", error = e)),
+            Err(e) => {
+                errln!("⚠ {}", t!("sync.failed", error = e));
+                // What settles it, if it's the account that needs something
+                for line in command::after_sync(app, false) {
+                    errln!("{line}");
+                }
+            }
         }
     }
 }
 
 /// Move a note in or out of the archive from the CLI.
 fn set_note_archived(db_path: &Path, password: Option<String>, id: &str, archived: bool) -> Result<()> {
-    let (mut app, note) = open_note(db_path, password, id)?;
+    let (mut app, note, password) = open_note(db_path, password, id)?;
 
     if note.locked {
         anyhow::bail!("{}", t!("note.locked_cannot_archive"));
@@ -1235,7 +1242,7 @@ fn set_note_archived(db_path: &Path, password: Option<String>, id: &str, archive
     let done = if archived { t!("archive.archived") } else { t!("archive.unarchived") };
     outln!("✓ {}: {}", done, models::char_prefix(&note.id, 8));
 
-    sync_if_connected(&mut app);
+    sync_if_connected(&mut app, &password);
     Ok(())
 }
 
@@ -1446,14 +1453,20 @@ fn run() -> Result<()> {
             if let Ok(Some(metadata)) = metadata {
                 if metadata.sync_enabled {
                     outln!("{} {}...", t!("sync.pushing"), metadata.sync_endpoint);
-                    match perform_cli_sync(&db_path, db, *key, &password).and_then(|(app, outcome)| Ok((app, outcome?))) {
-                        Ok((app, outcome)) => {
+                    let (needed, error) = match perform_cli_sync(&db_path, db, *key, &password) {
+                        Ok((app, Ok(outcome))) => {
                             report_sync(&app, &outcome);
+                            return Ok(());
                         }
-                        Err(e) => {
-                            errln!("⚠ {}", t!("sync.failed", error = e));
-                            errln!("  {}", t!("sync.request_failed"));
-                        }
+                        Ok((app, Err(e))) => (command::after_sync(&app, false), e),
+                        Err(e) => (Vec::new(), e),
+                    };
+                    errln!("⚠ {}", t!("sync.failed", error = error));
+                    if needed.is_empty() {
+                        errln!("  {}", t!("sync.request_failed"));
+                    }
+                    for line in needed {
+                        errln!("{line}");
                     }
                 }
             }
@@ -1566,7 +1579,7 @@ fn run() -> Result<()> {
             return Ok(());
         }
         Some(Commands::Attach { id, file, password }) => {
-            let (mut app, note) = open_note(&db_path, password, &id)?;
+            let (mut app, note, password) = open_note(&db_path, password, &id)?;
 
             if note.locked {
                 anyhow::bail!("{}", t!("note.locked_cannot_edit"));
@@ -1575,11 +1588,11 @@ fn run() -> Result<()> {
             ui::operations::attachments::add_attachment(&mut app, &note.id, &file.to_string_lossy())?;
             outln!("✓ {}", t!("attachment.added", name = file.display().to_string()));
 
-            sync_if_connected(&mut app);
+            sync_if_connected(&mut app, &password);
             return Ok(());
         }
         Some(Commands::SaveAttachment { id, number, output, password }) => {
-            let (mut app, note) = open_note(&db_path, password, &id)?;
+            let (mut app, note, _) = open_note(&db_path, password, &id)?;
 
             let attachment = number.checked_sub(1)
                 .and_then(|index| note.attachments.get(index))
