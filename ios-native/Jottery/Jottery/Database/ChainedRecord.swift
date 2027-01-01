@@ -59,6 +59,12 @@ extension ChainedRecord {
     /// rules of a pull it's an item in step. A note in a conflict is changed all the same.
     var isOnlyLacked: Bool { lackedToken != nil && lackedToken == contentHash }
 
+    /// However each was written.
+    func hasSameChain(as other: Self) -> Bool {
+        func decoded(_ chain: String?) -> [String]? { chain.flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) } }
+        return hashChain == other.hashChain || decoded(hashChain) == decoded(other.hashChain)
+    }
+
     /// For a backup, which isn't to have a mark that says nothing any more.
     var markedLackedToken: String? { needsSync && (isOnlyLacked || (self as? NoteRecord)?.onlyBinned == true) ? lackedToken : nil }
 

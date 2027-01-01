@@ -33,8 +33,9 @@ extension SealedArrivals {
             let arrived = try items.note(from: theirs, held: note, at: now)
             if let note {
                 // Every push comes back like this. Anything else under the token that is held is
-                // taken, or two devices could differ for ever
-                if local.token == remote.token, !note.isMarkedUnsent, isAsHeld(note, arrived),
+                // taken, or two devices could differ for ever. The chain too: version 1 left the same hash with
+                // different ones, and the next edit on each device would carry that on
+                if local.token == remote.token, !note.isMarkedUnsent, isAsHeld(note, arrived), note.hasSameChain(as: arrived),
                    Date(iso8601: note.modifiedAt) == Date(iso8601: arrived.modifiedAt) { return }
                 try keepOtherSide(of: conflict, over: note, remote)
                 try keepUnlessKnown(note, local, over: arrived, remote)

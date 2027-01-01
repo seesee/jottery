@@ -132,7 +132,7 @@ struct SealedArrivals {
     private mutating func takeSearch(_ body: SealedBody, over same: SavedSearchRepository.SavedSearchRecord? = nil) throws {
         guard case .search(let theirs) = body else { return }
         let arrived = try items.search(from: theirs, at: now)
-        if let same, !same.isMarkedUnsent, BodyComparison(key: key).difference(from: same, to: arrived) == .none,
+        if let same, !same.isMarkedUnsent, BodyComparison(key: key).difference(from: same, to: arrived) == .none, same.hasSameChain(as: arrived),
            Date(iso8601: same.modifiedAt) == Date(iso8601: arrived.modifiedAt) { return }
         try arrived.save(db)
         try DeletionRecord.deleteOne(db, key: ["kind": SavedSearchRepository.SavedSearchRecord.kind, "id": theirs.id])

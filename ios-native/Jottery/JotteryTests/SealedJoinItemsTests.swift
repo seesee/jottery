@@ -232,13 +232,99 @@ struct SealedJoinItemsTests {
         try device.old("the same", id: Self.id) { $0.modifiedAt = "2026-05-02T10:00:07.000Z" }
         try device.plant(Self.id, "the same", chain: [Self.one, Self.zero])
         let search = try device.search("the same")
-        try device.write { try $0.execute(sql: "UPDATE saved_searches SET needs_sync = 0, synced_at = modified_at, content_hash = '\(Self.one)'") }
+        try device.write {
+            try $0.execute(
+                sql: "UPDATE saved_searches SET needs_sync = 0, synced_at = modified_at, content_hash = ?, hash_chain = ?",
+                arguments: [Self.one, NoteRecord.encoded([Self.one])]
+            )
+        }
         var theirs = try #require(try device.storedSearch(search))
         theirs.modifiedAt = "2026-05-02T10:00:00.000Z"
         device.server.plant(WireItem(try device.items.outgoing(theirs).item), in: device.account)
         try await device.joins()
         #expect(try device.stored(Self.id)?.modifiedAt == "2026-05-02T10:00:00.000Z")
         #expect(try device.storedSearch(search)?.modifiedAt == "2026-05-02T10:00:00.000Z")
+    }
+
+    /// Version 1 leaves devices with one hash and different chains, and the next edit on each would carry that on.
+    /// `when`: what brings the account's state, a joining or any sync after it.
+    @Test(arguments: ["joining", "later", "an unsent edit"]) func theAccountsChainIsTaken(_ when: String) async throws {
+        let device = try SealedDevice.before()
+        try device.old("the same", id: Self.id)
+        let search = try device.search("the same")
+        try device.write {
+            try $0.execute(
+                sql: "UPDATE saved_searches SET needs_sync = 0, synced_at = modified_at, content_hash = ?, hash_chain = ?",
+                arguments: [Self.one, NoteRecord.encoded([Self.one, Self.zero])]
+            )
+        }
+        let chain = [Self.one, SealedDevice.hash("between"), Self.zero]
+        var theirs = try #require(try device.storedSearch(search))
+        func plant(_ chain: [String]) throws {
+            try device.plant(Self.id, "the same", chain: chain)
+            theirs.hashChain = try NoteRecord.encoded(chain)
+            device.server.plant(WireItem(try device.items.outgoing(theirs).item), in: device.account)
+        }
+        try plant(when == "joining" ? chain : [Self.one, Self.zero])
+        try await device.joins()
+        if when != "joining" {
+            if when == "an unsent edit" { try device.edit(Self.id, "typed") }
+            try plant(chain)
+            // Brought before anything goes up
+            device.server.change { $0.before = { $0.name == "v2/sync/push" ? .status(500) : nil } }
+            _ = try await device.syncing()
+        }
+        func stored(_ text: String?) throws -> [String] { try JSONDecoder().decode([String].self, from: Data(try #require(text).utf8)) }
+        let held = try stored(device.stored(Self.id)?.hashChain)
+        // An edit that is built on the other chain already keeps its own
+        #expect(when == "an unsent edit" ? Array(held.dropFirst()) == [Self.one, Self.zero] : held == chain)
+        #expect(try stored(device.storedSearch(search)?.hashChain) == chain)
+        #expect(try device.history(Self.id).allSatisfy { $0.reason != "pre-overwrite" })
+    }
+
+    // MARK: - A deletion that doesn't say of what
+
+    enum Since: String, CaseIterable, Sendable { case nothing, backAndBinned, backSentAndBinned, deleted }
+
+    /// One that version 1 made, and that was moved: it names no state of the note. Once it's known here, it's no news,
+    /// and no sign that the server has lost something.
+    @Test(arguments: Since.allCases) func anOldDeletionIsNoLossWhateverIsDoneSince(_ since: Since) async throws {
+        let device = try SealedDevice.before()
+        try device.old("text", id: Self.id)
+        try There.goneBefore.make(device)
+        #expect(try await device.joins().lostByServer.isEmpty)
+        #expect(try device.stored(Self.id)?.deletedElsewhere == true)
+        if since == .backAndBinned || since == .backSentAndBinned {
+            try device.notes.restore(id: Self.id, key: SealedDevice.key)
+            if since == .backSentAndBinned { try await device.synced() }
+            try device.notes.softDelete(id: Self.id, key: SealedDevice.key)
+        } else if since == .deleted {
+            try device.notes.permanentlyDelete(id: Self.id, key: SealedDevice.key)
+        }
+        for _ in 1...2 {
+            try device.write(SyncRepository.beginFullPull)
+            #expect(try await device.synced().lostByServer.isEmpty)
+        }
+        #expect(try device.stored(Self.id).map { try ChangeVault.opened($0.content) } == (since == .deleted ? nil : "text"))
+    }
+
+    /// It waits for the user, beside a note with something to choose, who then puts the note in the bin.
+    @Test(arguments: [false, true]) func anOldDeletionInAConflictIsNoLossEither(isSettled: Bool) async throws {
+        let device = try SealedDevice.before()
+        try device.old("base", id: Self.id, SealedDevice.types("mine"))
+        try There.another.make(device)
+        try await device.joins()
+        #expect(try device.conflict(Self.id)?.serverContent == "theirs")
+        try There.goneBefore.make(device)
+        #expect(try await device.synced().lostByServer.isEmpty)
+        #expect(try device.conflict(Self.id)?.serverDeletedForGoodAt != nil)
+        if isSettled { #expect(try await device.service.resolveConflict(noteId: Self.id, strategy: .keepLocal)) }
+        try device.notes.softDelete(id: Self.id, key: SealedDevice.key)
+        for _ in 1...2 {
+            try device.write(SyncRepository.beginFullPull)
+            #expect(try await device.synced().lostByServer.isEmpty)
+        }
+        #expect(try device.stored(Self.id).map { try ChangeVault.opened($0.content) } == "mine")
     }
 
     // MARK: - History and files
