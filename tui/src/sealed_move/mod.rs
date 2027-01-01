@@ -218,6 +218,8 @@ pub enum MoveResult {
     NeedsAgreement(Vec<LeftItem>),
     /// Another than was given, as another device has changed it. Everything is kept
     NeedsPassword,
+    /// It opens nothing, or it's the one that this vault had before a change which the server has yet to get: then
+    /// the vault's own is wanted
     WrongPassword,
     InProgress(Mover),
     TakenOver(Mover),
@@ -226,6 +228,8 @@ pub enum MoveResult {
     /// What the new copy takes so far
     OverQuota { copy_bytes: u64 },
     SwitchedOff,
+    /// Another copy of the program is syncing, or moves the account itself. This call hasn't started a move or gone on
+    /// with one. But it can have sent the key wrapped for a changed password, and synced, as any sync does
     SyncIsRunning,
     /// `may_be_done`: the commit was sent, and nothing says yet what came of it. Call this again, and it finds out
     /// Then the reason can also be one that has a result of its own, such as `OverQuota`, which would deny it
