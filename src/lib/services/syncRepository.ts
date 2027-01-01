@@ -59,7 +59,8 @@ export function isChanged(item: Pick<Note, 'needsSync' | 'syncedAt' | 'contentHa
  *
  * In a conflict it can be wrong. A refused push clears `needsSync`, so the next edit takes
  * the refused hash for the server's, and binning the note takes its own. It counts only if
- * the server's side knows it.
+ * the server's side knows it, and isn't that side: what an editor saves over a pulled copy
+ * isn't built on it, as the person is still to choose.
  */
 export function acceptedTokenOf(
   item: Pick<Note, 'needsSync' | 'syncedAt' | 'contentHash' | 'serverHash'>,
@@ -72,7 +73,7 @@ export function acceptedTokenOf(
   const { serverContentHash, serverHashChain, ancestorHash, serverAcceptedHash } = syncState?.conflictData ?? {};
   // The other side isn't a server's, so what it knows proves nothing
   if (serverAcceptedHash !== undefined) return serverAcceptedHash;
-  if (item.serverHash && [serverContentHash, ...storedTokens(serverHashChain)].includes(item.serverHash)) {
+  if (item.serverHash && item.serverHash !== serverContentHash && storedTokens(serverHashChain).includes(item.serverHash)) {
     return item.serverHash;
   }
   // The server's present hash would say that the note was built on it, and so that the

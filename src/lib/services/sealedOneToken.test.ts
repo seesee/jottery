@@ -305,4 +305,40 @@ describe('through the store', () => {
     await joined();
     expect(isInConflict(await state())).toBe(false);
   });
+
+  describe.each([['once', ['typed']], ['twice', ['typing', 'typed']]])('text that is saved %s over a pulled copy', (_times, texts) => {
+    const pulled = { content: 'pulled' };
+    const CHAIN = [token('pulled'), T, P];
+    beforeEach(async () => {
+      await putRows({ notes: [await oldNote(1, { text: 'before', contentHash: T, parentHash: P, hashChain: [T, P] })] });
+      await there({ content: 'before' });
+    });
+    /** A sync has just brought it, and the server knows the note's token as the one that it has */
+    const pull = async () => { await joined(); await there(pulled, CHAIN); await synced(vault); };
+    const type = async () => {
+      await raiseConflictWithStoredNote(ID(1));
+      for (const content of texts) await noteService.updateNote(ID(1), { content });
+    };
+
+    it.each<[string, () => Promise<unknown>]>([
+      ['as everything is pulled again', pullAll],
+      ['as another device replaces the key and this one joins again', async () => { await replaceKey(pulled, CHAIN); await joined(); }],
+      ['as this device is disconnected and joins again', async () => { await reconnect(); await joined(); }],
+    ])('waits with that, %s', async (_when, then) => {
+      await pull();
+      await type();
+      await waits(pulled, { mine: 'typed' });
+      await then();
+      await waits(pulled, { mine: 'typed' });
+      expect(await textsOnServer(vault, ID(1))).not.toContain('typed');
+      expect((await syncSealed(vault.account)).stopped).toBeUndefined();
+    });
+
+    it('waits with that if it was typed before this device joined, and it was disconnected then', async () => {
+      await type();
+      await reconnect();
+      await joined();
+      await waits({ content: 'before' }, { mine: 'typed' });
+    });
+  });
 });
