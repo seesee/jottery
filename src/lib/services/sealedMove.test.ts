@@ -296,6 +296,17 @@ describe('an account of version 1', () => {
       expect(count(world, isCommit)).toBe(5); // the first was missing a file that no note names, in an answer of its own
     });
 
+    it('by another that deletes a note for good after its history was sent: that isn\'t missed', async () => {
+      onceBefore(world, isCommit, async () => {
+        world.old.notes.delete(ID(1));
+        for (const key of [`${ID(1)}:1`, `${ID(1)}:2`]) world.old.versions.delete(key);
+        await plantOld(world, { gone: [1] });
+      });
+      expect(await upgrade()).toMatchObject(done);
+      const { items } = await expectMoved(world);
+      expect([...items.keys()].filter(name => name.includes(ID(1)))).toEqual([`note ${ID(1)}`]);
+    });
+
     it('by another that never stops: ten times, and it is kept for later', async () => {
       world.server.before = async request => { if (isCommit(request)) world.old.touch(world.old.notes.get(ID(1))!); return undefined; };
       expect(await upgrade()).toEqual({ state: 'stopped', reason: 'keepsChanging' });
@@ -453,6 +464,16 @@ describe('a sealed account', () => {
     expect(items.get(`note ${ID(1)}`)?.body).toMatchObject({ content: 'second' });
     expect(items.get(`note ${ID(2)}`)?.body).toMatchObject({ type: 'deletion' });
     expect(files.get(ID(43))).toBe('late');
+  });
+
+  it('of which a note is deleted for good after its history was sent', async () => {
+    const { server, account, keys } = world;
+    onceBefore(world, isCommit, async () => {
+      server.plant(account, await sealedDeletion(keys, ID(1), [token('gone'), token('now')]));
+      for (const name of [...server.vaultOf(account).items.keys()]) if (name.startsWith('version ')) server.vaultOf(account).items.delete(name);
+    });
+    expect(await replaceKey()).toMatchObject(done);
+    expect([...(await openAccount(server, account)).items.keys()].filter(name => name.includes(ID(1)))).toEqual([`note ${ID(1)}`]);
   });
 
   it('is asked for what its server finds missing, by name', async () => {
