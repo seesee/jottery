@@ -4643,7 +4643,10 @@ struct SyncProtocolTests {
 
         for text in ["as pushed", "mine", "the server's copy", "server-hash"] { #expect(!stored.contains(text)) }
         #expect(try CryptoService.parseEncryptedJSON(stored).iv.isEmpty == false)
-        #expect(await relaunch(fixture, key: SymmetricKey(size: .bits256)).pendingConflicts.isEmpty)
+        // With another key, there's only that the note waits for the user
+        let shown = try #require(await relaunch(fixture, key: SymmetricKey(size: .bits256)).pendingConflicts.first)
+        #expect(shown.serverUnreadable && shown.localUnreadable)
+        #expect(shown.serverContent.isEmpty && shown.localContent.isEmpty && shown.serverTags.isEmpty && shown.localTags.isEmpty)
         #expect(try storedConflicts(fixture) == [stored], "one that can't be read isn't thrown away")
     }
 

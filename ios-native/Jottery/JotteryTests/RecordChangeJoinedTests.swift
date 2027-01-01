@@ -230,7 +230,7 @@ struct JoinedChangeTests {
             "deleted_at": "-", "version": "0", "word_wrap": "1", "syntax_language": "markdown", "show_preview": "0",
             "color": "-", "content_hash": "token", "parent_hash": "-", "hash_chain": "token", "needs_sync": "1",
             "sync_hash": "-", "local_deleted_at": "-", "from_inbox": "0", "only_binned": "0", "deleted_elsewhere": "0",
-            "extra": "-",
+            "extra": "-", "is_brought": "0",
         ].merging(fields) { $1 }
     }
 
@@ -1060,11 +1060,14 @@ struct ChangeSitesTests {
         "SealedSync+Push.swift": [
             "UPDATE notes", "changed.update(db", "deletion.update(db", "held.save(db", "item.save(db", "note.update(db", "search.update(db",
         ],
+        // What a move brought is forgotten with the account
+        "SyncRepository+Sealed.swift": [
+            "UPDATE notes", "UPDATE saved_searches", "heldAt).save(db", "noteId).save(db", "own.update(db", "replaced.save(db",
+        ],
         // Other tables
         "EncryptionRepository.swift": ["metadata.save(db"],
         "SettingsRepository.swift": ["settings.save(db"],
         "SyncRepository.swift": ["record.save(db"],
-        "SyncRepository+Sealed.swift": ["heldAt).save(db", "noteId).save(db", "own.update(db", "replaced.save(db"],
         "VaultFromBackup.swift": ["metadata.insert(db"],
         "VersionRepository.swift": [
             "record.insert(db", "record.insert(db", "version.delete(db", "version.insert(db", "version.insert(db", "version.insert(db",
