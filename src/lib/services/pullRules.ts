@@ -34,7 +34,8 @@ export type PullAction =
   | 'resendDeletion';
 
 // No switch here has a default, so a new state fails to type-check until it has a row
-export function decidePull(local: LocalItem, remote: RemoteItem): PullAction {
+/** @param isJoining - The device's first pull of a sealed account. Only row 15 then differs */
+export function decidePull(local: LocalItem, remote: RemoteItem, { isJoining = false } = {}): PullAction {
   if (remote.state === 'unverified') return 'report'; // 1
 
   switch (local.state) {
@@ -83,6 +84,9 @@ export function decidePull(local: LocalItem, remote: RemoteItem): PullAction {
       switch (remote.state) {
         case 'live':
           if (newer) return 'take'; // 12
+          // Version 1 settled that deletion long ago, so nobody sends it again, and this device's
+          // bin would later delete the account's note. Not if the person put it there themselves
+          if (older && isJoining && local.deletedElsewhere && !local.unsent) return 'take'; // 15
           if (older) return whenBehind; // 15, 16
           return local.unsent ? 'conflict' : 'take'; // 19, 20
         case 'gone':

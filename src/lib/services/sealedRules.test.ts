@@ -70,17 +70,19 @@ const outcomes: Partial<Record<PullAction, (given: Stored, before: Note | undefi
 };
 
 describe('a pulled note goes by the shared rules in the store too', () => {
-  const cases = (rules.cases as Case[]).filter((each): each is Stored => each.remote.state === 'live' || each.remote.state === 'gone');
+  const storable = (cases: unknown) => (cases as Case[]).filter((each): each is Stored => each.remote.state === 'live' || each.remote.state === 'gone');
+  const cases = storable(rules.cases);
+  const whileJoining = storable(rules.casesWhileJoining);
   it('of which most can be stored', () => expect(cases).toHaveLength(71));
 
-  it.each(cases.map(given => [given.name, given] as const))('%s', async (_name, given) => {
+  it.each([...cases.map(given => [given.name, given, false] as const), ...whileJoining.map(given => [given.name, given, true] as const)])('%s', async (_name, given, isJoining) => {
     await hold(given.local);
     const before = await note();
     const { hashChain, ...theirs } = noteBody({ hashChain: given.remote.chain.map(token) });
     const body = given.remote.state === 'live'
       ? { ...theirs, hashChain }
       : { type: 'deletion', deletedAt: EARLIER, extra: {}, contentHash: hashChain[0], hashChain } as unknown as DeletionBody;
-    await applyNote(await runOf(vault), ID(1), body);
+    await applyNote({ ...await runOf(vault), isJoining }, ID(1), body);
     await outcomes[given.action]!(given, before);
   });
 });

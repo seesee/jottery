@@ -110,7 +110,7 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
   await change(run, noteIn(id), async (held): Promise<Change | undefined> => {
     const local = await noteAsLocal(run.keys, held);
     const { note, state, deletion } = held;
-    const action = decidePull(local, remote);
+    const action = decidePull(local, remote, run);
     const conflict = conflictOf(held);
     const isWaiting = isInConflict(state);
     const shown = () => { changedNoteIds.push(id); };

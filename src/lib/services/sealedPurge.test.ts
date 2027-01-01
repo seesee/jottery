@@ -1,16 +1,19 @@
 /** The bin empties itself at an unlock, which mustn't delete for everybody what another device has taken out of it */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { oldNote, oldVault, putRows } from '../../test/oldVault';
+import { hash, oldNote, oldVault, putRows } from '../../test/oldVault';
 import { closeVault, EARLIER, ID, noteBody, NOW, sealed, synced, type JoinedVault } from '../../test/sealedVault';
 import { PASSWORD } from '../../test/secrets';
 import { oldNote as sentNote, oldWorld, plantOld, type OldWorld } from '../../test/movingVault';
 import { settings } from '../stores/appStore';
 import type { UserSettings } from '../types';
+import { cryptoService } from './crypto';
+import { requireMasterKey } from './keyManager';
 import { noteRepository } from './noteRepository';
 import { noteService } from './noteService';
 import { join } from './sealedJoin';
 import { syncRepository } from './syncRepository';
 import { syncService } from './syncService';
+import { versionRepository } from './versionRepository';
 
 const LONG_AGO = '2026-10-01T10:00:00.000Z';
 
@@ -64,6 +67,27 @@ describe('a note that has been in this bin for more than a month, and that anoth
     await joins();
     expect(await unlocks()).toBe(1);
     expect(await noteService.getNote(ID(1))).toBeNull();
+  });
+});
+
+describe('a note that came back after it had been deleted for good', () => {
+  let world: JoinedVault;
+  beforeEach(async () => { world = await oldVault(); });
+  afterEach(closeVault);
+
+  // In version 1 another device deleted it, and a third one brought it back, in a state from before the one that is held here
+  it('isn\'t deleted for everybody by the bin of a device that held it back and joins', async () => {
+    const [before, last] = [hash('before'), hash('last')];
+    await putRows({ notes: [await oldNote(1, { text: 'last text', contentHash: last, parentHash: before, hashChain: [last, before], deleted: true, deletedAt: LONG_AGO, deletionHeld: true })] });
+    world.server.plant(world.account, await sealed(world.keys, noteBody({ content: 'back again', contentHash: before, hashChain: [before] })));
+    expect(await join(PASSWORD)).toMatchObject({ state: 'joined' });
+    await noteService.purgeOldDeletedNotes();
+    await synced(world);
+    expect(world.server.vaultOf(world.account).items.get(`note ${ID(1)}`)!.item.gone).toBe(false);
+    expect(await noteService.getNote(ID(1))).toMatchObject({ content: 'back again', deleted: false });
+    const versions = await versionRepository.getVersionsForNote(ID(1));
+    const texts = await Promise.all(versions.map(({ content }) => cryptoService.decryptText(JSON.parse(content), requireMasterKey())));
+    expect(texts).toContain('last text');
   });
 });
 
