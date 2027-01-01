@@ -340,6 +340,58 @@ describe('an account of version 1', () => {
       expect((await openAccount(world.server, world.account)).items.get(`note ${id}`)?.body).toMatchObject({ content: 'changed since' });
     });
 
+    it('doesn\'t write over what the person put in a copy of an earlier move, when the note is changed elsewhere before the commit', async () => {
+      const agreed = await allShown();
+      onceBefore(world, isCommit, () => answer(507, 'storage_quota_exceeded'));
+      const [id] = (await upgrade({ agreed, copyNotes: true })).copiedNoteIds!;
+      expect(await giveUpMove((await syncRepository.getMove())!.moveId!, { pace })).toEqual({ state: 'gaveUp' });
+      await noteService.updateNote(id, { content: 'hours of work' });
+      onceBefore(world, isCommit, async () => plantOld(world, { notes: [await oldNote('my-note', { text: '# Kept\nEDITED', contentHash: 'c'.repeat(64) })] }));
+      const { outcome } = await agreeing(more => upgrade({ agreed: more, copyNotes: true }));
+      expect(outcome).toMatchObject(done);
+      const contents = (await noteService.getAllNotes()).map(({ content }) => content);
+      expect(contents).toContain('hours of work');
+      expect(contents).toContain('# Kept\nEDITED');
+    });
+
+    describe('keeps a copy of a note one of whose files only gets to the server later', () => {
+      const arrives = async () => { world.old.blobs.set('late-file', await oldBlob(bytesOf('late'))); };
+      const inCopy = async () => {
+        const { items, files } = await openAccount(world.server, world.account);
+        const copy = [...items.values()].find(({ body }) => (body as { content?: string }).content?.startsWith('with a late one'))!;
+        return [copy.blobs.length, files.get(copy.blobs[0])];
+      };
+      beforeEach(async () => {
+        await plantOld(world, {
+          notes: [await oldNote('late-note', { text: 'with a late one ![f](attachment:late-file)', attachments: [{ id: 'late-file', filename: await encrypt('f.txt'), mimeType: 'text/plain', size: 4, data: 'late-file' }] })],
+        });
+      });
+
+      it('as it is committed: the copy has it', async () => {
+        const agreed = await allShown();
+        onceBefore(world, isCommit, arrives);
+        expect((await agreeing(more => upgrade({ agreed: [...agreed, ...more], copyNotes: true }))).outcome).toMatchObject(done);
+        expect(await inCopy()).toEqual([1, 'late']);
+      });
+
+      it('before it is gone on with, for which nobody asks for copies again: the copy has it', async () => {
+        const agreed = await allShown();
+        onceBefore(world, isCommit, () => answer(507, 'storage_quota_exceeded'));
+        expect(await upgrade({ agreed, copyNotes: true })).toMatchObject({ state: 'overQuota' });
+        await arrives();
+        expect((await agreeing(more => upgrade({ agreed: [...agreed, ...more] }))).outcome).toMatchObject(done);
+        expect(await inCopy()).toEqual([1, 'late']);
+      });
+    });
+
+    it('still shows what stays behind by its title after the notes password was changed', async () => {
+      const before = shownBy(await upgrade());
+      await changePassword(PASSWORD, OTHER_PASSWORD);
+      const after = await upgrade({ password: OTHER_PASSWORD });
+      expect(shownBy(after)).toEqual(before);
+      expect(after.state === 'needsAgreement' && after.items.find(({ name }) => name === 'note:my-note')).toMatchObject({ title: 'Kept' });
+    });
+
     describe('keeps a copy of a note that is then changed elsewhere', () => {
       let first: string;
       const contents = async (id: string) => (await noteService.getNote(id))?.content;
@@ -1173,6 +1225,26 @@ describe('the person', () => {
     await expectMoved(world);
   });
 
+  it('stops it during the sync before it: nothing is begun, and it isn\'t said before that sync has ended', async () => {
+    const person = new AbortController();
+    let hasEnded = false;
+    const outcome = await upgrade({
+      signal: person.signal,
+      sync: async () => { person.abort(); await new Promise(resolve => { setTimeout(resolve); }); hasEnded = true; },
+    });
+    expect([outcome, hasEnded]).toEqual([{ state: 'stopped', reason: 'cancelled' }, true]);
+    expect(count(world, isStart)).toBe(0);
+  });
+
+  it('can\'t stop the joining after it: that ends, and the account is said to have moved', async () => {
+    world.old.blobs.delete(ID(44));
+    const person = new AbortController();
+    onceBefore(world, ({ method, path }) => method === 'POST' && path === '/api/v2/sync/pull' && count(world, isCommit) > 0, () => { person.abort(); });
+    expect(await upgrade({ signal: person.signal })).toMatchObject(done);
+    expect(person.signal.aborted).toBe(true);
+    expect(await syncRepository.isJoined()).toBe(true);
+  });
+
   it('can\'t stop a commit that is on its way: what came of it is found out', async () => {
     const person = new AbortController();
     world.old.blobs.delete(ID(44)); // nothing names it, so the first commit would be refused
@@ -1218,6 +1290,10 @@ describe('the person', () => {
     it.each<[string, boolean, (request: FakeRequest) => Response | undefined, object]>([
       ['and the next is refused, as the device isn\'t let in any more', true, () => answer(403), { state: 'stopped', reason: 'disabled' }],
       ['and the next is refused, as it was switched off', true, () => answer(403, 'sealed_sync_off'), { state: 'switchedOff' }],
+      ['and then there is no room', true, () => answer(507, 'storage_quota_exceeded'), { state: 'overQuota' }],
+      ['and then this device is taken off the account', true, () => answer(401), { state: 'stopped' }],
+      ['and the next is refused as nonsense', true, () => answer(400), { state: 'stopped' }],
+      ['and then nothing is found', true, () => answer(404), { state: 'stopped' }],
       ['and the next is refused, though the vault says that it was made', true, request => isCommit(request) ? answer(403) : undefined, { state: 'done' }],
       ['and it wasn\'t made, as far as the vault says', false, request => isCommit(request) ? answer(403) : undefined, { state: 'stopped', reason: 'disabled' }],
     ])('if an answer to the commit was lost %s', async (_what, isMade, then, outcome) => {

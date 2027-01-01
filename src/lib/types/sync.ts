@@ -195,6 +195,8 @@ export interface MoveItem {
   copiedAs?: string;
   /** Its title and date under this vault's key, for what can't be converted. Of a file, its name */
   about?: string;
+  /** Files that copies of this note name and that the server didn't have: under which id it has them, and which note is to get them as what */
+  copyLacks?: { from: string; to: string; noteId: string }[];
 }
 
 /** `badId`: one that isn't allowed in a sealed account. `refused`: the server doesn't take it, and doesn't say why */

@@ -644,6 +644,7 @@ async function carryOut(run: Moving): Promise<Result> {
         case 'copy_incomplete':
           refusedAgain('copyIncomplete');
           if (error.details.absent) await sendAbsent(run, error.details.absent);
+    await fetchLateFiles(run, copy.rows);
           break;
         case 'too_large':
           throw left.length > 0 ? stopped('tooMuchLeft') : error;
@@ -784,12 +785,12 @@ async function sendItems(run: Moving, items: SourceItem[], before: ReadonlyMap<R
   const sources = new Map(items.map(item => [rowName(item.kind, item.id), item]));
   const cannot = async (name: RowName, { reason, field }: Trouble, more: Partial<MoveItem> = {}) => {
     const { noteId, isGone, about, entry } = sources.get(name)!;
-    const { state, hasEarlier, copiedTo, copiedFrom, copiedAs } = before.get(name) ?? {} as Partial<MoveItem>;
+    const { state, hasEarlier, copiedTo, copiedFrom, copiedAs, copyLacks } = before.get(name) ?? {} as Partial<MoveItem>;
     const told = await aboutRow(await about());
     settled.set(name, {
       state: 'cannotConvert', reason, entry: await entry(), ...(field !== undefined && { field }), ...(noteId !== undefined && { noteId }), ...(isGone && { gone: true }),
       ...((state === 'taken' || hasEarlier) && { hasEarlier: true }), ...(told && { about: told }),
-      ...(copiedTo !== undefined && { copiedTo, copiedFrom, copiedAs }), ...more,
+      ...(copiedTo !== undefined && { copiedTo, copiedFrom, copiedAs }), ...(copyLacks && { copyLacks }), ...more,
     });
   };
 
@@ -806,7 +807,7 @@ async function sendItems(run: Moving, items: SourceItem[], before: ReadonlyMap<R
       const name = rowName(kind, id);
       if (!settled.has(name)) run.progress.sent++;
       settled.set(name, {
-        state: 'taken', rev, size: countedSize({ kind, id, noteId, rev, gone, ...rest }), ...(noteId !== null && { noteId }), ...(gone && { gone }),
+        state: 'taken', rev, size: countedSize({ kind, id, noteId, rev, gone, ...rest }), ...(noteId !== null && { noteId }), ...(gone && { gone }), ...(copyLacks && { copyLacks }),
       });
     }
     tell(run);
@@ -835,6 +836,7 @@ async function sendShortened(item: SealedItem, send: (some: SealedItem[]) => Pro
   const refusal = await refusalWith(0);
   if (refusal) return refusal;
   for (let [taken, refused] = [0, Math.min(item.ancestors.length, MAX_ANCESTORS + 1)]; taken + 1 < refused;) {
+      const { copyLacks } = before.get(name) ?? {};
     const middle = Math.floor((taken + refused) / 2);
     if (await refusalWith(middle)) refused = middle;
     else taken = middle;
@@ -1130,9 +1132,30 @@ async function keepCopy(run: Moving, source: SourceItem, versions: SourceItem[])
     }));
     const files = new Map([copy, ...history.map(version => version.copy)].flatMap(each => each.files.map(({ from, to }) => [to, from])));
     const fetched: string[] = [];
-    for (const [to, from] of files) if (await keepFile(run, from, to)) fetched.push(to);
+    const lacks: { from: string; to: string; noteId: string }[] = [];
+    for (const [to, from] of files) {
+      if (await keepFile(run, from, to)) fetched.push(to);
+      else lacks.push({ from, to, noteId: body.id });
+    }
 
     isKept = await writeTogether([STORES.NOTES, STORES.NOTE_VERSIONS, STORES.DELETIONS, STORES.ATTACHMENTS, STORES.SEALED_MOVE], async tx => {
+/**
+ * A file can get to the server after its note was copied. It goes up under its own id, which the copy
+ * doesn't name, so the copy gets it before the commit: afterwards nobody can ask for it any more.
+ */
+async function fetchLateFiles(run: Moving, rows: ReadonlyMap<RowName, MoveItem>): Promise<void> {
+  for (const [name, row] of rows) {
+    if (!row.copyLacks) continue;
+    const copyLacks: typeof row.copyLacks = [];
+    for (const lack of row.copyLacks) {
+      if (await getDB().getKey(STORES.NOTES, lack.noteId) === undefined) continue; // the person has deleted the copy
+      const isAbsent = rows.get(rowName('file', lack.from))?.state === 'absent'; // as the server has just said
+      if (isAbsent || !await keepFile(run, lack.from, lack.to)) copyLacks.push(lack);
+    }
+    if (copyLacks.length < row.copyLacks.length) await settleRows(run.pending.wrappedPendingKey, new Map([[name, { ...row, copyLacks }]]));
+  }
+}
+
       // Nothing names them until now, so they can have been cleared away
       const stored = await Promise.all(fetched.map(file => tx.objectStore(STORES.ATTACHMENTS).getKey(file)));
       if (stored.some(key => key === undefined)) return false;
@@ -1145,7 +1168,11 @@ async function keepCopy(run: Moving, source: SourceItem, versions: SourceItem[])
       const rows = tx.objectStore(STORES.SEALED_MOVE);
       for (const each of [name, ...history.map(version => version.name)]) {
         const row = await rows.get(moveItemKey(...partsOf(each))) as MoveItem | undefined;
-        if (row) await putRow(tx, each, { ...row, copiedTo: body.id, ...(each === name && !isCurrent && { copiedFrom: entry, copiedAs: markOf(note) }) });
+        if (!row) continue;
+        const copyLacks = each === name ? [...(row.copyLacks ?? []).filter(({ noteId }) => noteId !== body.id), ...lacks] : [];
+        await putRow(tx, each, {
+          ...row, copiedTo: body.id, ...(each === name && !isCurrent && { copiedFrom: entry, copiedAs: markOf(note) }), ...(copyLacks.length > 0 && { copyLacks }),
+        });
       }
       return true;
     });
