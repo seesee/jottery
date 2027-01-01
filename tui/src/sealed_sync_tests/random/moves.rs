@@ -93,6 +93,9 @@ impl Household {
     /// The account stays under the password that somebody last named for it. A vault that gets another takes
     /// it along if that was the same one, or if the device is in the account by then, whatever it had.
     pub fn look_at_password(&self, home: &Home, named: Option<String>) {
+        if self.is_another_at_work(home) {
+            return;
+        }
         let (now, _) = self.read_password();
         let named = named.unwrap_or_else(|| self.account_password.borrow().clone());
         let changed_for = home.named.borrow_mut().changed_for.take();
@@ -136,11 +139,14 @@ impl Household {
         }
     }
 
+    /// Then it can have given the account a new password that isn't noted yet. It is looked at when that one is done
+    fn is_another_at_work(&self, home: &Home) -> bool {
+        self.homes().iter().any(|other| !std::ptr::eq(&**other, home) && other.is_syncing.get())
+    }
+
     /// By the password that the account has now
     pub fn join_by_password(&self, home: &Home) -> JoinResult {
-        // While another device is at work, it can have given the account a new one that nobody here has noted yet
-        let is_noted = !self.homes().iter().any(|other| !std::ptr::eq(&**other, home) && other.is_syncing.get());
-        let password = if is_noted { self.account_password.borrow().clone() } else { self.read_password().0 };
+        let password = if self.is_another_at_work(home) { self.read_password().0 } else { self.account_password.borrow().clone() };
         joiner(&home.device, |joiner| join(joiner, Some(&password), &mut |_, _| {}))
     }
 
