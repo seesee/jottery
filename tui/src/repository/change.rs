@@ -467,9 +467,13 @@ impl NoteRepository<'_> {
         Ok(())
     }
 
+    /// When a note in the bin last changed, which is when it went in there or later. A server refuses a
+    /// deletion that is a moment older than that, and then the note is back.
     fn binned_at(&self, id: &str) -> Result<Option<DateTime<Utc>>> {
-        let at: Option<String> = self.conn.query_row("SELECT deleted_at FROM notes WHERE id = ?1", params![id], |row| row.get(0))?;
-        Ok(at.and_then(|at| DateTime::parse_from_rfc3339(&at).ok()).map(|at| at.to_utc()))
+        let dates: [Option<String>; 2] = self.conn.query_row("SELECT deleted_at, modified_at FROM notes WHERE id = ?1", params![id], |row| {
+            Ok([row.get(0)?, row.get(1)?])
+        })?;
+        Ok(dates.into_iter().flatten().filter_map(|at| DateTime::parse_from_rfc3339(&at).ok()).map(|at| at.to_utc()).max())
     }
 
     /// Keep what the held deletions named, and push those notes back to the server. An

@@ -71,6 +71,51 @@ fn a_note_that_another_device_took_out_of_the_bin_outlives_the_clearing_of_it_he
     }
 }
 
+/// The server refuses a deletion that is older than the note's last change, and the note would be back in the
+/// bin for another 30 days. Clients write times of their own kinds, and a note can change in the bin.
+#[test]
+fn a_bin_that_is_cleared_dates_a_deletion_at_or_after_the_last_change_of_its_note() {
+    let day = (Utc::now() - Duration::days(31)).date_naive();
+    let at = |time: &str| format!("{day}T{time}");
+    let cases = [
+        ("binned by the web app, which cuts to milliseconds", at("10:00:00.123Z"), at("10:00:00.123456Z"), true),
+        ("binned to the nanosecond", at("10:00:00.123456789Z"), at("10:00:00.123456789Z"), true),
+        ("changed in the bin", at("10:00:00Z"), at("11:30:00.5+00:00"), true),
+        ("in another zone", at("10:00:00+00:00"), at("12:00:00.000001+02:00"), true),
+        ("by a clock that is ahead", at("10:00:00Z"), (Utc::now() + Duration::days(3)).to_rfc3339(), false),
+    ];
+    for is_joined in [false, true] {
+        for (name, binned_at, changed_at, is_after) in &cases {
+            let device = if is_joined { Account::in_generation(&FakeServer::new(), 2).device() } else { OldWorld::new().device };
+            device.write(&id(1), "groceries");
+            device.bin(&id(1));
+            device.conn().execute("UPDATE notes SET deleted_at = ?1, modified_at = ?2", [binned_at, changed_at]).unwrap();
+            assert_eq!(clear_the_bin(&device), 1, "{name}");
+            let now = Utc::now();
+            let dated: String = device.conn().query_row("SELECT deleted_at FROM note_deletions WHERE id = ?1", [id(1)], |row| row.get(0)).unwrap();
+            let [dated, changed_at] = [&dated, changed_at].map(|time| chrono::DateTime::parse_from_rfc3339(time).unwrap().to_utc());
+            assert!(dated <= now, "{name}, joined: {is_joined}");
+            assert_eq!(dated >= changed_at, *is_after, "{name}, joined: {is_joined}");
+        }
+    }
+}
+
+#[test]
+fn a_note_that_the_web_app_binned_is_gone_from_the_server_once_the_bin_is_cleared() {
+    let world = OldWorld::new();
+    let day = (Utc::now() - Duration::days(31)).date_naive();
+    world.there("note", &id(1), "groceries", json!({
+        "deleted": true, "deletedAt": format!("{day}T10:00:00.123Z"), "modifiedAt": format!("{day}T10:00:00.123456Z"),
+    }));
+    sync_old(&world.device);
+    // What came in the bin counts its days from then, here as 31 days ago
+    world.device.conn().execute("UPDATE notes SET remote_deleted_at = NULL, deleted_at = ?1", [format!("{day}T10:00:00.123Z")]).unwrap();
+    assert_eq!(clear_the_bin(&world.device), 1);
+    sync_old(&world.device);
+    sync_old(&world.device);
+    assert!(world.device.find(&id(1)).is_none());
+}
+
 /// Whoever empties the bin means what is in it now.
 #[test]
 fn a_bin_that_is_emptied_by_hand_dates_it_now() {
