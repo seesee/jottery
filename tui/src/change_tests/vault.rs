@@ -141,7 +141,7 @@ impl Vault {
     pub fn join(&self, generation: u64) -> SyncKeys {
         let sync_key = generate_sync_key();
         let keys = SyncKeys::derive(&sync_key);
-        SealedSyncRepository::new(self.conn()).join(&sync_key, generation, keys.key_id(), &self.key).unwrap();
+        SealedSyncRepository::new(self.conn()).join(&sync_key, generation, keys.key_id(), None, &self.key).unwrap();
         keys
     }
 

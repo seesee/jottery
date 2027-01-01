@@ -2106,7 +2106,7 @@ mod tests {
         add_full_note(&db, &key);
         let sync_key = generate_sync_key();
         let sealed = SealedSyncRepository::new(db.connection());
-        sealed.join(&sync_key, 1, SyncKeys::derive(&sync_key).key_id(), &key).unwrap();
+        sealed.join(&sync_key, 1, SyncKeys::derive(&sync_key).key_id(), None, &key).unwrap();
         (db, key, password, sync_key)
     }
 

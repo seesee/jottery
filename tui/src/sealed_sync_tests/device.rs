@@ -274,7 +274,8 @@ impl Device {
     }
 
     pub fn join(&self, account: &Account) {
-        crate::sealed_sync::join_account(self.conn(), &account.sync_key, self.account.generation, account.keys.key_id(), &self.key).unwrap();
+        let key = crate::sealed_vault::AccountKey::of(account.sync_key().into(), self.account.generation, None);
+        crate::sealed_sync::join_account(self.conn(), &key, &self.key).unwrap();
     }
 
     pub fn conn(&self) -> &Connection {

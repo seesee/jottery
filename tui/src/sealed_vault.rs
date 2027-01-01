@@ -48,6 +48,16 @@ pub struct AccountKey {
     pub sync_key: Zeroizing<[u8; 32]>,
     pub generation: u64,
     pub key_id: String,
+    /// The server's time of the wrapped key that it is from
+    pub key_updated_at: Option<String>,
+}
+
+impl AccountKey {
+    #[allow(dead_code)] // The same
+    pub fn of(sync_key: Zeroizing<[u8; 32]>, generation: u64, key_updated_at: Option<String>) -> Self {
+        let key_id = SyncKeys::derive(&sync_key).key_id().to_string();
+        Self { sync_key, generation, key_id, key_updated_at }
+    }
 }
 
 impl std::fmt::Debug for AccountKey {
@@ -72,6 +82,8 @@ pub enum KeySent {
     /// It wasn't owed any
     Nothing,
     Stored,
+    /// It's still to be sent, as it kept changing here or there
+    StillOwed,
     /// Another device has wrapped the key since, so the server has that one's password
     PasswordElsewhere,
     /// The account isn't what this device joined any more
@@ -92,6 +104,15 @@ pub fn reason_to_stop(situation: Situation) -> Option<StopReason> {
 }
 
 // ---------------------------------------------------------------- The wrapped key
+
+/// Open a wrapped key, which has to hold the key that the vault names.
+fn open_wrapped(wrapped_key: &str, password: &str, user_id: &str, vault: &VaultRef) -> Result<Zeroizing<[u8; 32]>, SealedDataError> {
+    let sync_key = unwrap_sync_key(wrapped_key, password, user_id, vault.generation)?;
+    if SyncKeys::derive(&sync_key).key_id() != vault.key_id {
+        return Err(SealedDataError::Unreadable);
+    }
+    Ok(sync_key)
+}
 
 /// Which wrapped key a new one is to take the place of
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,6 +236,7 @@ impl<'a> AccountVault<'a> {
     /// The time of the wrapped key is remembered, and that the account has been sealed. The
     /// generation isn't: one wrong reply would have every later sync refused.
     pub fn read_situation(&self) -> Result<Reading> {
+        let before = self.read(|| self.sealed().key_updated_at())?;
         let vault = match self.client.vault() {
             Ok(vault) => Some(vault),
             Err(SealedSyncError::OldServer) => None,
@@ -235,27 +257,27 @@ impl<'a> AccountVault<'a> {
             })
         })?;
         if let Some(vault) = &vault {
-            self.remember(vault, &device)?;
+            self.remember(vault, &device, before.as_deref())?;
         }
         Ok(Reading { situation: situation(vault.as_ref(), &device), vault })
     }
 
     /// Most syncs find what the last one did, and store nothing.
-    fn remember(&self, vault: &Vault, device: &DeviceState) -> Result<()> {
+    fn remember(&self, vault: &Vault, device: &DeviceState, before: Option<&str>) -> Result<()> {
         let VaultState::Ready(key) = &vault.state else {
             return Ok(());
         };
         let sealed = self.sealed();
         let named = VaultRef { generation: vault.generation, key_id: key.key_id.clone() };
         let is_own = device.generation == Some(named.generation) && device.key_id.as_ref() == Some(&named.key_id);
-        let is_new_time = is_own && self.read(|| sealed.key_updated_at())?.as_ref() != Some(&key.updated_at);
+        let is_new_time = is_own && before != Some(key.updated_at.as_str());
         let is_first_seen = device.highest_generation == 0;
         if !is_new_time && !is_first_seen {
             return Ok(());
         }
         self.store(|| {
             self.see_generation(1)?;
-            sealed.set_key_updated_at(&named, &key.updated_at)
+            sealed.set_key_updated_at(&named, before, &key.updated_at)
         })
     }
 
@@ -280,12 +302,10 @@ impl<'a> AccountVault<'a> {
             return Err(SealedDataError::UnsupportedKey.into());
         };
         let user_id = self.read(|| self.user_id())?;
-        let sync_key = unwrap_sync_key(&key.wrapped_key, password, &user_id, vault.generation)?;
-        if SyncKeys::derive(&sync_key).key_id() != key.key_id {
-            return Err(SealedDataError::Unreadable.into());
-        }
+        let named = VaultRef { generation: vault.generation, key_id: key.key_id.clone() };
+        let sync_key = open_wrapped(&key.wrapped_key, password, &user_id, &named)?;
         self.store(|| self.see_generation(vault.generation))?;
-        Ok(AccountKey { sync_key, generation: vault.generation, key_id: key.key_id.clone() })
+        Ok(AccountKey::of(sync_key, vault.generation, Some(key.updated_at.clone())))
     }
 
     // ------------------------------------------------------------ The first key
@@ -297,7 +317,7 @@ impl<'a> AccountVault<'a> {
     pub fn put_first_key(&self, password: &str) -> Result<FirstKey> {
         let reading = self.read_situation()?;
         let Some(generation) = self.read(|| self.first_generation(&reading))? else {
-            return self.own_or_not(reading);
+            return self.own_key_or_not(reading, password);
         };
         let pending = self.store(|| {
             let (sealed, user_id) = (self.sealed(), self.user_id()?);
@@ -312,9 +332,9 @@ impl<'a> AccountVault<'a> {
         let wrapped = wrap_sync_key(&pending.sync_key, password, &pending.user_id, generation)?;
 
         match self.client.put_key(&vault, &wrapped, KeyCondition::First) {
-            Ok(_) => {
+            Ok(at) => {
                 self.store(|| self.see_generation(generation))?;
-                Ok(FirstKey::Stored(AccountKey { sync_key: pending.sync_key, generation, key_id: vault.key_id }))
+                Ok(FirstKey::Stored(AccountKey::of(pending.sync_key, generation, Some(at))))
             }
             Err(error) => {
                 let is_taken = matches!(error, SealedSyncError::KeyChanged | SealedSyncError::VaultChanged);
@@ -327,7 +347,7 @@ impl<'a> AccountVault<'a> {
                 if matches!(&reading.vault, Some(vault) if vault.state == VaultState::Empty) {
                     return Err(error.into());
                 }
-                self.own_or_not(reading)
+                self.own_key_or_not(reading, password)
             }
         }
     }
@@ -343,23 +363,37 @@ impl<'a> AccountVault<'a> {
         Ok(Some(generation))
     }
 
-    /// The account has a key: this device's own, sent before, or another's.
-    fn own_or_not(&self, reading: Reading) -> Result<FirstKey> {
-        let (Situation::Committed, Some(generation)) = (reading.situation, reading.vault.as_ref().map(|vault| vault.generation)) else {
-            // A first key that isn't the account's by now never will be. A move has a record of its own
-            self.store(|| match self.sealed().pending_key(&self.user_id()?, self.local_key)? {
-                Some(pending) if pending.purpose == KeyPurpose::First => self.sealed().forget_pending_key(),
-                _ => Ok(()),
-            })?;
-            return Ok(FirstKey::NotEmpty(reading));
-        };
-        let pending = self.read(|| self.sealed().pending_key(&self.user_id()?, self.local_key))?.context("The pending key is gone")?;
-        if pending.generation != generation {
-            return Err(SealedSyncError::UnreadableReply.into()); // It was never sent for that one
+    /// The account has a key: this device's own, sent before, or another's. Its own may have been
+    /// wrapped with a password that has been changed since, so if this one doesn't open what the
+    /// server has, it's wrapped anew.
+    #[allow(dead_code)] // The same, and for a move whose last reply was lost
+    pub fn own_key_or_not(&self, mut reading: Reading, password: &str) -> Result<FirstKey> {
+        for _ in 0..KEY_WRITE_ATTEMPTS {
+            let (Situation::Committed, Some(Vault { state: VaultState::Ready(key), generation, .. })) = (reading.situation, &reading.vault) else {
+                // A first key that isn't the account's by now never will be. A move has a record of its own
+                self.store(|| match self.sealed().pending_key(&self.user_id()?, self.local_key)? {
+                    Some(pending) if pending.purpose == KeyPurpose::First => self.sealed().forget_pending_key(),
+                    _ => Ok(()),
+                })?;
+                return Ok(FirstKey::NotEmpty(reading));
+            };
+            let pending = self.read(|| self.sealed().pending_key(&self.user_id()?, self.local_key))?.context("The pending key is gone")?;
+            if pending.generation != *generation {
+                return Err(SealedSyncError::UnreadableReply.into()); // It was never sent for that one
+            }
+            self.store(|| self.see_generation(*generation))?;
+            let vault = VaultRef { generation: *generation, key_id: key.key_id.clone() };
+            if open_wrapped(&key.wrapped_key, password, &pending.user_id, &vault).is_ok() {
+                return Ok(FirstKey::Stored(AccountKey::of(pending.sync_key, *generation, Some(key.updated_at.clone()))));
+            }
+            let wrapped = wrap_sync_key(&pending.sync_key, password, &pending.user_id, *generation)?;
+            match self.client.put_key(&vault, &wrapped, KeyCondition::Unchanged(&key.updated_at)) {
+                Ok(at) => return Ok(FirstKey::Stored(AccountKey::of(pending.sync_key, *generation, Some(at)))),
+                Err(SealedSyncError::KeyChanged | SealedSyncError::VaultChanged) => reading = self.read_situation()?,
+                Err(error) => return Err(error.into()),
+            }
         }
-        self.store(|| self.see_generation(generation))?;
-        let key_id = pending.key_id();
-        Ok(FirstKey::Stored(AccountKey { sync_key: pending.sync_key, generation, key_id }))
+        Err(SealedSyncError::KeyChanged.into())
     }
 
     // ------------------------------------------------------------ Another password
@@ -370,59 +404,71 @@ impl<'a> AccountVault<'a> {
     pub fn rewrap_sync_key(&self, password: &str, over: Over<'_>) -> Result<KeySent> {
         let is_owed = owe_key(self.conn, self.local_key, password, over, || self.require_connection())?;
         anyhow::ensure!(is_owed, "This device hasn't joined the account");
-        self.send_owed_key()
+        self.send_owed_key(Some(password))
     }
 
     /// Send the wrapped key that the server is owed, if there is one. After an error it still is.
-    pub fn send_owed_key(&self) -> Result<KeySent> {
+    /// With the password that it was wrapped with, if that is at hand, it can be told that another
+    /// device has set the same one.
+    pub fn send_owed_key(&self, password: Option<&str>) -> Result<KeySent> {
         let sealed = self.sealed();
         let mut done = KeySent::Nothing;
         for _ in 0..KEY_WRITE_ATTEMPTS {
-            let Some(owed) = self.read(|| sealed.owed_key())? else {
+            let (owed, before) = self.read(|| Ok((sealed.owed_key()?, sealed.key_updated_at()?)))?;
+            let Some(owed) = owed else {
                 return Ok(done);
             };
             let condition = owed.key_updated_at.as_deref().map_or(KeyCondition::Replace, KeyCondition::Unchanged);
             match self.client.put_key(&owed.vault, &owed.wrapped_key, condition) {
                 Ok(at) => {
-                    self.store(|| sealed.settle_owed_key(&owed, &at))?;
+                    self.store(|| sealed.settle_owed_key(&owed, before.as_deref(), &at))?;
                     done = KeySent::Stored;
                 }
-                Err(SealedSyncError::KeyChanged | SealedSyncError::VaultChanged) => match self.after_refusal(&owed)? {
-                    KeySent::Stored => done = KeySent::Stored,
-                    KeySent::Nothing => {}
-                    refused => return Ok(refused),
-                },
+                Err(refusal @ (SealedSyncError::KeyChanged | SealedSyncError::VaultChanged)) => {
+                    match self.after_refusal(&owed, refusal, password)? {
+                        KeySent::Stored => done = KeySent::Stored,
+                        KeySent::StillOwed => {}
+                        refused => return Ok(refused),
+                    }
+                }
                 Err(error) => return Err(error.into()),
             }
         }
-        // It keeps changing on this device. The rest goes with the next sync
-        Ok(done)
+        // The rest goes with the next sync
+        Ok(if self.read(|| sealed.owed_key())?.is_some() { KeySent::StillOwed } else { done })
     }
 
     /// The server didn't take it. That can be because it has it, from a request whose reply was
-    /// lost. `Nothing` if it's to be sent again.
-    fn after_refusal(&self, owed: &OwedKey) -> Result<KeySent> {
+    /// lost. `StillOwed` if it's to be sent again.
+    fn after_refusal(&self, owed: &OwedKey, refusal: SealedSyncError, password: Option<&str>) -> Result<KeySent> {
         let sealed = self.sealed();
         let reading = self.read_situation()?;
-        match (reading.situation, reading.vault.map(|vault| vault.state)) {
-            (Situation::Current, Some(VaultState::Ready(key))) if key.wrapped_key == owed.wrapped_key => {
-                self.store(|| sealed.settle_owed_key(owed, &key.updated_at))?;
-                Ok(KeySent::Stored)
-            }
-            (Situation::Current, Some(VaultState::Ready(key))) if owed.follows(&key.wrapped_key) => {
-                self.store(|| sealed.owe_over_earlier(owed, &key.updated_at))?;
-                Ok(KeySent::Nothing)
-            }
-            (Situation::Current, _) => {
-                self.store(|| sealed.drop_owed_key(owed, true))?;
-                Ok(KeySent::PasswordElsewhere)
-            }
+        let key = match (reading.situation, reading.vault.map(|vault| vault.state)) {
+            (Situation::Current, Some(VaultState::Ready(key))) => key,
             // The server may yet come back to what it was
-            (situation @ (Situation::LowerGeneration | Situation::OldServer), _) => Ok(KeySent::VaultChanged(situation)),
+            (situation @ (Situation::LowerGeneration | Situation::OldServer), _) => return Ok(KeySent::VaultChanged(situation)),
             (situation, _) => {
                 self.store(|| sealed.drop_owed_key(owed, false))?;
-                Ok(KeySent::VaultChanged(situation))
+                return Ok(KeySent::VaultChanged(situation));
             }
+        };
+        if key.wrapped_key == owed.wrapped_key {
+            self.store(|| sealed.settle_owed_key(owed, Some(&key.updated_at), &key.updated_at))?;
+            return Ok(KeySent::Stored);
         }
+        if owed.follows(&key.wrapped_key) || self.read(|| sealed.is_own_wrapped_key(&key.wrapped_key))? {
+            self.store(|| sealed.owe_over_earlier(owed, &key.updated_at))?;
+            return Ok(KeySent::StillOwed);
+        }
+        if refusal == SealedSyncError::VaultChanged {
+            return Ok(KeySent::StillOwed); // It's what this device joined all the same
+        }
+        // What is owed may be from another copy of the program by now, with yet another password
+        let user_id = self.read(|| self.user_id())?;
+        let is_same = password.is_some_and(|password| {
+            [&key.wrapped_key, &owed.wrapped_key].iter().all(|wrapped| open_wrapped(wrapped, password, &user_id, &owed.vault).is_ok())
+        });
+        self.store(|| sealed.drop_owed_key(owed, !is_same))?;
+        Ok(if is_same { KeySent::Stored } else { KeySent::PasswordElsewhere })
     }
 }

@@ -276,7 +276,7 @@ mod tests {
         searches.set_sync_state(&search.id, &state, &vault.old_key).unwrap();
         let sync_key = generate_sync_key();
         let sealed = SealedSyncRepository::new(conn);
-        sealed.join(&sync_key, 1, SyncKeys::derive(&sync_key).key_id(), &vault.old_key).unwrap();
+        sealed.join(&sync_key, 1, SyncKeys::derive(&sync_key).key_id(), None, &vault.old_key).unwrap();
 
         rekey_vault(conn, &CryptoService::new(), &vault.old_key, &vault.new_key).unwrap();
 

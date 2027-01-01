@@ -847,7 +847,7 @@ mod tests {
 
         let sync_key = generate_sync_key();
         SealedSyncRepository::new(app.db.as_ref().unwrap().connection())
-            .join(&sync_key, 1, SyncKeys::derive(&sync_key).key_id(), app.key.as_ref().unwrap())
+            .join(&sync_key, 1, SyncKeys::derive(&sync_key).key_id(), None, app.key.as_ref().unwrap())
             .unwrap();
     }
 

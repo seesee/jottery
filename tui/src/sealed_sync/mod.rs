@@ -25,6 +25,7 @@ use run::{stop_for, Run, SealedOutcome, Start, StopReason, SyncStopped};
 use crate::repository::sealed::{ItemKind, SealedSyncRepository};
 use crate::repository::{atomically, NoteRepository, SavedSearchRepository};
 use crate::sealed_client::SealedSyncError;
+use crate::sealed_vault::AccountKey;
 
 const MAX_ROUNDS: usize = 3;
 
@@ -32,9 +33,9 @@ const MAX_ROUNDS: usize = 3;
 /// server answers it is about another account. Nothing waits for that sync. It ends with
 /// `AlreadySyncing`, and is to be asked for again.
 #[allow(dead_code)] // Only tests join until the user can
-pub fn join_account(conn: &Connection, sync_key: &[u8; 32], generation: u64, key_id: &str, local_key: &[u8; 32]) -> Result<()> {
+pub fn join_account(conn: &Connection, key: &AccountKey, local_key: &[u8; 32]) -> Result<()> {
     let _alone = lock::alone(conn).ok_or_else(|| SyncStopped::from(StopReason::AlreadySyncing))?;
-    SealedSyncRepository::new(conn).join(sync_key, generation, key_id, local_key)
+    SealedSyncRepository::new(conn).join(&key.sync_key, key.generation, &key.key_id, key.key_updated_at.as_deref(), local_key)
 }
 
 /// Sync, and say what came of it. `on_page` hears of each page that is stored, with how many

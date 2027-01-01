@@ -1,5 +1,5 @@
 use super::*;
-use crate::crypto::sealed::{generate_sync_key, SyncKeys};
+use crate::crypto::sealed::generate_sync_key;
 use crate::sealed_sync::join_account;
 use crate::sealed_sync::run::{StopReason, SyncStopped};
 
@@ -10,8 +10,7 @@ fn conn(app: &App) -> &Connection {
 }
 
 fn join(app: &App) -> Result<()> {
-    let sync_key = generate_sync_key();
-    join_account(conn(app), &sync_key, 1, SyncKeys::derive(&sync_key).key_id(), key())
+    join_account(conn(app), &crate::sealed_vault::AccountKey::of(generate_sync_key(), 1, None), key())
 }
 
 fn is_told_that_a_sync_runs(joining: Result<()>) -> bool {

@@ -143,13 +143,21 @@ impl SealedSyncRepository<'_> {
         Ok(at.flatten())
     }
 
-    /// Remember it, if it's of the key that this device holds.
-    pub fn set_key_updated_at(&self, vault: &VaultRef, at: &str) -> Result<()> {
+    /// Remember it, if it's of the key that this device holds. `before` is what was stored when the
+    /// server was asked: if that has changed since, the answer is late and may be the older one.
+    pub fn set_key_updated_at(&self, vault: &VaultRef, before: Option<&str>, at: &str) -> Result<()> {
         self.conn.execute(
-            "UPDATE sealed_sync SET key_updated_at = ?1 WHERE generation = ?2 AND key_id = ?3",
-            params![at, i64::try_from(vault.generation)?, vault.key_id],
+            "UPDATE sealed_sync SET key_updated_at = ?1 WHERE generation = ?2 AND key_id = ?3 AND key_updated_at IS ?4",
+            params![at, i64::try_from(vault.generation)?, vault.key_id, before],
         )?;
         Ok(())
+    }
+
+    /// Whether the server's wrapped key is the last one that it took from this device.
+    pub fn is_own_wrapped_key(&self, wrapped_key: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sealed_sync WHERE key_taken = ?1)", params![hash_of(wrapped_key)], |row| row.get(0),
+        )?)
     }
 
     /// Store what the server is to hold from now on, in place of what it was owed before.
@@ -182,13 +190,17 @@ impl SealedSyncRepository<'_> {
             .optional()?)
     }
 
-    /// The server holds this wrapped key, since `at`. One that has come to be owed meanwhile goes
-    /// over it.
-    pub fn settle_owed_key(&self, held: &OwedKey, at: &str) -> Result<()> {
-        self.set_key_updated_at(&held.vault, at)?;
-        self.conn.execute("DELETE FROM owed_key WHERE wrapped_key = ?1", params![held.wrapped_key])?;
-        self.conn.execute("UPDATE owed_key SET key_updated_at = ?1", params![at])?;
-        self.conn.execute("UPDATE sealed_sync SET password_elsewhere = 0", [])?;
+    /// The server took this wrapped key, and holds it since `at`. One that has come to be owed
+    /// meanwhile goes over it. `before` is the time that was stored when it was sent: if another
+    /// answer came first, no older one is put back.
+    pub fn settle_owed_key(&self, taken: &OwedKey, before: Option<&str>, at: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE sealed_sync SET key_updated_at = ?1, key_taken = ?2, password_elsewhere = 0
+             WHERE generation = ?3 AND key_id = ?4 AND (key_updated_at IS ?5 OR key_updated_at = ?1)",
+            params![at, hash_of(&taken.wrapped_key), i64::try_from(taken.vault.generation)?, taken.vault.key_id, before],
+        )?;
+        self.conn.execute("DELETE FROM owed_key WHERE wrapped_key = ?1", params![taken.wrapped_key])?;
+        self.conn.execute("UPDATE owed_key SET key_updated_at = ?1 WHERE key_updated_at IS ?2", params![at, taken.key_updated_at])?;
         Ok(())
     }
 

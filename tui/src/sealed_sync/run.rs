@@ -379,11 +379,11 @@ impl<'a> Run<'a> {
     /// Send what a change of password still owes the server. That another device was quicker is
     /// recorded, for the user to be told.
     pub fn send_owed_key(&self) -> Result<()> {
-        match self.account().send_owed_key()? {
+        match self.account().send_owed_key(None)? {
             KeySent::VaultChanged(situation) => {
                 Err(SyncStopped::from(reason_to_stop(situation).unwrap_or(StopReason::Moving)).into())
             }
-            KeySent::Nothing | KeySent::Stored | KeySent::PasswordElsewhere => Ok(()),
+            KeySent::Nothing | KeySent::Stored | KeySent::StillOwed | KeySent::PasswordElsewhere => Ok(()),
         }
     }
 

@@ -9,11 +9,14 @@ ALTER TABLE saved_searches ADD COLUMN sent_date TEXT;
 
 -- key_updated_at: the server's time of the wrapped key, as it last gave it. Opaque.
 --
+-- key_taken: a hash of the last wrapped key that the server took from this device.
+--
 -- joining: how far joining has got: 'prepare', 'pull' or 'compare', and none once it's done.
 --
 -- password_elsewhere: another device changed the password that the wrapped key opens with, so
 -- this one's change wasn't sent. It's there until the user has been told.
 ALTER TABLE sealed_sync ADD COLUMN key_updated_at TEXT;
+ALTER TABLE sealed_sync ADD COLUMN key_taken TEXT;
 ALTER TABLE sealed_sync ADD COLUMN joining TEXT;
 ALTER TABLE sealed_sync ADD COLUMN password_elsewhere INTEGER NOT NULL DEFAULT 0;
 

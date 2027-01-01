@@ -4141,7 +4141,7 @@ mod tests {
             let conn = app.db.as_ref().unwrap().connection();
             let sync_key = crate::crypto::sealed::generate_sync_key();
             let keys = crate::crypto::sealed::SyncKeys::derive(&sync_key);
-            crate::sealed_sync::join_account(conn, &sync_key, 1, keys.key_id(), key()).unwrap();
+            crate::sealed_sync::join_account(conn, &crate::sealed_vault::AccountKey::of(sync_key, 1, None), key()).unwrap();
             let of_date = |kind, id: &str| keys.legacy_token(kind, id, &crate::sealed_body::token_date(date)).unwrap();
             let (notes, searches) = (NoteRepository::new(conn), SavedSearchRepository::new(conn));
             let items = crate::sealed_items::SealedItems::new(key(), &keys);

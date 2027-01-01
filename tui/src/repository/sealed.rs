@@ -214,8 +214,12 @@ impl<'a> SealedSyncRepository<'a> {
     /// No version or file counts as sent any more, as none has been sent under this key. A pending
     /// key has either become this one or lost its purpose.
     ///
+    /// `key_updated_at` is the time of the wrapped key that it came from, if that is known.
+    ///
     /// Only for `sealed_sync::join_account`, which makes sure that no sync runs.
-    pub fn join(&self, sync_key: &[u8; 32], generation: u64, key_id: &str, local_key: &[u8; 32]) -> Result<()> {
+    pub fn join(
+        &self, sync_key: &[u8; 32], generation: u64, key_id: &str, key_updated_at: Option<&str>, local_key: &[u8; 32],
+    ) -> Result<()> {
         if SyncKeys::derive(sync_key).key_id() != key_id {
             bail!("The key id isn't that of the sync key");
         }
@@ -223,8 +227,8 @@ impl<'a> SealedSyncRepository<'a> {
 
         atomically(self.conn, || {
             self.conn.execute(
-                "INSERT OR REPLACE INTO sealed_sync (id, sync_key, generation, key_id) VALUES (1, ?1, ?2, ?3)",
-                params![stored, i64::try_from(generation)?, key_id],
+                "INSERT OR REPLACE INTO sealed_sync (id, sync_key, generation, key_id, key_updated_at) VALUES (1, ?1, ?2, ?3, ?4)",
+                params![stored, i64::try_from(generation)?, key_id, key_updated_at],
             )?;
             self.forget_keys()?;
             if let Some(user_id) = self.user_id()? {
@@ -587,7 +591,7 @@ mod tests {
     fn join(repo: &SealedSyncRepository<'_>, local_key: &[u8; 32]) -> Zeroizing<[u8; 32]> {
         let sync_key = generate_sync_key();
         let key_id = SyncKeys::derive(&sync_key).key_id().to_string();
-        repo.join(&sync_key, GENERATION, &key_id, local_key).unwrap();
+        repo.join(&sync_key, GENERATION, &key_id, None, local_key).unwrap();
         sync_key
     }
 
@@ -676,7 +680,7 @@ mod tests {
         let (db, key) = database();
         let repo = SealedSyncRepository::new(db.connection());
 
-        assert!(repo.join(&generate_sync_key(), GENERATION, "another", &key).is_err());
+        assert!(repo.join(&generate_sync_key(), GENERATION, "another", None, &key).is_err());
 
         assert!(!repo.is_joined().unwrap());
     }

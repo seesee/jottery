@@ -98,7 +98,7 @@ fn a_device_that_leaves_or_joins_another_during_a_sync_stores_nothing_more_of_it
             let sealed = crate::repository::sealed::SealedSyncRepository::new(vault.conn());
             sealed.leave().unwrap();
             if joins {
-                sealed.join(&sync_key, 1, &key_id, &vault.key).unwrap();
+                sealed.join(&sync_key, 1, &key_id, None, &vault.key).unwrap();
             }
         });
         let outcome = device.try_sync();

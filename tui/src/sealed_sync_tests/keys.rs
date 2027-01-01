@@ -80,7 +80,7 @@ fn wrap_for(account: &Account, password: &str, generation: u64) {
 }
 
 fn join(device: &Device, key: &AccountKey) {
-    crate::sealed_sync::join_account(device.conn(), &key.sync_key, key.generation, &key.key_id, &device.key).unwrap();
+    crate::sealed_sync::join_account(device.conn(), key, &device.key).unwrap();
 }
 
 /// Whether the wrapped key on the server opens with a password, to the account's key
@@ -292,10 +292,10 @@ fn only_the_time_of_the_key_that_the_device_holds_is_kept() {
         crate::sealed_client::VaultRef { generation: 3, ..held.clone() },
         crate::sealed_client::VaultRef { key_id: super::server::KEY_ID.to_string(), ..held.clone() },
     ] {
-        device.sealed().set_key_updated_at(&other, "another").unwrap();
+        device.sealed().set_key_updated_at(&other, time.as_deref(), "another").unwrap();
         assert_eq!(device.sealed().key_updated_at().unwrap(), time);
     }
-    device.sealed().set_key_updated_at(&held, "another").unwrap();
+    device.sealed().set_key_updated_at(&held, time.as_deref(), "another").unwrap();
     assert_eq!(device.sealed().key_updated_at().unwrap().as_deref(), Some("another"));
 }
 
@@ -379,6 +379,54 @@ fn a_first_key_whose_reply_is_lost_is_found_again() {
         let sent = server.seen().iter().filter(|seen| is_key(seen)).count();
         assert_eq!(sent, !arrives as usize);
     }
+}
+
+/// That the key there is this device's own doesn't say that the password of now opens it.
+#[test]
+fn a_first_key_whose_reply_is_lost_ends_with_the_password_of_now() {
+    let server = FakeServer::new();
+    let device = apart(server.empty_account());
+    let (before, now) = (made_up(), made_up());
+    // It arrives, and nothing is heard of it
+    let is_cut = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cut = is_cut.clone();
+    server.after(move |seen, answer| {
+        if seen.is("PUT vault/key") {
+            cut.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        if cut.load(std::sync::atomic::Ordering::SeqCst) { Answer::lost() } else { answer }
+    });
+    assert!(vault_of(&device).put_first_key(&before).is_err());
+    server.behave();
+    server.seen();
+    let time = server.vault(&device.account, |vault| vault.key_updated_at());
+
+    // Nor is anything lost if the reply to the second wrapping is
+    server.after(|seen, answer| if seen.is("PUT vault/key") { Answer::lost() } else { answer });
+    assert!(vault_of(&device).put_first_key(&now).is_err());
+    server.behave();
+    let key = stored(vault_of(&device).put_first_key(&now).unwrap());
+    let [sent] = &server.seen().into_iter().filter(|seen| seen.is("PUT vault/key")).collect::<Vec<_>>()[..] else { panic!("one is enough") };
+    assert_eq!((sent.json()["replace"].as_bool(), &sent.if_match), (None, &Some(time)));
+    let (wrapped, time) = server.vault(&device.account, |vault| (vault.wrapped_key.clone(), vault.key_updated_at()));
+    assert_eq!(unwrap_sync_key(&wrapped, &now, &device.account.user_id, 1).unwrap(), key.sync_key);
+    assert_eq!(key.key_updated_at, Some(time));
+}
+
+/// So that a change of password before the first sync goes over that wrapped key and no other.
+#[test]
+fn joining_takes_the_time_of_the_wrapped_key() {
+    let server = FakeServer::new();
+    let device = apart(server.empty_account());
+    let (first, second, third) = (made_up(), made_up(), made_up());
+    join(&device, &stored(vault_of(&device).put_first_key(&first).unwrap()));
+    let other = apart(server.another(&device.account));
+    join(&other, &open(&other, &first).unwrap());
+    server.seen();
+    let time = server.vault(&device.account, |vault| vault.key_updated_at());
+    assert_eq!(change_password(&device, &second), None);
+    assert_eq!(server.seen().iter().map(|seen| (seen.line(), seen.if_match.clone())).collect::<Vec<_>>(), [("PUT vault/key".to_string(), Some(time))]);
+    assert_eq!(change_password(&other, &third), text("envelope.password_changed_elsewhere"));
 }
 
 #[test]
@@ -624,6 +672,121 @@ fn a_key_that_is_owed_goes_with_the_vault_that_it_was_for() {
     assert!(!is_owed(&device));
 }
 
+/// Have another copy of the program change what is stored while the next such request is answered.
+fn meanwhile(device: &Device, server: &FakeServer, line: &'static str, sql: &'static str) {
+    let path = device.vault.borrow().path();
+    let mut is_done = false;
+    server.after(move |seen, answer| {
+        if seen.is(line) && !std::mem::replace(&mut is_done, true) {
+            let db = crate::db::Database::open_another(&path, crate::test_support::database_password()).unwrap();
+            assert!(db.connection().execute(sql, []).unwrap() > 0);
+        }
+        answer
+    });
+}
+
+#[test]
+fn a_late_answer_puts_no_older_time_of_the_key_back() {
+    const NEWER: &str = "UPDATE sealed_sync SET key_updated_at = 'newer', key_taken = 'theirs'";
+    let (account, device) = joined();
+    meanwhile(&device, &account.server, "GET vault", NEWER);
+    assert_eq!(situation(&device), Situation::Current);
+    let known = || device.conn().query_row("SELECT key_updated_at, key_taken FROM sealed_sync", [], |row| {
+        Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?))
+    }).unwrap();
+    let newer = (Some("newer".to_string()), Some("theirs".to_string()));
+    assert_eq!(known(), newer);
+
+    device.sync();
+    meanwhile(&device, &account.server, "PUT vault/key", NEWER);
+    assert_eq!(change_password(&device, &made_up()), None);
+    assert!(!is_owed(&device));
+    assert_eq!(known(), newer);
+
+    // It's the time that is of no use then. Its own text a device still knows
+    account.server.behave();
+    device.sync();
+    assert_eq!(change_password(&device, &made_up()), None);
+    device.conn().execute("UPDATE sealed_sync SET key_updated_at = 'older'", []).unwrap();
+    let password = made_up();
+    assert_eq!(change_password(&device, &password), None);
+    assert!(opens(&account, &password) && !is_owed(&device));
+}
+
+/// What was owed while this was sent goes over what was sent, unless it knows better by then.
+#[test]
+fn a_late_answer_leaves_what_has_come_to_be_owed_since() {
+    for (sql, expected) in [
+        ("UPDATE owed_key SET wrapped_key = 'next'", "write 2"),
+        ("UPDATE owed_key SET wrapped_key = 'next', key_updated_at = 'newer'", "newer"),
+    ] {
+        let (account, device) = joined();
+        device.sync();
+        assert!(owe_key(device.conn(), &device.key, &made_up(), Over::LastSeen, || Ok(())).unwrap());
+        meanwhile(&device, &account.server, "PUT vault/key", sql);
+        let next = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let seen_next = next.clone();
+        account.server.before(move |seen| {
+            let is_next = seen.is("PUT vault/key") && seen.json()["wrappedKey"] == "next";
+            is_next.then(|| {
+                *seen_next.lock().unwrap() = seen.if_match.clone();
+                Answer::lost()
+            })
+        });
+        assert!(vault_of(&device).send_owed_key(None).is_err());
+        assert_eq!(next.lock().unwrap().as_deref(), Some(expected));
+    }
+}
+
+/// A refusal for the vault says nothing of the key, so what is owed stays owed while the vault is
+/// the one that the device joined.
+#[test]
+fn a_key_is_still_owed_to_a_vault_that_has_not_changed_after_all() {
+    let (account, device) = joined();
+    device.sync();
+    let password = made_up();
+    account.server.before(|seen| seen.is("PUT vault/key").then(|| Answer::coded(409, "vault_changed")));
+    assert_eq!(change_password(&device, &password), text("envelope.server_update_pending"));
+    assert!(is_owed(&device) && !device.sealed().is_password_elsewhere().unwrap());
+    let mut is_first = true;
+    account.server.before(move |seen| (seen.is("PUT vault/key") && std::mem::take(&mut is_first)).then(|| Answer::coded(409, "vault_changed")));
+    device.sync();
+    assert!(opens(&account, &password) && !is_owed(&device));
+}
+
+#[test]
+fn two_devices_that_are_set_to_the_same_password_are_in_step() {
+    let (account, device) = joined();
+    device.sync();
+    let password = made_up();
+    wrap_for(&account, &password, 2);
+    let there = account.server.vault(&account.on_server, |vault| vault.wrapped_key.clone());
+    assert_eq!(change_password(&device, &password), None);
+    assert!(!is_owed(&device) && !device.sealed().is_password_elsewhere().unwrap());
+    assert_eq!(account.server.vault(&account.on_server, |vault| vault.wrapped_key.clone()), there);
+    // And it goes on from there
+    account.server.seen();
+    let next = made_up();
+    assert_eq!(change_password(&device, &next), None);
+    assert!(opens(&account, &next) && key_writes(&account).len() == 1);
+}
+
+/// What a server of version 1 didn't take is owed to the account that it was for, and to no other.
+#[test]
+fn a_change_of_password_that_failed_marks_no_other_account_s_key() {
+    for is_left in [false, true] {
+        let account = Account::new();
+        let device = apart(account.server.another(&account.on_server));
+        account.server.before(|seen| seen.is("GET v1/auth/wrapped-key").then(|| Answer::refused(500)));
+        if is_left {
+            meanwhile(&device, &account.server, "GET v1/auth/wrapped-key", "UPDATE sync_metadata SET api_key = 'another'");
+        }
+        let told = change_password(&device, &made_up());
+        let is_stale = SyncRepository::new(device.conn()).get_metadata().unwrap().unwrap().server_key_stale;
+        assert_eq!((is_stale, told.is_some()), (!is_left, !is_left));
+    }
+}
+
 #[test]
 fn a_wrapped_key_that_the_password_does_not_open_is_repaired_when_asked_to() {
     let (account, device) = joined();
@@ -631,9 +794,11 @@ fn a_wrapped_key_that_the_password_does_not_open_is_repaired_when_asked_to() {
     let time = time_of(&device);
     assert_eq!(vault_of(&device).rewrap_sync_key(&password, Over::Of(&time)).unwrap(), KeySent::Stored);
     assert!(opens(&account, &password));
-    // Only over the one that the user was asked about
+    // Only over the one that the user was asked about, or this device's own
+    let theirs = made_up();
+    wrap_for(&account, &theirs, 2);
     assert_eq!(vault_of(&device).rewrap_sync_key(&made_up(), Over::Of(&time)).unwrap(), KeySent::PasswordElsewhere);
-    assert!(opens(&account, &password) && !is_owed(&device));
+    assert!(opens(&account, &theirs) && !is_owed(&device));
     assert!(vault_of(&apart(account.on_server.clone())).rewrap_sync_key(&password, Over::LastSeen).is_err());
 }
 
@@ -775,9 +940,9 @@ pub fn through_a_server(devices: [TestAccount; 8]) -> bool {
     for device in [&one, &two] {
         assert!(owe_key(device.conn(), &device.key, if std::ptr::eq(device, &one) { &third } else { &first }, Over::LastSeen, || Ok(())).unwrap());
     }
-    assert_eq!(vault_of(&one).send_owed_key().unwrap(), KeySent::Stored);
-    assert_eq!(vault_of(&one).send_owed_key().unwrap(), KeySent::Nothing);
-    assert_eq!(vault_of(&two).send_owed_key().unwrap(), KeySent::PasswordElsewhere);
+    assert_eq!(vault_of(&one).send_owed_key(None).unwrap(), KeySent::Stored);
+    assert_eq!(vault_of(&one).send_owed_key(None).unwrap(), KeySent::Nothing);
+    assert_eq!(vault_of(&two).send_owed_key(None).unwrap(), KeySent::PasswordElsewhere);
     assert_eq!(key_there(&two, &third).unwrap(), key.key_id);
     assert_eq!(change_password(&two, &first), None);
     assert_eq!(key_there(&one, &first).unwrap(), key.key_id);
@@ -787,7 +952,7 @@ pub fn through_a_server(devices: [TestAccount; 8]) -> bool {
     let owed = one.sealed().owed_key().unwrap().unwrap();
     let time = owed.key_updated_at.clone().unwrap();
     vault_of(&one).client.put_key(&owed.vault, &owed.wrapped_key, crate::sealed_client::KeyCondition::Unchanged(&time)).unwrap();
-    assert_eq!(vault_of(&one).send_owed_key().unwrap(), KeySent::Stored);
+    assert_eq!(vault_of(&one).send_owed_key(None).unwrap(), KeySent::Stored);
     assert_eq!(key_there(&two, &second).unwrap(), key.key_id);
 
     // The same of a first key

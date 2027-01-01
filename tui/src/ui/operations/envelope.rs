@@ -443,9 +443,13 @@ pub fn change_password(
     };
     app.debug_log("[ChangePassword] Local envelope updated with new password");
     if is_sealed {
-        return send_sealed_key(app, master_key);
+        return send_sealed_key(app, new_password, master_key);
     }
 
+    let account = {
+        let db = app.db.as_ref().ok_or_else(|| anyhow::anyhow!("Database not unlocked"))?;
+        SyncRepository::new(db.connection()).connection()?
+    };
     match rewrap_on_server(app, current_password, new_password, master_key) {
         Ok(Rewrap::Done) => {}
         Ok(Rewrap::Refused(reason)) => app.error = Some(reason),
@@ -456,8 +460,15 @@ pub fn change_password(
             let db = app.db.as_ref().ok_or_else(|| anyhow::anyhow!("Database not unlocked"))?;
             let seen = SyncRepository::new(db.connection()).get_metadata()?
                 .and_then(|metadata| metadata.server_key_seen);
-            remember_server_key(db.connection(), seen, true)?;
-            app.error = Some(t!("envelope.server_update_pending").to_string());
+            // Nor is it another account's server that is owed anything
+            let remembered = write_for(db.connection(), &SyncLink::default(), &account, || remember_server_key(db.connection(), seen, true));
+            match remembered {
+                Err(e) if e.is::<SyncCancelled>() => {}
+                remembered => {
+                    remembered?;
+                    app.error = Some(t!("envelope.server_update_pending").to_string());
+                }
+            }
         }
     }
 
@@ -465,13 +476,14 @@ pub fn change_password(
 }
 
 /// Send a sealed account's key as the change of password has wrapped it, or say that it's still owed.
-fn send_sealed_key(app: &mut App, master_key: &[u8; 32]) -> Result<()> {
+fn send_sealed_key(app: &mut App, password: &str, master_key: &[u8; 32]) -> Result<()> {
     let db = app.db.as_ref().ok_or_else(|| anyhow::anyhow!("Database not unlocked"))?;
     let link = SyncLink::default();
     let sent = AccountVault::connected(db.connection(), master_key, &link)
-        .and_then(|account| account.context("Syncing is off")?.send_owed_key());
+        .and_then(|account| account.context("Syncing is off")?.send_owed_key(Some(password)));
     match sent {
         Ok(KeySent::Nothing | KeySent::Stored) => {}
+        Ok(KeySent::StillOwed) => app.error = Some(t!("envelope.server_update_pending").to_string()),
         Ok(KeySent::PasswordElsewhere) => {
             SealedSyncRepository::new(db.connection()).take_password_elsewhere()?;
             app.error = Some(t!("envelope.password_changed_elsewhere").to_string());

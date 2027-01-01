@@ -1115,7 +1115,7 @@ mod tests {
         let fixture = Fixture::new();
         let sync_key: [u8; 32] = std::array::from_fn(|n| n as u8);
         let sealed = SealedSyncRepository::new(fixture.conn());
-        sealed.join(&sync_key, 1, fixture.keys.key_id(), &fixture.key).unwrap();
+        sealed.join(&sync_key, 1, fixture.keys.key_id(), None, &fixture.key).unwrap();
         for (stored, written) in [
             ("2025-01-02T09:15:00+00:00", "2025-01-02T09:15:00.000Z"),
             ("2025-01-02T09:15:00.123456+00:00", "2025-01-02T09:15:00.123Z"),
