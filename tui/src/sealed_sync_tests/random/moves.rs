@@ -19,7 +19,7 @@ use crate::sealed_sync::{join, JoinResult};
 use crate::sealed_sync_tests::device::{Account, Device};
 use crate::sealed_sync_tests::joining::vault::joiner;
 use crate::sealed_sync_tests::keys::change_password_of;
-use crate::sealed_sync_tests::moving::{give_up, move_id_of, Ask, Clockwork};
+use crate::sealed_sync_tests::moving::{give_up, move_id_of, Ask, Clockwork, COMMIT};
 use crate::sealed_sync_tests::server::Answer;
 use crate::sealed_vault::AccountVault;
 use crate::test_support::made_up;
@@ -39,6 +39,8 @@ enum How {
     Meanwhile,
     Stopped,
     GivenUp,
+    /// By the server at the commit, when all else is done and the copies are made
+    Refused,
 }
 
 /// For what the account's key is under, and by whom
@@ -171,15 +173,20 @@ impl Household {
         self.count(&format!("moves: {purpose:?}"));
         let all = [How::Well, How::Well, How::Killed, How::Killed, How::Killed, How::Offline, How::Meanwhile, How::Meanwhile, How::GivenUp, How::Stopped];
         let mut mover = self.a_present_home();
+        if purpose == MovePurpose::Upgrade {
+            self.may_have_an_odd_note();
+        }
         for tries in 1.. {
             assert!(tries <= 30, "the account can't be moved");
             self.see_changes(|| self.close(&mover));
             self.sync(&mover, false);
-            let how = if tries > 5 { How::Well } else { all[self.throw(all.len())] };
+            let is_refused = self.odd.borrow().is_some() && tries <= 4 && self.throw(3) > 0;
+            let how = if is_refused { How::Refused } else if tries > 5 { How::Well } else { all[self.throw(all.len())] };
             self.move_once(&mover, purpose, how);
             if self.key_id() != before {
                 return;
             }
+            self.go_on_with_odd(&mover);
             for _ in 0..self.throw(4) {
                 let homes = self.homes();
                 let home = &homes[self.throw(homes.len())];
@@ -232,7 +239,7 @@ impl Household {
             passed += 1;
             // It joins at the end, also for another key, and somebody can attach one before that and take it out again
             at_home.files_of_before.borrow_mut().extend(at_home.files());
-            if passed <= nth || matches!(how, How::Well | How::Offline) || over.replace(true) {
+            if passed <= nth || matches!(how, How::Well | How::Offline | How::Refused) || over.replace(true) {
                 return;
             }
             match how {
@@ -250,7 +257,20 @@ impl Household {
         let begun = self.comebacks.borrow_mut().now();
         let ask = Ask { purpose, password: password.clone(), new_password: new_password.clone(), take_over: true, agreed: Vec::new(), copy_notes: false };
         home.named.borrow_mut().is_moving = true;
-        let outcome = ask.at(&home.device, &Clockwork::default(), &mut |_| {});
+        if self.odd.borrow().is_some() {
+            let (on, account, mut is_over) = (server.clone(), self.account().on_server.clone(), false);
+            server.before(move |seen| {
+                if how == How::Refused && seen.is(COMMIT) {
+                    return Some(Answer::coded(403, "sealed_sync_off"));
+                }
+                if !is_over && on.store().old.as_ref().is_some_and(|old| old.is_sealed) {
+                    is_over = true;
+                    Self::clear_away(&on, &account);
+                }
+                None
+            });
+        }
+        let outcome = self.agree_to_copies(ask, |ask| ask.at(&home.device, &Clockwork::default(), &mut |_| {}));
         self.check_server_is_at_rest();
         home.named.borrow_mut().is_moving = false;
         home.is_syncing.set(false);
@@ -265,6 +285,9 @@ impl Household {
         }
         self.look_at_password(home, has_moved.then(|| new_password.unwrap_or(password)));
         self.judge(home, &outcome, how, is_changed);
+        if has_moved {
+            self.odd_is_over();
+        }
         if !self.is_in_version_1() {
             self.look_there(home);
         }
@@ -272,9 +295,12 @@ impl Household {
         if matches!(&outcome.result, MoveResult::Done { join: JoinResult::Joined { .. }, .. }) {
             self.comebacks.borrow_mut().has_synced(home, begun);
         }
+        if !has_moved && how != How::Meanwhile {
+            self.check_copies(home, &texts);
+        }
         self.check_nothing_went(home, &texts);
 
-        if how == How::GivenUp {
+        if how == How::GivenUp || how == How::Refused && self.throw(2) == 0 {
             if let Some(move_id) = move_id_of(&home.device) {
                 let ended = give_up(&home.device, &move_id);
                 assert!(matches!(ended, GaveUp::Done | GaveUp::Committed), "{ended:?}");
@@ -287,12 +313,14 @@ impl Household {
     /// An honest server and one key for all leave nothing behind, and nothing without a reason.
     fn judge(&self, home: &Home, outcome: &MoveOutcome, how: How, is_changed: bool) {
         let said = match &outcome.result {
-            MoveResult::Done { join: JoinResult::Joined { .. }, left_behind: 0, may_hold_old_copies: false } => "done",
-            MoveResult::Done { join: JoinResult::Stopped { .. }, left_behind: 0, .. } if how != How::Well => "done, and not joined",
+            MoveResult::Done { left_behind, .. } if !self.is_of_odd(*left_behind) => panic!("{left_behind} items were left behind"),
+            MoveResult::Done { join: JoinResult::Joined { .. }, may_hold_old_copies: false, .. } => "done",
+            MoveResult::Done { join: JoinResult::Stopped { .. }, .. } if how != How::Well => "done, and not joined",
             // What was typed when it began isn't the password any more
             MoveResult::NeedsPassword | MoveResult::WrongPassword if is_changed => "another password is wanted",
             MoveResult::Done { join: JoinResult::NeedsPassword { .. } | JoinResult::WrongPassword { .. }, .. } if is_changed => "done, and another password is wanted",
             MoveResult::Stopped { reason: MoveStop::Sync(StopReason::Offline), .. } if how == How::Offline => "offline",
+            MoveResult::SwitchedOff if how == How::Refused => "refused",
             MoveResult::Stopped { reason: MoveStop::Sync(StopReason::Locked), .. } if matches!(how, How::Killed | How::GivenUp | How::Stopped) => "stopped",
             _ => panic!("{} {how:?}: {outcome:?}", home.name),
         };

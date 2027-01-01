@@ -37,6 +37,8 @@ pub enum FileGone {
     /// Its person took it out of a note again before it was sent, during a sync that had the note
     /// on its way. Whoever replaces that state has a version that names it: 26(g)
     TakenOutWhileSent,
+    /// Another client never got to sending it before the account was moved
+    NeverSent,
 }
 
 /// A text in the history of a note

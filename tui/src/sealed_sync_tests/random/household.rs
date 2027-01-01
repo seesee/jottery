@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use rusqlite::params;
 
 use super::comebacks::ComeBacks;
+use super::copied::Odd;
 use super::moves::{first_password, Named};
 use super::texts::{numbers_in, FileGone, Gone, InHistory, Texts};
 use super::{Counts, Dice};
@@ -97,6 +98,8 @@ pub struct Household {
     replaced_at: [usize; 2],
     /// What the account's key is under
     pub account_password: RefCell<String>,
+    /// A note of the account that no sealed one can have
+    pub odd: RefCell<Option<Odd>>,
 }
 
 impl Home {
@@ -247,7 +250,7 @@ impl Household {
             account: RefCell::new(Rc::new(account)), homes: RefCell::new(homes), dice: RefCell::new(dice), texts: RefCell::default(), saved: RefCell::default(),
             said: RefCell::new(vec![format!("seed {seed}: {count} devices, {notes} notes")]), there: RefCell::default(),
             opened: RefCell::default(), comebacks: RefCell::default(), away_until, acts: Cell::default(), is_offline: Cell::default(),
-            names: Cell::new(count), master_key, moves_at, is_moving, replaced_at, account_password: RefCell::new(first_password()),
+            names: Cell::new(count), master_key, moves_at, is_moving, replaced_at, account_password: RefCell::new(first_password()), odd: RefCell::default(),
         });
         match (is_moving, is_old) {
             (true, true) => household.wrap_old(&first_password()),

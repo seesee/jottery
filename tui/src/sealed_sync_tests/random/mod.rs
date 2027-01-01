@@ -10,6 +10,7 @@
 mod acts;
 mod agree;
 mod comebacks;
+mod copied;
 mod household;
 mod moves;
 mod texts;
