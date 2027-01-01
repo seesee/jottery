@@ -214,7 +214,7 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
         const onlyHere: Note[] = [];
         let isKept = false;
         // The person once chose this over what another device has under its token, and that may have gone on from there
-        const isOfTwo = !!local.token && state?.tokenOfTwo === local.token;
+        const isOfTwo = local.state === 'live' && !!local.token && state?.tokenOfTwo === local.token;
         if (note && local.state === 'live' && (isUnknown || isOfTwo || note.deletionHeld || local.token === remote.token)) {
           const own = await ownBody(run, note);
           isKept = !own || contentsOf(own) !== contentsOf(body);
