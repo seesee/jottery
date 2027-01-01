@@ -144,11 +144,20 @@ class Device {
     await this.page.getByRole('button', { name: 'Close settings' }).click();
   }
 
+  /**
+   * A whole sync that begins now. One that runs already, as the server told of a change, may have
+   * read what there is before this, so it is waited for and doesn't count
+   */
   async sync(): Promise<void> {
-    await this.page.evaluate(async () => {
-      const { syncService } = await import('/src/lib/services/syncService.ts' as string);
-      await syncService.syncNow();
-    });
+    let answer: { success: boolean; error?: string } | undefined;
+    await expect.poll(async () => {
+      answer = await this.page.evaluate(async () => {
+        const { syncService } = await import('/src/lib/services/syncService.ts' as string);
+        return syncService.syncNow();
+      });
+      return answer!.error;
+    }, { timeout: 30_000, intervals: [50] }).not.toBe('Sync already in progress');
+    expect(answer).toEqual({ success: true });
   }
 
   async answer(password: string, button: RegExp | string): Promise<void> {
