@@ -1038,6 +1038,27 @@ struct SealedVaultTests {
         #expect(try device.sync.keyMark() == .changedElsewhere)
     }
 
+    /// Another device has written the key anew, under the password that both had. This one has seen that it
+    /// opens, so a later change of the password goes over it, although the text isn't its own.
+    @Test func aKeyThatWasSeenToOpenIsGoneOverWhoeverWroteIt() async throws {
+        let device = try await firstKeyWithoutAReply()
+        let state = try await app(device)
+        let pending = try #require(try device.sync.pendingKey(key: key))
+        let theirs = try WrappedSyncKey.wrap(
+            pending.syncKey, password: MadeUp.password, userId: device.account.userId, generation: 1
+        )
+        device.server.vault(of: device.account) { $0.write(theirs) }
+        guard case .stored(let time) = try await device.service.sealedVault().putFirstKey(password: MadeUp.password) else {
+            Issue.record("it opens")
+            return
+        }
+        #expect(device.server.vault(of: device.account).wrappedKey == theirs)
+        try await change(state)
+        try device.sync.join(syncKey: pending.syncKey, generation: 1, keyId: pending.keyId, keyUpdatedAt: time, key: key)
+        #expect(try await device.synced().keySending == .sent)
+        #expect(await lets(in: MadeUp.nextPassword, device))
+    }
+
     /// Who joins with a key that opened with another password than this vault's knows that already.
     @Test func aJoiningWithAnotherPasswordSaysSoAndOwesNothing() async throws {
         let device = try emptyAccount()
@@ -1384,6 +1405,25 @@ struct SealedVaultTests {
         await state.keySending?.value
         #expect(try state.sealedKeySending == nil && device.sync.owedKey() != nil)
         #expect(state.userErrorMessage == L.changePasswordServerKeyPending)
+    }
+
+    /// The vault was locked while the key was on its way. Nobody is there to be told, and the next unlock
+    /// begins with nothing said.
+    @Test(arguments: [true, false]) func nothingIsSaidOfAKeyOnceTheVaultIsLocked(isTaken: Bool) async throws {
+        let device = try SealedDevice()
+        try await device.synced()
+        let (state, held) = (try await app(device), Held())
+        device.server.change { $0.before = { request in
+            held.hold(request)
+            return request.method == "PUT" && !isTaken ? .status(503) : nil
+        } }
+        try await state.changePassword(currentPassword: MadeUp.password, newPassword: MadeUp.nextPassword)
+        await held.hasCome()
+        state.lock()
+        held.letGo()
+        await state.keySending?.value
+        #expect(state.sealedKeySending == nil && state.userErrorMessage == nil)
+        #expect(try (device.sync.owedKey() == nil) == isTaken)
     }
 
     /// The key that was sent is of a change before the last. The server doesn't have the password of now.
