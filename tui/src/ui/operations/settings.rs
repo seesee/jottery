@@ -324,6 +324,7 @@ fn revoke_this_device(app: &App) -> Result<()> {
 /// and the user hears that its key is still valid.
 pub fn disconnect_from_sync(app: &mut App) -> Result<()> {
     app.debug_log("Disconnect - Starting disconnect from sync server");
+    let key = zeroize::Zeroizing::new(app.key.ok_or_else(|| anyhow::anyhow!("Vault is locked"))?);
 
     // Stop SSE connection since we're disabling sync
     app.stop_sse();
@@ -339,7 +340,7 @@ pub fn disconnect_from_sync(app: &mut App) -> Result<()> {
 
     // Clear sync metadata (credentials, client ID, etc.)
     let sync_repo = SyncRepository::new(db.connection());
-    sync_repo.clear_all()?;
+    sync_repo.clear_all(&key)?;
     app.account = AccountState::default();
 
     app.debug_log("Disconnect - Sync metadata cleared");

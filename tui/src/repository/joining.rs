@@ -7,17 +7,21 @@ use std::collections::{HashMap, HashSet};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::params;
+use tracing::warn;
 
 use super::note::IN_CONFLICT;
 use super::saved_search::StoredSearch;
 use super::sealed::{ItemKind, SealedSyncRepository, StoredDeletion};
 use super::sync::SyncRepository;
-use super::{NoteRepository, SavedSearchRepository};
+use super::{NoteRepository, NoteVersionRepository, SavedSearchRepository};
 use crate::chain::{beside, place_on, repair_chain, ChainItem, Revision};
 use crate::crypto::sealed::{new_token, SyncKeys};
+use crate::crypto::CryptoService;
 use crate::models::sync::ConflictData;
+use crate::models::Note;
 use crate::sealed_body::{date_for_token, is_token};
 use crate::sealed_join_rules::{after_full_pull, prepare_to_join, token_before_joining, AfterPull, JoiningItem, OldItem, PulledOver};
+use crate::ui::operations::sync::{says_the_same_as_side, state_for_history};
 
 /// The one stage there is: everything was prepared, and the pull from the beginning is under way.
 /// Its last page is stored together with all that follows from it.
@@ -151,14 +155,44 @@ impl OldRow {
 
 impl SealedSyncRepository<'_> {
     /// Have the notes that wait in a conflict ready for its end without a choice, in the transaction that forgets it.
-    pub(super) fn part_open_conflicts(&self) -> Result<()> {
+    /// What can't be read holds nobody back from that.
+    pub(super) fn part_open_conflicts(&self, key: &[u8; 32]) -> Result<()> {
         let notes = NoteRepository::new(self.conn);
         for (id, conflict) in SyncRepository::new(self.conn).open_conflicts()? {
             let (Some(conflict), Some((standing, ..))) = (conflict, notes.stored_standing(&id)?) else { continue };
             if let Some(revision) = place_without_conflict(&standing.item(), &conflict) {
                 notes.put_beside(&id, &revision, conflict.server_content_hash.as_deref())?;
             }
+            if let Err(e) = self.keep_untold_side(&id, &conflict, key) {
+                warn!("[Disconnect] The other side of the conflict of note {id} isn't in its history: {e:#}");
+            }
         }
+        Ok(())
+    }
+
+    /// Put the other side of a conflict that is about to be forgotten into the note's history, if its token stood for
+    /// two states, or it has none: what the server has by the next connection can then be made of this side, and
+    /// nobody could tell that the other one is gone. Unless the note says the same.
+    fn keep_untold_side(&self, id: &str, conflict: &ConflictData, key: &[u8; 32]) -> Result<()> {
+        let notes = NoteRepository::new(self.conn);
+        let token = conflict.server_content_hash.as_deref().filter(|token| !token.is_empty());
+        if token.is_some() && token != notes.twofold_token(id)?.as_deref() {
+            return Ok(());
+        }
+        let log = |message: &str| warn!("[Disconnect] {message}");
+        let Some((state, is_whole)) = state_for_history(&CryptoService::new(), key, conflict, &log) else {
+            return Ok(());
+        };
+        // Beside a note that can't be read it's worth all the more
+        let note = notes.get(id, key).unwrap_or_else(|e| {
+            warn!("[Disconnect] Note {id} can't be read: {e:#}");
+            None
+        });
+        if is_whole && note.is_some_and(|note| says_the_same_as_side(&note, &state)) {
+            return Ok(());
+        }
+        let state = Note { content_hash: Some(new_token()), parent_hash: None, ..state };
+        NoteVersionRepository::new(self.conn).keep_state(&state, Utc::now(), key)?;
         Ok(())
     }
 

@@ -678,7 +678,7 @@ fn it_is_kept_too_if_that_is_heard_as_this_device_joins() {
 
 /// Nobody has chosen between the two when the person disconnects, and the conflict goes with that
 fn connect_again(device: &Device) {
-    SyncRepository::new(device.conn()).clear_all().unwrap();
+    SyncRepository::new(device.conn()).clear_all(&device.key).unwrap();
     assert!(device.conflict(&id(1)).is_none() && device.is_unsent(&id(1)));
     super::entries::connect(device);
 }
@@ -717,6 +717,60 @@ fn a_conflict_over_one_token_that_went_with_the_connection_is_there_again_once_t
     }
 }
 
+/// The only copy of the other side was in the conflict, which went with the connection
+#[test]
+fn the_other_side_is_not_lost_if_somebody_went_on_from_this_one_while_the_device_was_disconnected() {
+    let mut lost = Vec::new();
+    for by in [By::Bin, By::File, By::Text] {
+        // It had joined before, it hadn't, and it hadn't with a note from before there were hashes
+        for (has_joined, has_hash) in [(true, true), (false, true), (false, false)] {
+            let world = if has_joined {
+                OneToken::new(by)
+            } else {
+                let (old, token) = one_hash(by, has_hash);
+                let mine = NoteBody { attachments: vec![], deleted: false, deleted_at: None, content: "text 1".to_string(), ..old.account.note(&id(1)).unwrap() };
+                OneToken { account: old.account, device: old.device, by, mine, token }
+            };
+            let (about, before) = (format!("{by:?}, joined before: {has_joined}, with a hash: {has_hash}"), world.device.history(&id(1)).len());
+            connect_again(&world.device);
+            world.goes_on_from_this_side(&world.account, "by another device");
+            join(&world.account, &world.device);
+            for _ in 0..2 {
+                world.is_mine(if has_joined { "mine" } else { "text 1" });
+                assert_eq!(world.device.conflict_text(&id(1)).as_deref(), Some("mine, by another device"), "{about}");
+                sync_all(&world.device);
+            }
+            let kept = usize::from(by != By::Bin);
+            if (world.kept_by(&world.device), world.device.history(&id(1)).len()) != (kept, before + kept) {
+                lost.push(about);
+            }
+        }
+    }
+    assert!(lost.is_empty(), "it isn't in the history once, and nothing else: {lost:#?}");
+}
+
+/// What can't be read can't be kept, and the person still gets away from the server
+#[test]
+fn a_disconnect_keeps_what_it_can_of_a_conflict_and_ends_whatever_it_cannot_read() {
+    for (name, is_kept) in [("the side", false), ("its tags", true), ("the note", true)] {
+        let (old, _) = one_hash(By::Text, true);
+        if name == "the note" {
+            old.set_note(1, json!({ "content": "unreadable" }));
+        } else {
+            let mut side = serde_json::to_value(old.device.conflict(&id(1)).unwrap()).unwrap();
+            side[if name == "the side" { "serverContent" } else { "serverTags" }] = if name == "the side" { json!("unreadable") } else { json!(["unreadable"]) };
+            old.set_conflict(1, &side);
+        }
+        connect_again(&old.device);
+        assert_eq!(old.device.history_texts(&id(1)).contains("theirs"), is_kept, "{name}");
+    }
+    // The tokens of an ordinary one tell its sides apart, so another device has the other
+    let old = old();
+    old.in_conflict(1);
+    connect_again(&old.device);
+    assert!(old.device.history(&id(1)).is_empty());
+}
+
 /// What was chosen is remembered over a new connection as well
 #[test]
 fn the_other_side_that_was_chosen_is_kept_after_a_new_connection_too() {
@@ -724,7 +778,7 @@ fn the_other_side_that_was_chosen_is_kept_after_a_new_connection_too() {
         let world = OneToken::new(by);
         world.device.settle(&id(1), Choice::Servers);
         world.device.sync();
-        SyncRepository::new(world.device.conn()).clear_all().unwrap();
+        SyncRepository::new(world.device.conn()).clear_all(&world.device.key).unwrap();
         super::entries::connect(&world.device);
         world.goes_on_from_this_side(&world.account, "by another device");
         join(&world.account, &world.device);

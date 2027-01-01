@@ -860,7 +860,7 @@ mod tests {
         let sync = SyncRepository::new(db.connection());
 
         join(&repo, &key);
-        sync.clear_all().unwrap();
+        sync.clear_all(&key).unwrap();
         assert!(!repo.is_joined().unwrap());
 
         join(&repo, &key);

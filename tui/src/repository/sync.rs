@@ -189,10 +189,11 @@ impl<'a> SyncRepository<'a> {
     /// Clear all sync metadata (for re-registration), and leave a sealed account. A conflict
     /// goes with it, and can be all that says its note is unsent, so that gets marked. Nobody has chosen,
     /// so the note doesn't pass for one that was built on the other side.
-    pub fn clear_all(&self) -> Result<()> {
+    /// `key`: the vault's, as such a side can have to go into the history
+    pub fn clear_all(&self, key: &[u8; 32]) -> Result<()> {
         atomically(self.conn, || {
             let sealed = SealedSyncRepository::new(self.conn);
-            sealed.part_open_conflicts()?;
+            sealed.part_open_conflicts(key)?;
             sealed.leave()?;
             self.conn.execute(
                 "UPDATE notes SET needs_sync = 1
@@ -376,7 +377,7 @@ mod tests {
         let place = || notes.stored_standing(&ids[0]).unwrap().map(|(standing, ..)| (standing.content_hash, standing.hash_chain));
         let before = place();
 
-        sync.clear_all().unwrap();
+        sync.clear_all(&key).unwrap();
 
         assert_eq!(place(), before);
 

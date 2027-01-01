@@ -158,7 +158,7 @@ fn who_is_not_in_the_account_or_is_already_moves_nothing() {
     nothing_sent(&new.server, &new.ask().by(&new.device), MoveStop::Sync(StopReason::OldServer));
     new.server.behave();
 
-    SyncRepository::new(old.device.conn()).clear_all().unwrap();
+    SyncRepository::new(old.device.conn()).clear_all(&old.device.key).unwrap();
     nothing_sent(&old.server, &old.ask().by(&old.device), MoveStop::Sync(StopReason::Left));
 }
 

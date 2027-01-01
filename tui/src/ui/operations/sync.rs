@@ -2949,6 +2949,25 @@ pub(crate) fn state_of_servers_side(conflict: &ConflictData, side: ServersSide) 
     }
 }
 
+/// The same as far as it can be read, and whether that is all of it. None if it has no text, as a deletion, or
+/// none that can be read. A part of it isn't the state that the server has under its token.
+pub(crate) fn state_for_history(crypto: &CryptoService, key: &[u8; 32], conflict: &ConflictData, log: &dyn Fn(&str)) -> Option<(Note, bool)> {
+    match servers_side(crypto, key, conflict) {
+        Ok(side) => Some((state_of_servers_side(conflict, side?), true)),
+        Err(e) => {
+            log(&format!("The other side of the conflict of note {} can't all be read: {e}", conflict.note_id));
+            Some((state_of_servers_side(conflict, readable_part(crypto, key, conflict)?), false))
+        }
+    }
+}
+
+/// Whether a note says the same as the server's side of a conflict, as that is read
+pub(crate) fn says_the_same_as_side(note: &Note, side: &Note) -> bool {
+    let mut note = note.clone();
+    note.set_syntax_name(&note.syntax_name());
+    crate::repository::has_same_contents(side, &note)
+}
+
 /// Clear conflict resolution state in app
 fn clear_conflict_state(app: &mut App) {
     use crate::ui::state::ViewMode;

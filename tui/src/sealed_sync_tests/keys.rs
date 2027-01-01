@@ -215,7 +215,7 @@ fn the_highest_generation_is_kept_for_each_account_by_itself() {
     assert_eq!((situation(&device), seen(&first)), (Situation::NeedsKey, 5));
 
     // Without the account, the number is all that is left of it
-    SyncRepository::new(device.conn()).clear_all().unwrap();
+    SyncRepository::new(device.conn()).clear_all(&device.key).unwrap();
     assert_eq!(seen(&first), 5);
     let mut device = device;
     device.account = second.on_server.clone();
@@ -225,7 +225,7 @@ fn the_highest_generation_is_kept_for_each_account_by_itself() {
     assert_eq!((situation(&device), seen(&second), seen(&first)), (Situation::Current, 2, 5));
 
     // The first one's server was put back to before it meanwhile
-    SyncRepository::new(device.conn()).clear_all().unwrap();
+    SyncRepository::new(device.conn()).clear_all(&device.key).unwrap();
     server.vault(&first.on_server, |vault| vault.generation = 4);
     device.account = first.on_server.clone();
     connect(&device);
@@ -238,7 +238,7 @@ fn the_highest_generation_is_kept_for_each_account_by_itself() {
 #[test]
 fn a_device_that_joined_an_account_once_is_asked_before_it_fills_it_again() {
     let (account, device) = joined();
-    SyncRepository::new(device.conn()).clear_all().unwrap();
+    SyncRepository::new(device.conn()).clear_all(&device.key).unwrap();
     connect(&device);
     account.server.vault(&account.on_server, |vault| vault.empty(0));
     assert_eq!(situation(&device), Situation::ServerEmpty);
@@ -339,7 +339,7 @@ fn only_the_time_of_the_key_that_the_device_holds_is_kept() {
 fn nothing_is_stored_of_an_account_that_the_device_left_meanwhile() {
     let (_account, device) = joined();
     let vault = vault_of(&device);
-    SyncRepository::new(device.conn()).clear_all().unwrap();
+    SyncRepository::new(device.conn()).clear_all(&device.key).unwrap();
     let error = vault.read_situation().unwrap_err();
     assert_eq!(stop_for(&error).reason, StopReason::Left);
 }

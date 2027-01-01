@@ -330,7 +330,7 @@ impl NoteRepository<'_> {
         Ok(true)
     }
 
-    fn twofold_token(&self, id: &str) -> Result<Option<String>> {
+    pub(super) fn twofold_token(&self, id: &str) -> Result<Option<String>> {
         Ok(self.conn.query_row("SELECT twofold_token FROM notes WHERE id = ?1", params![id], |row| row.get(0)).optional()?.flatten())
     }
 

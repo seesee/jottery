@@ -290,7 +290,7 @@ fn leaving_the_account_ends_the_move_and_stores_nothing_more_of_it() {
     for purpose in PURPOSES {
         let world = Either::new(purpose);
         world.device.once_answered(&world.server, ITEMS, |vault| {
-            SyncRepository::new(vault.app.db.as_ref().unwrap().connection()).clear_all().unwrap();
+            SyncRepository::new(vault.app.db.as_ref().unwrap().connection()).clear_all(&vault.app.key.unwrap()).unwrap();
         });
         assert_eq!(stop_of(&world.run()), (MoveStop::Sync(StopReason::Left), false), "{purpose:?}");
         Device::at_no_points();

@@ -14,10 +14,10 @@ use crate::pull_rules::{decide_pull, LocalItem, PullAction, RemoteItem};
 use crate::repository::sealed::{encrypt_extra, ItemKind};
 use crate::repository::sealed_state::{has_same_contents, has_same_dates, has_same_flags, HeldNote, KeptFor};
 use crate::repository::sync::SyncRepository;
-use crate::repository::{self, StoredNote};
+use crate::repository::StoredNote;
 use crate::sealed_body::{as_read_back, Body, DeletionBody, NoteBody, VersionBody};
 use crate::sealed_items::{deletion_from, note_from, stored_chain, SealedItems};
-use crate::ui::operations::sync::{encrypt_tags, readable_part, servers_side, state_of_servers_side};
+use crate::ui::operations::sync::{encrypt_tags, says_the_same_as_side, state_for_history};
 
 /// The server's copy of a note, once it has opened
 #[derive(Clone, Copy)]
@@ -229,29 +229,15 @@ impl Meeting<'_, '_> {
         if !is_twofold && token.is_some_and(|token| self.chain.contains(token)) {
             return Ok(());
         }
-        let side = match servers_side(&self.run.crypto, self.run.key, conflict) {
-            Ok(Some(side)) => side,
-            Ok(None) => return Ok(()), // A deletion says nothing
-            Err(e) => {
-                (self.run.log)(&format!("Sealed sync - The other side of the conflict of note {} can't all be read: {e}", self.id));
-                let Some(part) = readable_part(&self.run.crypto, self.run.key, conflict) else { return Ok(()) };
-                // It isn't the state that the server has under that hash
-                let state = Note { content_hash: Some(new_token()), parent_hash: None, ..state_of_servers_side(conflict, part) };
-                self.run.has_more_to_push |= self.run.versions().keep_state(&state, self.run.now(), self.run.key)?;
-                return Ok(());
-            }
-        };
-        let mut state = state_of_servers_side(conflict, side);
-        if is_twofold {
-            let says_the_same = |note: &Note| {
-                let mut note = note.clone();
-                note.set_syntax_name(&note.syntax_name()); // As a conflict's side is read
-                repository::has_same_contents(&state, &note)
-            };
+        let log = |message: &str| (self.run.log)(&format!("Sealed sync - {message}"));
+        let Some((mut state, is_whole)) = state_for_history(&self.run.crypto, self.run.key, conflict, &log) else { return Ok(()) };
+        if is_twofold && is_whole {
             let copy = body.map(|body| note_from(body, None, self.run.now()));
-            if self.held.note.iter().chain(&copy).any(says_the_same) {
+            if self.held.note.iter().chain(&copy).any(|note| says_the_same_as_side(note, &state)) {
                 return Ok(());
             }
+        }
+        if is_twofold || !is_whole {
             // Who looks for that token is to find the one that the server has
             (state.content_hash, state.parent_hash) = (Some(new_token()), None);
         }
