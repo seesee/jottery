@@ -160,6 +160,25 @@ describe('a note in step with the old server', () => {
     expect(pushes(vault)).toEqual([]);
   });
 
+  it.each([
+    ['binned', async () => noteService.deleteNote(ID(1))],
+    ['taken out of the bin and put there again', async () => { await noteService.restoreNote(ID(1)); await noteService.deleteNote(ID(1)); }],
+    ['left, with everything pulled again', async () => {}],
+  ])('that an old deletion waits for the person with, and is %s, isn\'t lost by the server', async (_how, act) => {
+    const all = Array.from({ length: 50 }, (_, n) => n + 1);
+    for (const n of all) await goneThere(n, [token(`gone ${n}`)]);
+    const states = all.map(n => ({ noteId: ID(n), syncedAt: EARLIER, syncHash: '', serverVersion: 1, lastSyncStatus: 'synced' as const }));
+    expect((await joined({ notes: await Promise.all(all.map(n => oldNote(n))), states })).lostByServer).toEqual([]);
+    expect(await note(1)).toMatchObject({ deleted: true, deletionHeld: true });
+    await act();
+    for (let again = 0; again < 2; again++) {
+      await getDB().put(STORES.SEALED_SYNC, { ...await device(), cursor: '', lastFullPull: undefined } as never, 'device');
+      const { stopped, lostByServer, conflictNoteIds } = await syncSealed(vault.account);
+      expect([stopped, lostByServer, conflictNoteIds]).toEqual([undefined, [], []]);
+      expect(await note(1)).toMatchObject({ deleted: true });
+    }
+  });
+
   it('that is only in the bin here as another device deleted it isn\'t sent, whether the account knows of that or not', async () => {
     await goneThere(1, [token('gone')]);
     const held = { deleted: true, deletedAt: EARLIER, deletionHeld: true };
