@@ -2,6 +2,7 @@
   import { lockApplication } from '../services/lockService';
   import { onMount, onDestroy } from 'svelte';
   import { searchQuery, settings, isDraftMode, searchResultCount, notes, isSyncing, syncProgress, archiveMode, toggleArchiveMode } from '../stores/appStore';
+  import { isMoving } from '../services/accountMove';
   import { passwordStorageService, settingsRepository, syncRepository } from '../services';
   import { getCurrentNotebook } from '../utils/notebookPath';
   import { _ } from 'svelte-i18n';
@@ -83,7 +84,9 @@
 
   $: wordmarkSyncing = $isSyncing && $settings.syncEnabled;
 
-  $: wordmarkStatusText = wordmarkSyncing
+  $: wordmarkStatusText = $isMoving
+    ? $_('accountSync.move.waits')
+    : wordmarkSyncing
     ? (showSyncPercentage
         ? $_('sync.syncProgress', { values: { percentage: syncPercentage } })
         : $_('sync.syncing'))
