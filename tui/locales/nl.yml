@@ -916,6 +916,7 @@ account_sync:
     sent: "Geüpload: %{sent}"
     files: "Geüploade bestanden: %{files}"
     keep_open: "Houd Jottery open. Je kunt doorschrijven: wat je schrijft, wordt daarna geüpload."
+    lock_hint: "Als Jottery intussen vergrendelt, vraagt het opnieuw om je notitiewachtwoord en gaat het daarna verder."
     stop_hint: "Je kunt altijd stoppen. Er gaat niets verloren en je kunt later doorgaan."
     waiting: "De server kan nu even niet verder. Nieuwe poging over %{seconds} seconden."
     retrying: "Nieuwe poging…"

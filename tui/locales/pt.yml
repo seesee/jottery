@@ -916,6 +916,7 @@ account_sync:
     sent: "Enviado: %{sent}"
     files: "Ficheiros enviados: %{files}"
     keep_open: "Mantenha o Jottery aberto. Pode continuar a escrever: o que escrever é enviado depois."
+    lock_hint: "Se o Jottery se bloquear entretanto, voltará a pedir a palavra-passe das notas e depois continuará."
     stop_hint: "Pode parar a qualquer momento. Nada se perde, e pode continuar mais tarde."
     waiting: "O servidor não pode continuar neste momento. Nova tentativa em %{seconds} segundos."
     retrying: "Nova tentativa…"

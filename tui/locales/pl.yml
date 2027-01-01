@@ -916,6 +916,7 @@ account_sync:
     sent: "Przesłano: %{sent}"
     files: "Przesłane pliki: %{files}"
     keep_open: "Nie zamykaj Jottery. Możesz dalej pisać: to, co napiszesz, zostanie przesłane potem."
+    lock_hint: "Jeśli Jottery w międzyczasie się zablokuje, ponownie poprosi o hasło do notatek, a potem będzie kontynuować."
     stop_hint: "Możesz zatrzymać w każdej chwili. Nic nie przepadnie i możesz kontynuować później."
     waiting: "Serwer nie może teraz kontynuować. Ponowna próba za %{seconds} s."
     retrying: "Ponowna próba…"

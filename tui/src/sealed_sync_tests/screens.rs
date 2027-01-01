@@ -431,6 +431,56 @@ fn a_move_that_was_stopped_while_it_ran_waits_for_the_person_after_an_unlock() {
     assert!(!world.device.sealed().is_joined().unwrap(), "the person had stopped it");
 }
 
+/// Nobody presses a key meanwhile. That it may ask again is said before, and it does go on
+#[test]
+fn the_vault_still_locks_itself_during_a_move_which_the_next_unlock_goes_on_with() {
+    let (old, new) = (old_world(), new_world());
+    new.device.write(&id(1), "One");
+    new.device.sync();
+    for (device, server, done) in [(&old.device, &old.server, "move.upgrade_done"), (&new.device, &new.server, "move.replace_done")] {
+        let person = Person::at(device);
+        person.unlock();
+        if done == "move.upgrade_done" {
+            person.key('u').reads("move.lock_hint").type_in(database_password());
+        } else {
+            person.settings().key('K').reads("move.lock_hint").enter(database_password()).reads("replace.choose");
+        }
+        let (go_on, is_reached) = hold_back(server, |seen| seen.is(ITEMS));
+        person.app(App::enable_background_sync);
+        if done == "move.upgrade_done" {
+            person.press(KeyCode::Enter);
+        } else {
+            person.choose(&say("replace.keep"));
+        }
+        until("the request arrives", || is_reached.try_recv().is_ok());
+        person.tick().reads("move.keep_open").reads("move.lock_hint");
+        person.app(|app| {
+            app.key_manager.set_auto_lock(15);
+            app.key_manager.pretend_idle_for(Duration::from_secs(16 * 60));
+        });
+        until("it locks itself", || person.tick().app(|app| !app.is_unlocked()));
+        drop(go_on);
+        until("the server is at rest", || server.is_at_rest());
+        server.behave();
+        person.app(|app| app.sync_in_background = false);
+        person.unlock().reads(done);
+    }
+}
+
+/// A move that waits says so too, and a command, which never locks, doesn't
+#[test]
+fn what_is_said_of_a_lock_is_said_where_there_is_one() {
+    let world = old_world();
+    let person = Person::at(&world.device);
+    person.unlock().key('u');
+    are_down(&world.server, ITEMS);
+    person.enter(database_password()).choose(&say("carry_on")).reads("move.lock_hint");
+    world.server.behave();
+    let mut typist = Typist::default();
+    assert!(run_command(&world.device, MovePurpose::Upgrade, YES, &mut typist));
+    assert!(!typist.said.contains(&say("move.lock_hint")) && !typist.warned.contains(&say("move.lock_hint")));
+}
+
 /// Only what the server can't do just now goes on by itself
 #[test]
 fn a_move_that_a_person_has_to_see_to_waits_for_them_and_not_for_the_next_sync() {

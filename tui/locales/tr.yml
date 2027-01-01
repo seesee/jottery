@@ -916,6 +916,7 @@ account_sync:
     sent: "Yüklenen: %{sent}"
     files: "Yüklenen dosyalar: %{files}"
     keep_open: "Jottery'yi açık tutun. Yazmaya devam edebilirsiniz: yazdıklarınız sonra yüklenir."
+    lock_hint: "Jottery bu sırada kilitlenirse not parolanızı yeniden ister ve sonra devam eder."
     stop_hint: "İstediğiniz zaman durdurabilirsiniz. Hiçbir şey kaybolmaz ve daha sonra devam edebilirsiniz."
     waiting: "Sunucu şu anda devam edemiyor. %{seconds} saniye sonra yeniden denenecek."
     retrying: "Yeniden deneniyor…"

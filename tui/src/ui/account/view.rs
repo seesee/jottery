@@ -186,7 +186,7 @@ pub fn build(app: &App) -> Option<View> {
             .buttons([("upgrade.go_ahead", Deed::GoAhead), ("upgrade.stop_here", Deed::Later)])
             .escape(Deed::Later),
         Screen::Upgrade => upgrade(app),
-        Screen::CarryOn { purpose, may_be_done } => carry_on(*purpose, *may_be_done),
+        Screen::CarryOn { purpose, may_be_done } => carry_on(app, *purpose, *may_be_done),
         Screen::Move => {
             let now = app.account.moving.as_ref()?;
             View { problem: wrong_before(&now.view), ..moving(app, now, dialog) }
@@ -265,7 +265,7 @@ fn upgrade(app: &App) -> View {
     if let Some(count) = count_notes(app) {
         view.add(say_count("replace.amount", count), Tone::Quiet);
     }
-    view.field("notes_password").buttons([("later", Deed::Later), ("upgrade.start", Deed::Upgrade)]).escape(Deed::Later)
+    lock_hint(app, view).field("notes_password").buttons([("later", Deed::Later), ("upgrade.start", Deed::Upgrade)]).escape(Deed::Later)
 }
 
 pub(super) fn begun(device: Option<&str>) -> String {
@@ -289,13 +289,19 @@ pub(super) fn unfinished_words(purpose: MovePurpose, may_be_done: bool) -> (Stri
     }
 }
 
-fn carry_on(purpose: MovePurpose, may_be_done: bool) -> View {
+/// Nobody presses a key for as long as a move takes, and the vault still locks itself after its time. A
+/// command has no such time
+fn lock_hint(app: &App, view: View) -> View {
+    if app.account.is_command { view } else { view.row(say("move.lock_hint"), Tone::Quiet) }
+}
+
+fn carry_on(app: &App, purpose: MovePurpose, may_be_done: bool) -> View {
     let (title, body) = unfinished_words(purpose, may_be_done);
     let mut view = View { main: 2, ..View::titled(title) }.row(body, Tone::Plain);
     if !may_be_done {
         view.add(say("move.give_up_hint"), Tone::Quiet);
     }
-    view.field("notes_password").buttons([("later", Deed::Close), ("move.give_up", Deed::GiveUp), ("carry_on", Deed::CarryOn)]).escape(Deed::Close)
+    lock_hint(app, view).field("notes_password").buttons([("later", Deed::Close), ("move.give_up", Deed::GiveUp), ("carry_on", Deed::CarryOn)]).escape(Deed::Close)
 }
 
 /// A joining whose password was right. It can be hidden
@@ -428,7 +434,7 @@ fn moving(app: &App, moving: &Moving, dialog: &Dialog) -> View {
             if let Some(waiting) = waiting {
                 view.add(waiting_text(*waiting), Tone::Warning);
             }
-            under_way(view.text("move.keep_open").row(say("move.stop_hint"), Tone::Quiet), *is_stopping)
+            under_way(lock_hint(app, view.text("move.keep_open")).row(say("move.stop_hint"), Tone::Quiet), *is_stopping)
         }
         MoveView::GivingUp { waiting, is_stopping } => {
             view = view.text("move.giving_up");
@@ -605,7 +611,12 @@ fn devices_page(app: &App) -> Option<String> {
 }
 
 fn replace(app: &App) -> View {
-    let mut view = View { main: 1, ..View::titled(say("replace.title")) }.text("replace.what").text("replace.limits").text("replace.devices");
+    let mut view = View { main: 1, ..View::titled(say("replace.title")) }.text("replace.what");
+    if !app.account.is_command {
+        // Without room above it, as the whole has to go into a small window
+        view.go_on(say("move.lock_hint"), Tone::Quiet);
+    }
+    view = view.text("replace.limits").text("replace.devices");
     if let Some(url) = devices_page(app) {
         view.go_on(format!("{}: {url}", say("replace.open_devices")), Tone::Quiet);
     }

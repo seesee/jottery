@@ -952,6 +952,7 @@ account_sync:
     sent: "Uploaded: %{sent}"
     files: "Files uploaded: %{files}"
     keep_open: "Keep Jottery open. You can go on writing: what you write is uploaded afterwards."
+    lock_hint: "If Jottery locks in the meantime, it asks for your notes password again and then carries on."
     stop_hint: "You can stop at any time. Nothing is lost, and you can carry on later."
     waiting: "The server can't go on just now. Trying again in %{seconds} seconds."
     retrying: "Trying again…"
