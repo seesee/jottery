@@ -404,6 +404,11 @@ export class Household {
     return this.faults;
   }
 
+  /** A life doesn't go on while the server still answers, or somebody still does something in the middle of that */
+  private async whenAnswered(): Promise<void> {
+    if (await this.server.whenIdle() > 0) Household.count('an answer that nobody waited for');
+  }
+
   private async moveOnce(purpose: 'upgrade' | 'replaceKey', how: string): Promise<void> {
     const { account } = this.device;
     const at = 1 + this.below(70);
@@ -442,6 +447,7 @@ export class Household {
     const outcome = await runMove({
       purpose, password, newPassword, takeOver: true, signal: person.signal, sync: async () => {}, pace: { now: () => this.clock, wait: async () => {} },
     });
+    await this.whenAnswered();
     this.server.before = this.server.after = undefined;
     const isClosed = points.isClosed;
     reset();
@@ -1179,6 +1185,7 @@ export class Household {
     }
     this.say(`syncs ${how}${how === 'offline' ? '' : ` at ${at}`}`);
     const outcome = await this.sync();
+    await this.whenAnswered();
     this.server.before = this.server.after = undefined;
     const isClosed = points.isClosed;
     reset();

@@ -32,7 +32,13 @@ const AT_ONCE = 10;
 const LIMIT_MS = process.env.SEEDS ? 180_000 : 30_000;
 
 let home: Household | undefined;
-afterEach(() => { home?.close(); home = undefined; });
+let living = '';
+afterEach(() => {
+  // Each closes its own. One that is still there ran out of time, which by itself names no seed
+  if (home) process.stderr.write(`${living} hasn't ended:\n${home.log.join('\n')}\n`);
+  home?.close();
+  home = undefined;
+});
 
 /**
  * Without the deletions, and the number that a note is at: each device counts for itself, which is no change
@@ -135,6 +141,7 @@ it.each([
   for (const level of ['log', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation(() => {});
   const failed: string[] = [];
   for (let seed = first; seed < Math.min(first + AT_ONCE, FROM + SEEDS); seed++) {
+    living = `seed ${seed}${isOld ? ', from version 1' : ''}${isMoving ? ', moving' : ''}`;
     try {
       await run(seed, isOld, isMoving);
     } catch (error) {

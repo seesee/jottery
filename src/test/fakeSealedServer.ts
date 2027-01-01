@@ -193,11 +193,28 @@ export class FakeSealedServer {
     };
     this.requests.push(request);
     init.signal?.throwIfAborted();
-    const response = await this.before?.(request) ?? this.answer(request);
-    const seen = await this.after?.(request, response) ?? response;
-    init.signal?.throwIfAborted();
-    return seen;
+    const answer = (async () => {
+      const response = await this.before?.(request) ?? this.answer(request);
+      return await this.after?.(request, response) ?? response;
+    })();
+    this.making.add(answer);
+    try {
+      const seen = await answer;
+      init.signal?.throwIfAborted();
+      return seen;
+    } finally {
+      this.making.delete(answer);
+    }
   };
+
+  /** The answers that are being made, with whatever a test does in the middle of one */
+  private making = new Set<Promise<Response>>();
+  /** One of several requests at once can fail or be stopped, and nobody waits for the others then */
+  async whenIdle(): Promise<number> {
+    const { size } = this.making;
+    while (this.making.size > 0) await Promise.allSettled(this.making);
+    return size;
+  }
 
   private answer(request: FakeRequest): Response {
     const { method, path, query, body, apiKey, ifMatch } = request;
