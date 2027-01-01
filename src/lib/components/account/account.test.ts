@@ -19,7 +19,7 @@ import * as initService from '../../services/initService';
 import { unlock } from '../../services/initService';
 import { keyManager } from '../../services/keyManager';
 import { noteService } from '../../services/noteService';
-import { forgetAccount, lookAtAccount, setWait } from '../../services/syncAccount';
+import { forgetAccount, lookAtAccount, setWait, joinView } from '../../services/syncAccount';
 import * as syncAccount from '../../services/syncAccount';
 import { syncRepository } from '../../services/syncRepository';
 import { syncService } from '../../services/syncService';
@@ -259,10 +259,13 @@ describe('a joining whose password was right can be hidden', () => {
     };
     await lookAtAccount(PASSWORD);
     press('Enter password', banner());
+    const seen: unknown[] = [];
+    const stopLooking = joinView.subscribe(view => seen.push(view));
     type(THIRD_PASSWORD);
     press('Carry on');
     await shows('That password doesn\'t open');
-    expect(named(dialog(), 'Hide')).toBeUndefined();
+    stopLooking();
+    expect(seen).toEqual([null]); // it could never be hidden
     type(OTHER_PASSWORD);
     press('Carry on');
     await shows('Read: 2 of 5');

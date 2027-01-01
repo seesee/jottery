@@ -15,7 +15,7 @@ import { vaultReloads } from '../stores/storeHelpers';
 import type { UserSettings } from '../types';
 import { followUp } from './accountMove';
 import { changePassword, unlock } from './initService';
-import { runMove } from './sealedMove';
+import { giveUpMove, runMove } from './sealedMove';
 import {
   accountNeed, canReplaceKey, forgetAccount, generationToPass, isLookDue, isPasswordOwed, joinAccount, keepPaused, lookAtAccount, passwordCase, setWait, uploadAgain,
   upgradeLater, useOwnPassword,
@@ -199,10 +199,13 @@ describe('the upgrade', () => {
     await syncLock.alone(async () => {});
     [held, asked] = [asked, []];
     expect(await lookAtAccount()).toMatchObject({ kind: 'unfinished' }); // that window only syncs
-    await syncLock.whileMoving(async () => {});
-    held = asked;
-    expect(await lookAtAccount()).toEqual({ kind: 'none' });
-    expect(isLookDue()).toBe(true);
+    for (const moving of [() => runMove({ purpose: 'upgrade', password: PASSWORD }), () => giveUpMove('another')]) {
+      asked = [];
+      await moving();
+      held = asked;
+      expect(await lookAtAccount()).toEqual({ kind: 'none' });
+      expect(isLookDue()).toBe(true);
+    }
     held = [];
     expect(await lookAtAccount()).toMatchObject({ kind: 'unfinished' });
     vi.unstubAllGlobals();
