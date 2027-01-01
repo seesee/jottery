@@ -298,6 +298,37 @@ fn a_copy_follows_its_note_until_the_commit_unless_the_user_has_touched_it() {
     }
 }
 
+/// The account was full, so they gave the move up to make room, and wrote in the copy meanwhile. The next move
+/// finds it there, and must not take their text for its own.
+#[test]
+fn a_copy_that_the_user_wrote_in_between_two_moves_is_never_written_over() {
+    for what in ["left alone", "edited"] {
+        let world = with_a_bad_note();
+        let left = left_of(world.ask().by(&world.device));
+        world.server.before(|seen| seen.is(COMMIT).then(|| Answer::coded(507, "storage_quota_exceeded")));
+        let [copy] = <[String; 1]>::try_from(copying(&world, &left).by(&world.device).copied_notes).unwrap();
+        assert!(matches!(give_up(&world.device, &move_id_of(&world.device).unwrap()), GaveUp::Done));
+        if what == "edited" {
+            world.device.retype(&copy, "mine");
+        }
+
+        // Another device changes the note just before the commit
+        let later = world.item("note", BAD, "trip, later", json!({ "modifiedAt": LATER }));
+        once(&world.server, COMMIT, move |server| server.store().old.as_mut().unwrap().plant("note", later));
+        let left = left_of(copying(&world, &left).by(&world.device));
+        let outcome = copying(&world, &left).by(&world.device);
+        assert_done(&world.device, &outcome);
+        world.device.sync();
+
+        let texts = texts_of(&world.account());
+        assert!(texts.contains("note trip, later"), "{what}: {texts:?}");
+        assert_eq!(texts.contains("note mine"), what == "edited", "{what}: {texts:?}");
+        // And one that nobody touched is still known as this device's work
+        let notes = texts.iter().filter(|text| text.starts_with("note ")).count();
+        assert_eq!(notes, if what == "edited" { 2 } else { 1 }, "{what}: {texts:?}");
+    }
+}
+
 /// The note isn't made again, or the user would have to delete it after every stop.
 #[test]
 fn a_copy_that_the_user_has_deleted_for_good_stays_deleted() {

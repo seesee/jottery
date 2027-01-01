@@ -161,7 +161,8 @@ impl Moving<'_, '_, '_> {
                 row.copied_to = Some(id.clone());
                 if *name == source.name && !is_current {
                     row.copied_from = Some(entry.clone());
-                    row.copied_as = notes.get_if_readable(&id, key)?.as_ref().map(mark_of).transpose()?;
+                    // As it was made. What is stored can be from an earlier move, with the user's text in it
+                    row.copied_as = Some(mark_of(&note)?);
                 }
                 sealed.put_move_row(name, &row)?;
             }
