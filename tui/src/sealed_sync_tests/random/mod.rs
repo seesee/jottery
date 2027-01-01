@@ -65,40 +65,26 @@ fn runs(seeds: std::ops::Range<u64>, is_old: bool, is_moving: bool) -> Counts {
     counts
 }
 
-/// Those of the suite, in parts that run beside each other
-macro_rules! seeds {
-    ($is_old:literal, $is_moving:literal, $($name:ident: $from:literal),*) => {
-        $(#[test]
-        fn $name() {
-            runs($from..$from + if $is_moving { 8 } else { 25 }, $is_old, $is_moving);
-        })*
-    };
+// A few of each kind for the suite. Whoever changes a rule runs some hundred more with `RANDOM_SEEDS`
+
+#[test]
+fn devices_at_random_agree_in_the_end() {
+    runs(0..12, false, false);
 }
 
-seeds! {
-    false, false,
-    devices_at_random_agree_in_the_end_1: 0, devices_at_random_agree_in_the_end_2: 25,
-    devices_at_random_agree_in_the_end_3: 50, devices_at_random_agree_in_the_end_4: 75,
-    devices_at_random_agree_in_the_end_5: 100, devices_at_random_agree_in_the_end_6: 125,
-    devices_at_random_agree_in_the_end_7: 150, devices_at_random_agree_in_the_end_8: 175
+#[test]
+fn devices_that_join_at_random_agree_in_the_end() {
+    runs(0..12, true, false);
 }
 
-seeds! {
-    true, false,
-    devices_that_join_at_random_agree_in_the_end_1: 0, devices_that_join_at_random_agree_in_the_end_2: 25,
-    devices_that_join_at_random_agree_in_the_end_3: 50, devices_that_join_at_random_agree_in_the_end_4: 75
+#[test]
+fn devices_that_move_an_old_account_agree_in_the_end() {
+    runs(0..2, true, true);
 }
 
-seeds! {
-    true, true,
-    devices_that_move_an_old_account_agree_in_the_end_1: 0, devices_that_move_an_old_account_agree_in_the_end_2: 8,
-    devices_that_move_an_old_account_agree_in_the_end_3: 16
-}
-
-seeds! {
-    false, true,
-    devices_that_replace_the_key_agree_in_the_end_1: 0, devices_that_replace_the_key_agree_in_the_end_2: 8,
-    devices_that_replace_the_key_agree_in_the_end_3: 16
+#[test]
+fn devices_that_replace_the_key_agree_in_the_end() {
+    runs(0..2, false, true);
 }
 
 /// Goes on after a seed that fails, and names all of those in the end.

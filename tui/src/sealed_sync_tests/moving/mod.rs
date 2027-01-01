@@ -3,6 +3,9 @@
 //! about a server that says no or nothing, `record` about what is stored of a move, `stops` about one
 //! that is ended anywhere, and `hostile` about a server that lies. `either` has an account from before
 //! and a sealed one, for what has to hold of both kinds of move.
+//!
+//! Those of more than two seconds have a new password for each moment or case that they try. A key from
+//! one takes a million rounds, and no two cases may have the same one, or a mix-up would go unseen.
 
 mod either;
 mod hostile;
