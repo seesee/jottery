@@ -165,6 +165,8 @@ export interface SealedServer {
   apiKey: string;
   /** Ends the request under way, and every later one */
   signal?: AbortSignal;
+  /** This device has no vault yet that could be locked */
+  isConnecting?: true;
 }
 
 /** What every request but the first names, so that the server can refuse one that is out of date */
@@ -222,8 +224,8 @@ async function readUpTo(body: ReadableStream<Uint8Array> | null, limit: number, 
 }
 
 /** One request and its whole reply, within its time and only while the app is unlocked */
-async function send({ endpoint, apiKey, signal }: SealedServer, call: Call): Promise<Reply> {
-  if (keyManager.isLocked()) throw new SealedSyncError('locked');
+async function send({ endpoint, apiKey, signal, isConnecting }: SealedServer, call: Call): Promise<Reply> {
+  if (!isConnecting && keyManager.isLocked()) throw new SealedSyncError('locked');
   if (signal?.aborted) throw new SealedSyncError('cancelled');
 
   let request: { url: string; headers: Headers };
