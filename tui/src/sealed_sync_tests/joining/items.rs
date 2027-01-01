@@ -555,6 +555,9 @@ fn saved_searches_go_by_the_same_rules_and_the_later_change_wins() {
     old.set_search(&known, json!({ "deleted": true, "deleted_at": LATER, "modified_at": LATER }));
 
     join(&old.account, &old.device);
+    let pushed = pushed(&old);
+    let has_gone_up = [&same, &other, &lacking, &mine, &late, &early, &gone, &known].map(|id| pushed.contains(&format!("search {id}")));
+    assert_eq!(has_gone_up, [false, false, true, true, true, false, false, false]);
     let names = old.device.search_names().into_iter().collect::<Vec<_>>();
     assert_eq!(names, ["Early", "Lacking", "Mine", "Newer", "Same"]);
     let state_there = |id: &str| match old.account.body("search", id) {

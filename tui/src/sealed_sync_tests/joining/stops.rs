@@ -382,6 +382,62 @@ fn a_second_key_at_any_point_begins_it_again() {
     }
 }
 
+/// What came with the pages so far says nothing any more once another account's key is here, or a
+/// restored backup has everything pulled again. What is gone there since goes up.
+#[test]
+fn what_came_before_it_begins_again_counts_for_nothing() {
+    for has_another_key in [false, true] {
+        let old = old();
+        for number in 1..=6 {
+            old.note(number, &["a"]);
+            old.there(number, &format!("text {number}"), &["a"]);
+        }
+        old.account.server.store().page_limit = 2;
+        let (cancelled, vault) = (old.device.link.cancelled.clone(), old.device.vault.clone());
+        Device::at_points(move |_| {
+            let brought: i64 = vault.borrow().conn().query_row("SELECT COUNT(*) FROM notes WHERE brought = 1", [], |row| row.get(0)).unwrap();
+            if brought > 0 {
+                cancelled.store(true, Ordering::SeqCst);
+            }
+        });
+        try_to_join(&old.account, &old.device);
+        Device::at_no_points();
+        old.device.link.cancelled.store(false, Ordering::SeqCst);
+        assert!((2..6).contains(&old.device.count("notes WHERE brought = 1")));
+
+        let old = if has_another_key { Old { account: Old::moved(&old.account), device: old.device } } else { old };
+        old.account.server.vault(&old.account.on_server, |vault| (1..=6).for_each(|number| vault.lose("note", &id(number))));
+        if has_another_key {
+            join(&old.account, &old.device);
+        } else {
+            old.device.sealed().begin_full_pull().unwrap();
+            old.device.sync();
+        }
+        for number in 1..=6 {
+            assert_eq!(old.account.note(&id(number)).unwrap().content, format!("text {number}"), "another key: {has_another_key}");
+        }
+    }
+}
+
+/// What the old server had taken says nothing of this one, and only its pull says what it has.
+#[test]
+fn nothing_counts_as_accepted_as_it_enters() {
+    let old = one_of_each();
+    let (cancelled, vault) = (old.device.link.cancelled.clone(), old.device.vault.clone());
+    Device::at_points(move |_| {
+        if crate::repository::sealed::SealedSyncRepository::new(vault.borrow().conn()).is_joined().unwrap() {
+            cancelled.store(true, Ordering::SeqCst);
+        }
+    });
+    try_to_join(&old.account, &old.device);
+    Device::at_no_points();
+    assert!(old.device.sealed().is_joining().unwrap());
+    assert!(old.device.count("notes WHERE needs_sync = 0") > 0 && old.device.count("saved_searches WHERE needs_sync = 0") > 0);
+    assert_eq!(old.device.count("notes WHERE needs_sync = 0 AND accepted_token IS NOT NULL"), 0);
+    assert_eq!(old.device.count("saved_searches WHERE needs_sync = 0 AND sync_hash IS NOT NULL"), 0);
+    assert_eq!(old.device.count("notes WHERE brought = 1"), 0);
+}
+
 /// It stops with that, and everything stays here.
 #[test]
 fn a_server_that_is_emptied_or_put_back_at_any_point_takes_nothing_away() {
