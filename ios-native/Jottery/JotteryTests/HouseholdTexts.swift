@@ -37,7 +37,7 @@ struct HouseholdTexts {
         var isLeft = false
         /// The app was closed in the middle of the sitting.
         var isCutOff = false
-        /// Version 1's server had it.
+        /// Version 1's server had it. That makes no version before its answer is there.
         var isTaken = false
         /// It was stored somewhere, and then was nowhere, all before the account moved.
         var wasHere = false
@@ -113,7 +113,7 @@ struct HouseholdTexts {
 
     mutating func skips(_ text: Int) { typed[text].isSkipped = true }
     mutating func givesUp(_ texts: [Int]) { for text in texts { typed[text].isGivenUp = true } }
-    mutating func isSent(_ texts: [Int]) { for text in texts { typed[text].isSent = true } }
+    mutating func isSent(_ texts: [Int]) { for text in texts where !typed[text].isTaken { typed[text].isSent = true } }
     mutating func isInHistory(_ texts: [Int], of noteId: String) { for text in texts { typed[text].inHistoryOf.insert(noteId) } }
 
     mutating func isTaken(_ texts: [Int]) { for text in texts { typed[text].isTaken = true } }

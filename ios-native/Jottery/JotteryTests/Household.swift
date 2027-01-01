@@ -31,18 +31,20 @@ final class Household: @unchecked Sendable {
         var backup: URL?
         /// The notes of the backup that lack what the server had taken by then.
         var backupBehind: [String: ChainBehind] = [:]
-        /// Files that nothing named any more while it still synced with version 1, which leaves some.
+        /// The files it had as it joined.
         var strays: Set<String> = []
 
         init(_ name: String, _ device: SealedDevice) { (self.name, self.device) = (name, device) }
     }
 
     /// Something deleted for good, and what whoever did it had seen of it. `date`: if that device hadn't joined
-    /// yet, as then the later of the two wins.
+    /// yet, as then the later of the two wins. `other`: the token of the other side, if the note waited in a
+    /// conflict. The deletion isn't built on that, so it can come back.
     private struct Purge {
         let name, by: String
         let seen: Set<String>
         let date: Date?
+        let other: String?
     }
 
     enum Line { case good, bad, closes, busy }
@@ -434,6 +436,7 @@ final class Household: @unchecked Sendable {
         for case .version(let version) in try onServer().values { elsewhere.append((version.noteId, marks(version.content))) }
         let had = try storedFiles(member)
         try see(member)
+        let others = try Dictionary(uniqueKeysWithValues: conflicts(member).map { ($0, try member.device.conflict($0)?.serverContentHash) })
         try change()
         deletedFiles.formUnion(try had.subtracting(members.flatMap(storedFiles)).subtracting(serverFiles()))
         let left = Set(try notes(member).map(\.id))
@@ -441,7 +444,7 @@ final class Household: @unchecked Sendable {
         let gone = Set(ids).subtracting(left)
         for (id, texts) in elsewhere where gone.contains(id) { self.texts.deletesUnseen(texts) }
         deleted.formUnion(gone)
-        for id in gone { try purged("note \(id)", member) }
+        for id in gone { try purged("note \(id)", member, other: others[id] ?? nil) }
     }
 
     // MARK: - Backups
@@ -486,6 +489,9 @@ final class Household: @unchecked Sendable {
             try member.device.isLocked(with: SealedDevice.password)
             member.device.clock.set(old.clock.now)
         }
+        // Nobody heard of what it deleted and hadn't sent
+        let unheard = Set(try old.sync.deletions().filter { !$0.sent }.map { "\($0.kind) \($0.id)" })
+        purges.removeAll { $0.by == member.name && unheard.contains($0.name) }
         Self.discard(old)
         try restore(backup, to: member.device)
         if !isJoinedFirst, !isFromBefore { try member.device.join() }
@@ -494,7 +500,7 @@ final class Household: @unchecked Sendable {
         if isJoinedFirst || !isFromBefore {
             try putsBack(all: member)
         } else {
-            putBack.formUnion(try notes(member, \.needsSync).map { "note \($0.id)" })
+            putBack.formUnion(try notes(member, { $0.needsSync && !$0.isOnlyLacked }).map { "note \($0.id)" })
         }
         behind[member.name] = member.backupBehind
         lostFiles.formUnion(try had.subtracting(members.flatMap(storedFiles)).subtracting(serverFiles()))
@@ -983,12 +989,12 @@ final class Household: @unchecked Sendable {
         try see(member)
         guard isFromBefore else { return }
         if try !member.device.sync.isJoined() {
-            let files = try files(member)
-            let waiting = try conflicts(member).compactMap { try member.device.conflict($0)?.serverAttachments }.joined().map(\.data)
-            member.strays = files.stored.subtracting(files.inNotes.values).subtracting(files.inVersions.values).subtracting(waiting)
+            member.strays = try files(member).stored
             for note in try notes(member, { !$0.needsSync && !$0.deletedElsewhere }) { texts.isTaken(try marks(sealed: note.content)) }
         }
-        if !hasMoved { texts.goesUnderVersionOne(there: try everyText()) }
+        guard !hasMoved else { return }
+        for case .note(let note) in try onServer().values { texts.isTaken(marks(note.content)) }
+        texts.goesUnderVersionOne(there: try everyText())
     }
 
     /// Note what this device has now, to tell later what somebody who deletes it hadn't seen.
@@ -1008,9 +1014,9 @@ final class Household: @unchecked Sendable {
 
     private static let binned = ", only put in the bin"
 
-    private func purged(_ name: String, _ member: Member) throws {
+    private func purged(_ name: String, _ member: Member, other: String? = nil) throws {
         let isIn = try member.device.sync.isJoined()
-        purges.append(Purge(name: name, by: member.name, seen: states[name]?[member.name] ?? [], date: isIn ? nil : Date()))
+        purges.append(Purge(name: name, by: member.name, seen: states[name]?[member.name] ?? [], date: isIn ? nil : Date(), other: other))
     }
 
     private func tags(sealed text: String) throws -> String {
@@ -1033,7 +1039,12 @@ final class Household: @unchecked Sendable {
         return purges.compactMap { purge in
             let modifiedAt: String
             switch there[purge.name] {
-            case .note(let note): modifiedAt = note.modifiedAt
+            case .note(let note):
+                if let other = purge.other, note.hashChain.contains(other) {
+                    Self.count("allowed: back as the other side of the conflict that it was deleted in")
+                    return nil
+                }
+                modifiedAt = note.modifiedAt
             case .search(let search) where !search.deleted: modifiedAt = search.modifiedAt
             default: return nil
             }

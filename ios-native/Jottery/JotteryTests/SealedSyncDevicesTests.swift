@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import Testing
 
 @testable import Jottery
@@ -16,17 +17,20 @@ struct SealedSyncDevicesTests {
 
     /// Without the numbers in a note's history: each device counts for itself, a backup gives a number
     /// that two versions share to one of them, and neither is a change. `isFromBefore`: under version 1, each
-    /// device also noted for itself when and why it made a version, and wrote one date in two ways.
+    /// device also noted for itself when, why and on top of what it made a version, and wrote one date in two ways.
     private static func comparable(_ all: [String: SealedBody], isFromBefore: Bool) -> [String: SealedBody] {
         all.compactMapValues { body in
             switch body {
             case .note(var note):
                 note.version = 0
-                if isFromBefore { (note.createdAt, note.modifiedAt) = (asOne(note.createdAt), asOne(note.modifiedAt)) }
+                if isFromBefore {
+                    (note.createdAt, note.modifiedAt) = (asOne(note.createdAt), asOne(note.modifiedAt))
+                    (note.archivedAt, note.lockedAt, note.deletedAt) = (note.archivedAt.map(asOne), note.lockedAt.map(asOne), note.deletedAt.map(asOne))
+                }
                 return .note(note)
             case .version(var version):
                 version.version = 0
-                if isFromBefore { (version.createdAt, version.syncedAt, version.reason) = ("", "", "") }
+                if isFromBefore { (version.createdAt, version.syncedAt, version.reason, version.parentHash) = ("", "", "", nil) }
                 return .version(version)
             case .search(var search):
                 if isFromBefore { (search.createdAt, search.modifiedAt) = (asOne(search.createdAt), asOne(search.modifiedAt)) }
@@ -105,7 +109,11 @@ struct SealedSyncDevicesTests {
             if !removed.isEmpty { Household.count("allowed: files that were removed as their note was being sent", removed.count) }
             let deleted = nowhere.intersection(home.deletedFiles)
             if !deleted.isEmpty { Household.count("allowed: files that were deleted with their note before they had gone up", deleted.count) }
-            let unnamed = files.stored.subtracting(files.inNotes.values).subtracting(files.inVersions.values).subtracting(member.strays)
+            // Of one from before, nobody knows whether the server has it until it's sent or fetched. The app's tidying up takes it
+            let strays = member.strays.subtracting(try member.device.read { try String.fetchAll($0, sql: "SELECT id FROM attachments WHERE uploaded = 1") })
+            let unneeded = files.stored.subtracting(files.inNotes.values).subtracting(files.inVersions.values)
+            let unnamed = unneeded.subtracting(strays)
+            if unnamed.count < unneeded.count { Household.count("allowed: files from before joining that nothing names", unneeded.count - unnamed.count) }
             try check(unnamed.isEmpty, "\(name) keeps files for nothing: \(unnamed)")
 
             let before = try home.dump(member)
