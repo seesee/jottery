@@ -21,7 +21,7 @@ extension SealedArrivals {
             return try end(conflict, over: note, local, remote)
         }
 
-        switch PullRules.decide(local: local, remote: remote) {
+        switch decide(note, local, remote) {
         case .report: return
         case .ignore:
             guard note == nil else { return }
@@ -81,6 +81,14 @@ extension SealedArrivals {
             try bin(note, remote)
         case .resendDeletion: try resend(deletion, local, over: remote)
         }
+    }
+
+    /// Under version 1 a note that was deleted for good could come back, and nobody sends such a deletion again. So a
+    /// device that joins takes the note, or its own bin, once emptied, would delete it for everybody.
+    private func decide(_ note: NoteRecord?, _ local: LocalItem, _ remote: RemoteItem) -> PullAction {
+        let action = PullRules.decide(local: local, remote: remote)
+        guard isJoining, action == .ignore, let note, note.deletedElsewhere, !note.isMarkedUnsent, case .live = remote else { return action }
+        return .take
     }
 
     mutating func changed(_ id: String, endsConflict: Bool = false) {

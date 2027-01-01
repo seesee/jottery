@@ -143,6 +143,25 @@ struct SealedJoinItemsTests {
         }
     }
 
+    /// Under version 1 somebody deleted it for good, so it's in the bin here, and then it came back. Nobody sends that
+    /// deletion again, so this bin would be the one to delete the note for everybody. `isBinnedHere`: the person put it
+    /// there, since.
+    @Test("A note that came back to the account isn't deleted for everybody by the bin of a device that joins", arguments: [false, true])
+    func theBinOfAJoiningDeviceDeletesNothingThatIsBack(isBinnedHere: Bool) async throws {
+        let device = try SealedDevice.before()
+        try device.old("base", id: Self.id) {
+            try SealedDevice.bins()(&$0)
+            ($0.deletedElsewhere, $0.needsSync, $0.onlyBinned) = (true, isBinnedHere, isBinnedHere)
+        }
+        try There.older.make(device)
+        try await device.joins()
+        #expect(try device.text(Self.id) == (isBinnedHere ? "bin: base" : "before"))
+        if !isBinnedHere { #expect(try device.history(Self.id).contains { try ChangeVault.opened($0.content) == "base" }) }
+        _ = try device.notes.purgeOldDeletedNotes(olderThan: 0, key: SealedDevice.key)
+        try await device.synced()
+        #expect((device.server.held("note", Self.id, in: device.account)?.gone == true) == isBinnedHere)
+    }
+
     // MARK: - Searches
 
     /// A search is never asked about: the later change wins, and an edit over a deletion.

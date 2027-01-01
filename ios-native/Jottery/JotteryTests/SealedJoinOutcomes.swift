@@ -136,7 +136,7 @@ let sealedJoinOutcomes: [String: String] = [
 
     "goneElsewhere + nothing": "bin: base | -",
     "goneElsewhere + same": "base | base",
-    "goneElsewhere + older": "bin: base | before",
+    "goneElsewhere + older": "before | before | history: base",
     "goneElsewhere + newer": "theirs | theirs | history: base",
     "goneElsewhere + newerThanMine": "theirs | theirs | history: base",
     "goneElsewhere + another": "theirs | theirs | history: base",
