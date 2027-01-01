@@ -89,6 +89,41 @@ import Testing
         #expect(try device.fileText(file) == "only here")
     }
 
+    /// Looks at the store after every transaction, as an app closed right then would leave it.
+    private final class EachCommit: TransactionObserver, @unchecked Sendable {
+        private let look: (Database) throws -> Bool
+        private(set) var wasWrong = false
+        private(set) var count = 0
+        init(_ look: @escaping (Database) throws -> Bool) { self.look = look }
+        func observes(eventsOfKind eventKind: DatabaseEventKind) -> Bool { true }
+        func databaseDidChange(with event: DatabaseEvent) {}
+        func databaseDidRollback(_ db: Database) {}
+        func databaseDidCommit(_ db: Database) {
+            count += 1
+            if (try? look(db)) != true { wasWrong = true }
+        }
+    }
+
+    /// Nothing says later that the file is still to be sent: the note is as the server has it.
+    @Test("The app is closed between taking the note and marking its file, and the file never goes up")
+    func theFileIsMarkedAsTheNoteIsTaken() async throws {
+        let device = try SealedDevice()
+        let file = try device.file("only here")
+        let id = try device.note("the same", files: [file])
+        try waits(id, device)
+        try wasSent(file, device)
+        try sendsTheSame(id, device)
+        let watch = EachCommit { db in
+            guard try NoteRecord.fetchOne(db, key: id)?.contentHash == SealedDevice.hash("alike") else { return true }
+            return try Bool.fetchOne(db, sql: "SELECT uploaded = 0 FROM attachments WHERE id = ?", arguments: [file.data]) == true
+        }
+        device.server.change { $0.before = { $0.method == "PUT" ? .failure(.networkConnectionLost) : nil } }
+        device.db.dbPool.add(transactionObserver: watch, extent: .databaseLifetime)
+        try await device.syncing()
+        #expect(try device.stored(id)?.contentHash == SealedDevice.hash("alike"))
+        #expect(watch.count > 0 && !watch.wasWrong)
+    }
+
     /// `isLost`: the server once had them, and lost them with the note. Nothing on the other side says that it knew ours.
     @Test("Steps of the history that only this device has never reach the others", arguments: [false, true])
     func stepsOnlyHereGoUp(isLost: Bool) async throws {
