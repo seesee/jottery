@@ -138,9 +138,14 @@ impl Household {
     /// Whether another device has a change to this note that it hasn't sent. That it has synced since
     /// doesn't say that it did: version 1 can refuse a note, or find it in conflict, and go on. What goes up
     /// only because the server lacks it is no change, and gives way to a deletion.
+    /// Nor does a device that is still to join hold what version 1's server has, if another put an older state in
+    /// the bin there. What it sends as it joins is later than that one, and than the deletion of it.
     fn has_unheard(&self, home: &Home, note: &str) -> bool {
+        let deleted = home.device.sealed().deletion(ItemKind::Note, note).unwrap().and_then(|deletion| deletion.hash_chain).unwrap_or_default();
         self.homes().iter().filter(|other| other.name != home.name).any(|other| {
-            other.device.find(note).is_some_and(|note| note.needs_sync) && !other.device.sealed().lacked_tokens(ItemKind::Note).unwrap().contains_key(note)
+            let Some(held) = other.device.find(note) else { return false };
+            let is_later = || held.hash_chain.iter().flatten().any(|token| deleted.contains(token)) && !held.content_hash.iter().any(|token| deleted.contains(token));
+            held.needs_sync && !other.device.sealed().lacked_tokens(ItemKind::Note).unwrap().contains_key(note) || !other.has_joined() && is_later()
         })
     }
 
