@@ -6,11 +6,14 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
+use serde_json::json;
+
 use super::items::{one_of_each, EXPECTED};
 use super::vault::{assert_joined, join, old, try_to_join, Old};
 use crate::change_tests::vault::{token, Vault};
+use crate::repository::sealed::ItemKind;
 use crate::sealed_sync::run::{Point, StopReason};
-use crate::sealed_sync::JoinResult;
+use crate::sealed_sync::{replace_with_own, JoinResult};
 use crate::sealed_sync_tests::device::{id, note_body, save, Account, Device, Kept};
 use crate::sealed_sync_tests::server::{self, Answer, WireItem};
 use crate::sealed_sync_tests::stops::purge;
@@ -249,6 +252,102 @@ fn a_copy_there_that_can_not_be_verified_is_left_alone_wherever_it_stops() {
             assert_eq!(old.device.text(&id(1)), "text 1", "at {nth}");
             assert_eq!(old.device.count("unverified_items"), 1, "at {nth}");
         }
+    }
+}
+
+/// The user can have this device's copy go over it, but only once it's known what that is.
+#[test]
+fn a_copy_there_that_can_not_be_verified_is_not_replaced_while_it_joins() {
+    let mut refused = 0;
+    for nth in 0..20 {
+        let old = old();
+        old.note(1, &["a"]);
+        let mut item = old.account.put_note(note_body(&id(1), "theirs", &[&token("other")]));
+        item.data = item.data[..item.data.len() - 8].to_string() + "AAAAAAA=";
+        old.account.plant(item);
+        let cancelled = old.device.link.cancelled.clone();
+        at(nth, move |_| cancelled.store(true, Ordering::SeqCst));
+        try_to_join(&old.account, &old.device);
+        let replace = || replace_with_own(old.device.conn(), &old.device.key, ItemKind::Note, &id(1)).unwrap();
+        if old.device.sealed().is_joining().unwrap() && old.device.count("unverified_items") == 1 {
+            refused += 1;
+            assert!(!replace(), "at {nth}");
+        }
+        go_on(&old);
+        assert!(replace(), "at {nth}");
+        old.device.sync();
+        assert_eq!(old.account.note(&id(1)).unwrap().content, "text 1", "at {nth}");
+    }
+    assert!(refused > 0);
+}
+
+/// Another device that has the same uploads it, and somebody deletes it there for good. What only goes up
+/// because the server lacks it is no edit that a deletion would lose to, and an edit made since is.
+#[test]
+fn what_was_only_missing_there_is_not_brought_back_wherever_it_stops() {
+    for nth in 0..25 {
+        let old = old();
+        old.note(1, &["a"]);
+        old.note(2, &["a"]);
+        let searches = ["Clean", "Changed"].map(|name| old.search(name));
+        for search in &searches {
+            old.set_search(search, json!({ "content_hash": token("s"), "hash_chain": [token("s")] }));
+        }
+        let cancelled = old.device.link.cancelled.clone();
+        at(nth, move |_| cancelled.store(true, Ordering::SeqCst));
+        try_to_join(&old.account, &old.device);
+        Device::at_no_points();
+        old.device.link.cancelled.store(false, Ordering::SeqCst);
+        let was_in = old.device.sealed().is_joined().unwrap();
+        if was_in {
+            old.device.edit(&id(2), "edited");
+            // Nobody can edit one here yet. This is what an edit does
+            old.device.searches().put_forward(&searches[1], &old.device.key).unwrap();
+        }
+        for (kind, item, from) in [(ItemKind::Note, &id(1), "a"), (ItemKind::Note, &id(2), "a"), (ItemKind::Search, &searches[0], "s"), (ItemKind::Search, &searches[1], "s")] {
+            old.account.put_deletion(kind, item, &[&token("gone"), &token(from)]);
+        }
+        go_on(&old);
+        assert!(old.account.is_gone("note", &id(1)), "at {nth}");
+        assert!(old.account.is_gone("search", &searches[0]), "at {nth}");
+        assert!(old.device.note(&id(1)).deleted && !old.device.search_names().contains("Clean"), "at {nth}: {:?} held {}", old.device.note(&id(1)), old.device.count("held_deletions"));
+        let is_gone = (old.account.is_gone("note", &id(2)), old.account.is_gone("search", &searches[1]));
+        assert_eq!(is_gone, (!was_in, !was_in), "at {nth}: what was changed since stays");
+    }
+}
+
+/// Nor if the account gets another key before it's sent, or the user puts it in the bin.
+#[test]
+fn what_was_only_missing_there_stays_that_through_another_key_and_the_bin() {
+    for (is_binned, is_moved) in [(false, false), (true, false), (false, true)] {
+        let old = old();
+        old.note(1, &["a"]);
+        let search = old.search("Clean");
+        old.set_search(&search, json!({ "content_hash": token("s"), "hash_chain": [token("s")] }));
+        old.account.server.after(|seen, answer| if seen.is("POST sync/push") { Answer::lost() } else { answer });
+        // Nothing of it arrives either
+        let server = old.account.server.clone();
+        let account = old.account.on_server.clone();
+        try_to_join(&old.account, &old.device);
+        old.account.server.behave();
+        server.vault(&account, |vault| {
+            vault.lose("note", &id(1));
+            vault.lose("search", &search);
+        });
+        assert!(old.device.is_unsent(&id(1)) && !old.device.sealed().is_joining().unwrap());
+        if is_binned {
+            old.device.bin(&id(1));
+        }
+        let account = if is_moved { Old::moved(&old.account) } else { Account::existing(&server, account, old.account.sync_key()) };
+        account.put_deletion(ItemKind::Note, &id(1), &[&token("gone"), &token("a")]);
+        account.put_deletion(ItemKind::Search, &search, &[&token("gone"), &token("s")]);
+        if is_moved {
+            join(&account, &old.device);
+        } else {
+            old.device.sync();
+        }
+        assert!(account.is_gone("note", &id(1)) && account.is_gone("search", &search), "binned: {is_binned}, moved: {is_moved}");
+        assert!(old.device.note(&id(1)).deleted, "binned: {is_binned}, moved: {is_moved}: {:?} held {}", old.device.note(&id(1)), old.device.count("held_deletions"));
     }
 }
 

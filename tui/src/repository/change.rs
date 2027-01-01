@@ -324,7 +324,7 @@ impl NoteRepository<'_> {
             if !is_listed {
                 return Ok(());
             }
-            let is_only_change = !self.is_unsent(id)?;
+            let is_only_change = !self.is_unsent(id)? || self.is_only_missing(id)?;
             self.revise(id, key)?;
             self.send_history_again_if_dropped(id)?;
             self.conn.execute(

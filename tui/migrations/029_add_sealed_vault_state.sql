@@ -27,6 +27,11 @@ ALTER TABLE sealed_sync ADD COLUMN password_elsewhere INTEGER NOT NULL DEFAULT 0
 ALTER TABLE notes ADD COLUMN brought INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE saved_searches ADD COLUMN brought INTEGER NOT NULL DEFAULT 0;
 
+-- missing_hash: the content_hash under which an item goes up only because the server lacks it. For as
+-- long as it has that one, nobody has edited it, and a deletion made meanwhile wins.
+ALTER TABLE notes ADD COLUMN missing_hash TEXT;
+ALTER TABLE saved_searches ADD COLUMN missing_hash TEXT;
+
 -- What is known of each account, by its user id, whether or not this device is connected to it
 -- now. It stays when the device leaves, and is in no backup. generation: the highest that this
 -- device ever opened or wrote a key for, so that a server put back to before it is noticed, or 1

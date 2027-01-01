@@ -54,13 +54,14 @@ pub enum JoinResult {
     NeedsPassword { has_own_key: bool },
     WrongPassword { has_own_key: bool },
     SyncIsRunning,
-    /// With `sync`, this device is in the account, and the next sync goes on with what is left.
-    Stopped { stop: SyncStopped, error: Option<anyhow::Error>, sync: Option<Box<SealedOutcome>> },
+    /// `is_in`: this device is in the account all the same, maybe by a key that it has had since, and the
+    /// next sync goes on with what is left. Else nothing has changed. `sync` is the last that ran.
+    Stopped { stop: SyncStopped, error: Option<anyhow::Error>, sync: Option<Box<SealedOutcome>>, is_in: bool },
 }
 
 impl JoinResult {
     fn stopped(reason: StopReason) -> Self {
-        Self::Stopped { stop: reason.into(), error: None, sync: None }
+        Self::Stopped { stop: reason.into(), error: None, sync: None, is_in: false }
     }
 }
 
@@ -109,14 +110,24 @@ fn until_joined(joiner: &Joiner<'_>, on_page: OnPage<'_>, enter_it: impl FnMut(&
     let Some(_alone) = lock::alone(joiner.conn) else {
         return JoinResult::SyncIsRunning;
     };
-    try_joining(joiner, on_page, enter_it).unwrap_or_else(|error| {
+    let mut last = None;
+    let result = try_joining(joiner, on_page, enter_it, &mut last).unwrap_or_else(|error| {
         let stop = stop_for(&error);
-        JoinResult::Stopped { stop, error: Some(error), sync: None }
-    })
+        JoinResult::Stopped { stop, error: Some(error), sync: None, is_in: false }
+    });
+    match result {
+        // It may be in by a key that the account had until just now
+        JoinResult::Stopped { stop, error, sync, .. } => {
+            let is_in = SealedSyncRepository::new(joiner.conn).is_joined().unwrap_or(last.is_some());
+            JoinResult::Stopped { stop, error, sync: sync.or(last), is_in }
+        }
+        result => result,
+    }
 }
 
 fn try_joining(
     joiner: &Joiner<'_>, on_page: OnPage<'_>, mut enter_it: impl FnMut(&AccountVault<'_>, &Reading) -> Entered,
+    last: &mut Option<Box<SealedOutcome>>,
 ) -> Result<JoinResult> {
     let sealed = SealedSyncRepository::new(joiner.conn);
     let mut tries = 1;
@@ -146,6 +157,7 @@ fn try_joining(
         if !needs_key {
             return result_of(&sealed, sync);
         }
+        *last = Some(Box::new(sync));
         if tries == MAX_TRIES {
             return Ok(JoinResult::NeedsPassword { has_own_key: false });
         }
@@ -158,7 +170,7 @@ fn result_of(sealed: &SealedSyncRepository<'_>, sync: SealedOutcome) -> Result<J
         return Ok(JoinResult::Joined { has_other_password: sealed.has_other_password()?, sync: Box::new(sync) });
     }
     let stop = sync.stopped.unwrap_or(StopReason::Left.into());
-    Ok(JoinResult::Stopped { stop, error: None, sync: Some(Box::new(sync)) })
+    Ok(JoinResult::Stopped { stop, error: None, sync: Some(Box::new(sync)), is_in: false })
 }
 
 fn stopped_by(situation: Situation) -> JoinResult {

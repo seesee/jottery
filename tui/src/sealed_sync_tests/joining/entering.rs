@@ -287,14 +287,17 @@ fn a_password_changed_before_it_joins_with_its_own_key_is_the_account_s() {
             join_by(device, Some(now))
         },
     ];
-    for (way, goes_on) in ways.iter().enumerate() {
+    // A move's key too, whichever it was for
+    let purposes = ["first", "upgrade", "replace"];
+    for (way, goes_on) in ways.iter().enumerate().flat_map(|way| purposes.map(|purpose| ((way.0, purpose), way.1))).filter(|(way, _)| way.0 == 1 || way.1 == "first") {
         let (server, device, key) = with_own_key(&first);
+        device.conn().execute("UPDATE pending_key SET purpose = ?1", [way.1]).unwrap();
         change_password(&device, &now);
         let result = goes_on(&device, &key, &now);
         device.sync();
         assert_joined(&device);
-        assert!(opens_for(&device, &server, &now), "way {way}");
-        assert!(!is_owed(&device) && !is_untold(&device) && !has_other_password(&result), "way {way}");
+        assert!(opens_for(&device, &server, &now), "way {way:?}");
+        assert!(!is_owed(&device) && !is_untold(&device) && !has_other_password(&result), "way {way:?}");
     }
 }
 
@@ -388,6 +391,35 @@ fn a_second_key_under_another_password_needs_that_before_anything_goes_up() {
     assert!(matches!(join_by(&old.device, Some(&second)), JoinResult::Joined { .. }));
     let moved = Old { account: moved.take().unwrap(), device: old.device };
     assert_eq!(moved.ending(), EXPECTED);
+}
+
+/// It's in the account by the first key then, which has to be said, as no sync of version 1 goes on.
+#[test]
+fn a_second_key_that_can_not_be_read_says_that_this_device_has_joined() {
+    let old = one_of_each();
+    let password = made_up();
+    wrap_for(&old.account, &password, 1);
+    let (server, on_server, mut passed) = (old.account.server.clone(), old.account.on_server.clone(), 0);
+    Device::at_points(move |_| {
+        passed += 1;
+        if passed == 12 {
+            server.vault(&on_server, |vault| {
+                vault.generation += 1;
+                vault.wrap("no key");
+            });
+        }
+    });
+    let result = join_by(&old.device, Some(&password));
+    Device::at_no_points();
+    assert!(old.device.sealed().is_joined().unwrap());
+    assert!(matches!(&result, JoinResult::Stopped { stop, is_in: true, sync: Some(_), .. } if stop.reason == StopReason::UnreadableKey));
+    assert!(old.account.pushes().is_empty());
+
+    // The same if the server isn't reached any more
+    old.account.server.after(|_, _| Answer::lost());
+    let result = join_by(&old.device, Some(&password));
+    old.account.server.behave();
+    assert!(matches!(&result, JoinResult::Stopped { is_in: true, .. }));
 }
 
 #[test]
@@ -610,4 +642,39 @@ fn a_device_that_left_while_joining_begins_anew() {
     SyncRepository::new(old.device.conn()).record_sealed_pull(chrono::Utc::now()).unwrap();
     join(&old.account, &old.device);
     assert_eq!(old.ending(), EXPECTED);
+}
+
+/// How long it takes, and how many requests. The second device has all of it as the first had.
+#[test]
+#[ignore = "takes long, and measures"]
+fn two_thousand_notes_with_versions() {
+    let server = FakeServer::new();
+    let account = Account::on(&server);
+    let again = Account::existing(&server, account.on_server.clone(), account.sync_key());
+    let devices = [account, again].map(|account| Old { device: old_device(&account), account });
+    for old in &devices {
+        old.device.conn().execute_batch("BEGIN").unwrap();
+        for number in 1..=2000 {
+            // Not with the interface, which reads the whole list each time
+            let note = crate::models::Note { id: id(number), ..crate::models::Note::new(format!("text {number} {}", "word ".repeat(400))) };
+            old.device.notes().create_as_given(&note, &old.device.key).unwrap();
+            old.mark(number, &["b", "a"]);
+            for version in 1..=3 {
+                let of_then = crate::models::Note { version, content: format!("{version} {}", "word ".repeat(400)), ..note.clone() };
+                old.device.versions().create_version(&of_then, crate::sealed_sync_tests::device::long_ago(), crate::repository::VersionReason::Sync, &old.device.key).unwrap();
+            }
+        }
+        old.device.conn().execute_batch("COMMIT").unwrap();
+    }
+    for (old, what) in devices.iter().zip(["sends all", "has all"]) {
+        server.seen();
+        let begun = std::time::Instant::now();
+        let outcome = join(&old.account, &old.device);
+        let took = begun.elapsed();
+        let mut requests: BTreeMap<String, usize> = BTreeMap::new();
+        server.seen().iter().for_each(|seen| *requests.entry(format!("{} {}", seen.method, seen.path.rsplit('/').next().unwrap_or(""))).or_default() += 1);
+        eprintln!("MEASURED {what}: {took:?}, pulled {}, pushed {}, {requests:?}", outcome.pulled, outcome.pushed);
+        assert_eq!(old.device.count("notes"), 2000);
+    }
+    assert_eq!(server.vault(&devices[0].account.on_server, |vault| vault.all().len()), 8000);
 }

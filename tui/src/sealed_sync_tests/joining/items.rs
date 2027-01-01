@@ -209,6 +209,38 @@ fn one_whose_date_makes_no_token_stops_nothing() {
     assert_eq!(note_there(&old, 1).content, "text 1");
 }
 
+/// A row that this program never writes. It is held back at worst, and keeps nothing else from going up.
+#[test]
+fn a_damaged_row_stops_nothing() {
+    let chains = ["\"x\"", "{\"a\":1}", "[null]", "[[]]", "7", "no json"];
+    let lists = ["[null]", "{}", "[{}]", "7", "no json"];
+    for (is_unsent, is_there) in [(false, false), (true, false), (false, true), (true, true)] {
+        let old = old();
+        let damaged = chains.map(|chain| ("hash_chain", chain)).into_iter().chain(lists.map(|list| ("attachments", list)));
+        for (number, (column, value)) in (1..).zip(damaged) {
+            old.note(number, &["a"]);
+            old.set_note(number, json!({ column: value, "needs_sync": is_unsent }));
+            if is_there {
+                old.there(number, "theirs", &["b", "a"]);
+            }
+        }
+        for chain in chains {
+            let search = old.search(chain);
+            old.set_search(&search, json!({ "hash_chain": chain, "needs_sync": is_unsent }));
+        }
+        old.note(99, &["a"]);
+        let about = format!("unsent: {is_unsent}, there: {is_there}");
+        let outcome = join(&old.account, &old.device);
+        assert_eq!(note_there(&old, 99).content, "text 99", "{about}");
+        assert_eq!(old.account.server.vault(&old.account.on_server, |vault| vault.all().iter().filter(|item| item.kind == "search").count()), 6, "{about}");
+        let named: BTreeSet<String> = outcome.held_back.into_iter().map(|item| item.id).chain(outcome.conflicts).collect();
+        for number in 1..=11 {
+            let has_gone_up = old.account.note(&id(number)).is_some_and(|note| is_there || note.content == format!("text {number}"));
+            assert!(has_gone_up || number > 6 && named.contains(&id(number)), "{about}: {number} is neither there nor named");
+        }
+    }
+}
+
 // ---------------------------------------------------------------- With an unsent edit
 
 #[test]

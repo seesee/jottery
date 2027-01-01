@@ -80,14 +80,14 @@ const STATEMENTS: &[(&str, &str, usize)] = &[
     ("repository/note.rs", "hard_delete", 2),
     ("repository/note_version.rs", "delete_versions_for_note", 1),
     // As a device joins one with notes from before
-    ("repository/joining.rs", "begin_joining", 1),
+    ("repository/joining.rs", "begin_joining", 2),
     ("repository/joining.rs", "prepare_notes", 1),
     ("repository/joining.rs", "prepare_searches", 1),
     ("repository/joining.rs", "mark_brought", 2),
     ("repository/joining.rs", "forget_brought", 2),
     ("repository/joining.rs", "drop_old_deletion", 1),
     ("repository/joining.rs", "finish_joining", 1),
-    ("repository/joining.rs", "mark_no_edit", 1),
+    ("repository/joining.rs", "mark_only_missing", 1),
     ("repository/joining.rs", "leave_in_bin", 1),
 ];
 

@@ -20,6 +20,9 @@ use crate::sealed_join_rules::{after_full_pull, prepare_to_join, token_before_jo
 /// Its last page is stored together with all that follows from it.
 const PULLING: &str = "pull";
 
+/// An item that goes up only because the server lacks it. An edit gives it another token.
+pub(super) const ONLY_MISSING: &str = "needs_sync = 1 AND missing_hash IS NOT NULL AND missing_hash = content_hash";
+
 /// A deletion that waited to be sent when this device joined
 pub struct OldDeletionRow {
     pub kind: ItemKind,
@@ -100,6 +103,10 @@ impl SealedSyncRepository<'_> {
     /// hash may not have moved with the change. Done again, it does no harm.
     pub fn begin_joining(&self, keys: &SyncKeys) -> Result<()> {
         self.forget_brought()?;
+        // What only went up because the account lacked it is as clean as before
+        for table in ["notes", "saved_searches"] {
+            self.conn.execute(&format!("UPDATE {table} SET needs_sync = 0 WHERE {ONLY_MISSING}"), [])?;
+        }
         // One that was taken out of the bin again is an edit, and the server has it or is to get it
         self.conn.execute("UPDATE notes SET deleted_elsewhere = 0 WHERE deleted_elsewhere = 1 AND deleted = 0", [])?;
         self.prepare_notes(keys)?;
@@ -249,7 +256,7 @@ impl SealedSyncRepository<'_> {
                     let token = notes.standing(&id, key)?.content_hash.context("Every note has a token by now")?;
                     notes.mark_unsent(&id, &token, None)?;
                     if !unsent {
-                        notes.mark_no_edit(&id)?;
+                        notes.mark_only_missing(&id)?;
                     }
                 }
                 // It's in the bin here too, which is all that the other device's deletion asks for
@@ -259,7 +266,9 @@ impl SealedSyncRepository<'_> {
         }
         goes_up |= self.conn.execute(
             // One that is deleted, and was known to be, says nothing to a server that has no trace of it
-            "UPDATE saved_searches SET needs_sync = 1, sync_hash = NULL WHERE brought = 0 AND (deleted = 0 OR needs_sync = 1)",
+            "UPDATE saved_searches SET needs_sync = 1, sync_hash = NULL,
+                missing_hash = CASE WHEN needs_sync = 0 AND synced_at IS NOT NULL THEN content_hash END
+             WHERE brought = 0 AND (deleted = 0 OR needs_sync = 1)",
             [],
         )? > 0;
         self.forget_brought()?;
@@ -272,8 +281,8 @@ impl NoteRepository<'_> {
     /// A note goes up only as the server lacks it: nobody has changed it since another server had it.
     /// If another device uploads it first and then deletes it, that deletion counts, as it does for
     /// one that only went to the bin.
-    fn mark_no_edit(&self, id: &str) -> Result<()> {
-        self.conn.execute("UPDATE notes SET only_binned = 1 WHERE id = ?1", params![id])?;
+    fn mark_only_missing(&self, id: &str) -> Result<()> {
+        self.conn.execute("UPDATE notes SET missing_hash = content_hash WHERE id = ?1", params![id])?;
         Ok(())
     }
 

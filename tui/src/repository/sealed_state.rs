@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension};
 
 use super::change::Standing;
+use super::joining::ONLY_MISSING;
 use super::saved_search::StoredSearch;
 use super::sealed::{ItemKind, SealedSyncRepository, StoredDeletion};
 use super::sync::SyncRepository;
@@ -43,6 +44,8 @@ pub struct HeldNote {
     /// The last revision a server accepted
     pub accepted: Option<String>,
     pub is_unsent: bool,
+    /// But not edited: it goes up because the server lacks it
+    pub is_only_missing: bool,
     pub is_deleted_elsewhere: bool,
     /// The chain of another device's deletion, about which the user is to be asked
     pub waiting_deletion: Vec<String>,
@@ -55,8 +58,9 @@ pub struct HeldNote {
 }
 
 impl HeldNote {
+    /// Or not even that, as it only goes up because the server lacks it
     pub fn is_only_binned(&self) -> bool {
-        self.row.as_ref().is_some_and(|row| row.only_binned)
+        self.is_only_missing || self.row.as_ref().is_some_and(|row| row.only_binned)
     }
 
     pub fn local(&self) -> LocalItem {
@@ -84,6 +88,8 @@ pub struct HeldSearch {
     pub chain: Vec<String>,
     pub accepted: Option<String>,
     pub is_unsent: bool,
+    /// See `HeldNote`
+    pub is_only_missing: bool,
 }
 
 impl HeldSearch {
@@ -92,7 +98,7 @@ impl HeldSearch {
             token: Some(self.token.clone()),
             chain: self.chain.clone(),
             unsent: self.is_unsent,
-            only_binned: false,
+            only_binned: self.is_only_missing,
             deleted_elsewhere: false,
         }
     }
@@ -158,6 +164,7 @@ impl NoteRepository<'_> {
             token: standing.content_hash.unwrap_or_default(),
             accepted: standing.accepted_token,
             is_unsent: self.is_unsent(id)?,
+            is_only_missing: self.is_only_missing(id)?,
             is_deleted_elsewhere: self.is_deleted_elsewhere(id)?,
             waiting_deletion: self.waiting_deletion(id)?,
             is_in_conflict: conflict.is_some(),
@@ -190,6 +197,13 @@ impl NoteRepository<'_> {
         SealedSyncRepository::new(self.conn).take_deletion(ItemKind::Note, &taken.id)?;
         self.forget_held_deletion(&taken.id)?;
         self.end_conflict(&taken.id)
+    }
+
+    /// Whether a note goes up only because the server lacks it, and nobody has edited it
+    pub(super) fn is_only_missing(&self, id: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM notes WHERE id = ?1 AND {ONLY_MISSING})"), params![id], |row| row.get(0),
+        )?)
     }
 
     pub fn is_in_conflict(&self, id: &str) -> Result<bool> {
@@ -526,6 +540,9 @@ impl SavedSearchRepository<'_> {
             return Ok(None);
         };
         let is_unsent = self.is_unsent(id)?;
+        let is_only_missing = self.conn.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM saved_searches WHERE id = ?1 AND {ONLY_MISSING})"), params![id], |row| row.get(0),
+        )?;
         let standing = Standing {
             content_hash: row.content_hash.clone(),
             parent_hash: row.parent_hash.clone(),
@@ -540,6 +557,7 @@ impl SavedSearchRepository<'_> {
             token: standing.content_hash.context("Every search has a token by now")?,
             accepted: standing.accepted_token,
             is_unsent,
+            is_only_missing,
             row,
         }))
     }
@@ -571,9 +589,10 @@ impl SavedSearchRepository<'_> {
         self.conn.execute(
             "INSERT OR REPLACE INTO saved_searches (
                 id, name, query, sort_order, created_at, modified_at, synced_at, deleted, deleted_at, version,
-                needs_sync, content_hash, parent_hash, hash_chain, sync_hash, extra, brought
+                needs_sync, content_hash, parent_hash, hash_chain, sync_hash, extra, brought, missing_hash
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                COALESCE((SELECT brought FROM saved_searches WHERE id = ?1), 0))",
+                COALESCE((SELECT brought FROM saved_searches WHERE id = ?1), 0),
+                (SELECT missing_hash FROM saved_searches WHERE id = ?1))",
             params![
                 &search.id,
                 &search.name,

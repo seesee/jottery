@@ -156,12 +156,13 @@ fn rounds(run: &mut Run<'_>, on_page: &mut dyn FnMut(usize, u64)) -> Result<()> 
 
 /// Have this device's copy go up over one of the server's that can't be verified, as the user
 /// chose. It becomes a change of its own, so that every device takes it. False if there is
-/// nothing here to put there, or the note waits in a conflict, or nothing is wrong with it.
+/// nothing here to put there, or the note waits in a conflict, or nothing is wrong with it. While this
+/// device joins too: what it holds is still to be compared.
 #[allow(dead_code)] // Offered to the user with the rest of what they are to decide
 pub fn replace_with_own(conn: &Connection, key: &[u8; 32], kind: ItemKind, id: &str) -> Result<bool> {
     atomically(conn, || {
         let sealed = SealedSyncRepository::new(conn);
-        if !sealed.unverified()?.iter().any(|item| item.kind == kind && item.id == id && item.rev.is_some()) {
+        if sealed.is_joining()? || !sealed.unverified()?.iter().any(|item| item.kind == kind && item.id == id && item.rev.is_some()) {
             return Ok(false);
         }
         let is_changed = match kind {

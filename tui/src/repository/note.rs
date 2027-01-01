@@ -4,6 +4,7 @@ use tracing::warn;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::atomically;
+use super::joining::ONLY_MISSING;
 use super::sealed::{decrypt_extra, encrypt_extra, SealedSyncRepository};
 use crate::crypto::{update_hash_chain, CryptoService, EncryptedData};
 use crate::models::{sync::SentDate, Attachment, Note, SyntaxLanguage};
@@ -159,10 +160,11 @@ pub(super) const IN_CONFLICT: &str =
 
 /// A note with something the server hasn't got, which a deletion made on another device
 /// mustn't remove. Being put in the bin doesn't count, if that is all that is unsent:
-/// `delete` records the hash the server had in `sync_hash`, and `only_binned` for a token.
+/// `delete` records the hash the server had in `sync_hash`, and `only_binned` for a token. Nor does
+/// one that goes up only because the server lacks it.
 fn has_unsent_change_sql() -> String {
     format!(
-        "({IN_CONFLICT} OR (notes.needs_sync = 1 AND notes.only_binned = 0 AND (
+        "({IN_CONFLICT} OR (notes.needs_sync = 1 AND notes.only_binned = 0 AND NOT ({ONLY_MISSING}) AND (
             notes.deleted = 0 OR notes.content_hash IS NULL OR notes.content_hash IS NOT notes.sync_hash
         )))"
     )
