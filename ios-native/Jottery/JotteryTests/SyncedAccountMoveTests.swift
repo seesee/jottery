@@ -128,6 +128,26 @@ struct SyncedAccountMoveTests {
         #expect(later.account.moveSaid == "done")
     }
 
+    /// What the person has to see to isn't tried again at every unlock.
+    @Test("An upgrade that the server refuses starts again at every unlock, or one that only lost the connection never does", arguments: [true, false])
+    func afterAStop(isRefused: Bool) async throws {
+        let app = try await upgrading()
+        app.device.server.change { $0.before = { $0.isItems ? isRefused ? FakeSealedServer.refuse(403) : .failure(.notConnectedToInternet) : nil } }
+        _ = await app.account.startMove(.upgrade, password: Quick.password)
+        await app.isIdle()
+        #expect(app.account.moveSaid == (isRefused ? "stopped: disabled, isKept" : "stopped: offline, isKept"))
+        app.device.isHonest()
+        let later = try await app.reopened()
+        _ = await later.account.followUp(password: Quick.password)
+        await later.isIdle()
+        #expect(later.account.moveSaid == (isRefused ? "-" : "done"))
+        guard isRefused else { return }
+        #expect(later.account.topCard?.title == AccountWords(.moveUnfinishedUpgrade))
+        #expect(await later.account.carryOn(password: Quick.password))
+        await later.isIdle()
+        #expect(later.account.moveSaid == "done")
+    }
+
     @Test("While nobody knows whether the server switched, nobody is told that it hasn't") func uncertain() async throws {
         let app = try await upgrading()
         await app.device.losesTheReply {
@@ -247,6 +267,12 @@ struct SyncedAccountMoveTests {
         _ = await app.account.startMove(.upgrade, password: Quick.nextPassword)
         await app.isIdle()
         #expect(app.account.moveSaid == "password: account")
+        // This phone's own once more, which isn't what was asked for
+        for wrong in [Quick.nextPassword, Quick.thirdPassword, Quick.nextPassword] {
+            _ = await app.account.answer(password: wrong)
+            await app.isIdle()
+            #expect(app.account.moveSaid == "password: account, wrong")
+        }
         _ = await app.account.answer(password: Quick.thirdPassword)
         await app.isIdle()
         #expect(app.account.moveSaid == "password: account, wrong")

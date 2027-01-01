@@ -10,7 +10,7 @@ struct AccountNotes: Codable, Equatable, Sendable {
     var isUpgradeOffered = false
     /// The server's notes were deleted, and the person was asked what to do, or has chosen to keep sync paused.
     var emptied: Emptied?
-    /// They have stopped the move that is stored, so it doesn't go on by itself.
+    /// They have stopped the move that is stored, or it waits for something that only they can do, so it doesn't go on by itself.
     var isMoveStopped = false
     /// What is known of why the server's key doesn't open with this vault's password. Only good while that is so
     /// (`SyncRepository.keyMark`).

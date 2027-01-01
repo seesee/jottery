@@ -79,6 +79,8 @@ extension SyncedAccount {
         /// The vault's password was changed for it.
         let hasNewPassword: Bool
         var password: String
+        /// It was asked for the account's, so that this vault's own is no longer an honest mistake.
+        var wasAskedForAccounts = false
         /// The list as it was last shown.
         var shown: [LeftItem]?
         var agreed: Set<MoveAgreement> = []
@@ -298,9 +300,8 @@ extension SyncedAccount {
             let before = moving.shown.map { Set($0.map(\.agreement)) }
             moving.shown = items
             show(moving, .agree(items, fresh: before.map { before in Set(items.filter { !before.contains($0.agreement) }.map(\.key)) }))
-        case .needsPassword: show(moving, .password(.account, wasWrong: false))
-        // The first one was this vault's, which is no mistake of the person's
-        case .wrongPassword: show(moving, .password(.account, wasWrong: await !app.verifyVaultPassword(moving.password)))
+        case .needsPassword: await askForAccounts(moving, isWrong: false)
+        case .wrongPassword: await askForAccounts(moving, isWrong: true)
         case .inProgress(let mover):
             // One that is no longer on the account doesn't finish it
             let isIdle = mover.lastActivity.map { Date().timeIntervalSince($0) >= Self.idle } ?? false
@@ -312,10 +313,14 @@ extension SyncedAccount {
         case .syncIsRunning: await stop(moving, .alreadySyncing)
         case .stopped(let stop, let mayBeDone):
             let reason = StopReason(stop)
-            // Stopped by the person, it doesn't go on by itself the next time
-            if reason == .cancelled { rememberStopped(true) }
             await self.stop(moving, reason, isUncertain: mayBeDone)
         }
+    }
+
+    /// The first one typed was this vault's, and calling that wrong would be false. Once the account's was asked for, it is wrong.
+    private func askForAccounts(_ moving: Moving, isWrong: Bool) async {
+        let isVaults = await app.verifyVaultPassword(moving.password)
+        show(moving, .password(.account, wasWrong: moving.wasAskedForAccounts ? isWrong || isVaults : isWrong && !isVaults))
     }
 
     /// The server lets another device take over after this long.
@@ -332,6 +337,7 @@ extension SyncedAccount {
     }
 
     private func end(_ moving: Moving, _ step: MoveView.Step) async {
+        if !step.passes { rememberStopped(true) }
         showWhatIsLeft(moving)
         var passwordChanged = moving.hasNewPassword
         if case .done = step { passwordChanged = false }
@@ -357,7 +363,7 @@ extension SyncedAccount {
             done.passwordDiffers = passwordDiffers
             await end(moving, .done(done))
         case .needsPassword: show(moving, .password(.vault, wasWrong: false))
-        case .wrongPassword: show(moving, .password(.account, wasWrong: await !app.verifyVaultPassword(moving.password)))
+        case .wrongPassword: await askForAccounts(moving, isWrong: true)
         case .syncIsRunning: await stop(moving, .alreadySyncing)
         case .stopped(let stop, _, _):
             // It has the key, so the next sync goes on with what is left
@@ -376,6 +382,7 @@ extension SyncedAccount {
         }
         guard self.current === current else { return true }
         current.password = password
+        current.wasAskedForAccounts = current.wasAskedForAccounts || whose == .account
         go(current)
         return true
     }
@@ -466,6 +473,16 @@ extension SyncedAccount {
     /// The end was seen.
     func dismissMove() {
         if current == nil { move = nil }
+    }
+}
+
+private extension MoveView.Step {
+    /// Whether nothing is left of it, or what ended it goes by without the person, so that it goes on at the next unlock.
+    /// Anything else waits for them.
+    var passes: Bool {
+        if case .done = self { return true }
+        guard case .stopped(let stopped) = self else { return false }
+        return [.busy, .offline, .timedOut, .serverError, .locked].contains(stopped.reason)
     }
 }
 
