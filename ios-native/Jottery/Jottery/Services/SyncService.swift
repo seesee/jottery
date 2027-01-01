@@ -1186,13 +1186,9 @@ actor SyncService {
             // if it refuses, the note comes back on a later pull.
             guard !pendingDeletions.contains(syncNote.id) else { continue }
             undelivered.remove(syncNote.id)
-            guard isReadable(syncNote) || canTake(unreadable: syncNote) else {
-                try syncRepo.recordUnreadable(kind: NoteRecord.kind, id: syncNote.id)
-                changes.unreadableIds.insert(syncNote.id)
-                continue
-            }
             do {
                 try processNote(syncNote, syncedAt: now, changes: &changes)
+                if changes.unreadableIds.contains(syncNote.id) { continue }
                 // Index attachment refs by their blob ID (ref.data)
                 for ref in syncNote.attachments {
                     attachmentMetadata[ref.data] = ref
@@ -1298,17 +1294,11 @@ actor SyncService {
 
     private func isReadable(_ note: SyncNote) -> Bool { canRead(note.content) && note.tags.allSatisfy(canRead) }
 
-    /// Whether a copy that can't be read, which may be under another key, or damaged, can be dealt with as any other:
-    /// not if it would go over a good one, which may be in no history. That one stays, and the next copy that can be
-    /// read is taken. A conflict is for the user, and says what can't be read.
-    private func canTake(unreadable note: SyncNote) -> Bool {
-        guard !pendingConflicts.contains(where: { $0.id == note.id }) else { return true }
-        // With tags that don't open there's no row to be made of it
-        guard let local = try? noteRepo.getRaw(id: note.id) else { return note.tags.allSatisfy(canRead) }
-        switch Self.action(forPulled: note, local: local) {
-        case .take: return !canRead(local.content) && note.tags.allSatisfy(canRead)
-        case .keepLocal, .conflict: return true
-        }
+    /// Whether a copy that can't be read, which may be under another key, or damaged, can be stored as any other: not over
+    /// a good one, which may be in no history. That one stays, and the next copy that can be read is taken. With tags that
+    /// don't open there's no row to be made of it. A conflict is for the user, and says what can't be read.
+    private func canTake(unreadable note: SyncNote, replacing local: NoteRecord?) -> Bool {
+        note.tags.allSatisfy(canRead) && !(local.map { canRead($0.content) } ?? false)
     }
 
     /// Build a NoteRecord from a SyncNote for local storage.
@@ -1433,6 +1423,11 @@ actor SyncService {
         }
 
         func take(replacing local: NoteRecord?) throws {
+            guard isReadable(syncNote) || canTake(unreadable: syncNote, replacing: local) else {
+                try syncRepo.recordUnreadable(kind: NoteRecord.kind, id: syncNote.id)
+                changes.unreadableIds.insert(syncNote.id)
+                return
+            }
             try noteRepo.insertOrReplace(buildNoteRecord(from: syncNote, syncedAt: syncedAt, local: local))
             changes.updatedIds.insert(syncNote.id)
         }
