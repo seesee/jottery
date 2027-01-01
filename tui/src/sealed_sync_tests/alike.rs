@@ -675,6 +675,73 @@ fn it_is_kept_too_if_that_is_heard_as_this_device_joins() {
     }
 }
 
+/// The person chose the other side, and then somebody goes on from this one. No conflict is open any more, and the
+/// server's chain has the token of what was chosen
+#[test]
+fn the_other_side_that_was_chosen_is_kept_if_somebody_went_on_from_this_side() {
+    for by in [By::Bin, By::File, By::Text] {
+        for joins in [false, true] {
+            let world = OneToken::new(by);
+            world.device.settle(&id(1), Choice::Servers);
+            world.device.sync();
+            assert!(world.device.conflict(&id(1)).is_none() && !world.device.is_unsent(&id(1)));
+            let before = world.device.history(&id(1)).len();
+            let moved;
+            let account = if joins {
+                moved = Old::moved(&world.account);
+                &moved
+            } else {
+                &world.account
+            };
+            world.goes_on_from_this_side(account, "by another device");
+            let lost = if joins {
+                join(account, &world.device);
+                0
+            } else {
+                world.device.sync().lost_by_server.len()
+            };
+            let kept = usize::from(by != By::Bin);
+            world.is_mine("mine, by another device");
+            assert_eq!((world.kept_by(&world.device), world.device.history(&id(1)).len()), (kept, before + kept), "{by:?}, {joins}");
+            assert_eq!(lost, 0, "{by:?}: the server has lost nothing");
+            sync_all(&world.device);
+            let other = account.device();
+            other.sync();
+            assert_eq!((world.kept_by(&world.device), world.kept_by(&other)), (kept, kept), "{by:?}, {joins}: once, and everywhere");
+            let versions = world.device.history(&id(1));
+            assert!(versions.iter().all(|version| by == By::Bin || version.content_hash.as_ref() != Some(&world.token)), "{by:?}, {joins}");
+        }
+    }
+}
+
+/// What the newer state says itself needn't be kept, and nobody had two states of an ordinary token
+#[test]
+fn what_was_chosen_is_not_kept_if_it_is_there_anyway_or_was_known() {
+    for by in [By::Bin, By::File, By::Text] {
+        let world = OneToken::new(by);
+        world.device.settle(&id(1), Choice::Servers);
+        world.device.sync();
+        let before = world.device.history(&id(1)).len();
+        world.account.change_there(&id(1), |note| note.pinned = true);
+        world.device.sync();
+        assert!(world.device.note(&id(1)).pinned);
+        assert_eq!(world.device.history(&id(1)).len(), before, "{by:?}");
+    }
+    let account = Account::new();
+    let device = account.device();
+    device.write(&id(1), "before");
+    device.sync();
+    account.change_there(&id(1), |note| note.content = "theirs".to_string());
+    device.edit(&id(1), "mine");
+    device.sync();
+    device.settle(&id(1), Choice::Servers);
+    device.sync();
+    let before = device.history(&id(1)).len();
+    account.change_there(&id(1), |note| note.content = "theirs, longer".to_string());
+    device.sync();
+    assert_eq!((device.text(&id(1)).as_str(), device.history(&id(1)).len()), ("theirs, longer", before));
+}
+
 /// The history can have this side's state under the token that both had. That one isn't the other
 #[test]
 fn a_version_of_this_side_does_not_stand_for_the_other() {

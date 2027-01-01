@@ -291,8 +291,11 @@ impl Meeting<'_, '_> {
         let now = self.run.now();
         let trace = self.trace();
         // One token is one state, so with another under it, this one is known to nobody
-        let has_other_contents = self.held.token == self.token;
-        let is_lost = has_other_contents || trace == Trace::Lost;
+        let is_other_state = self.held.token == self.token;
+        // The person once chose this one of two under one token, and the chain may mean the other
+        let is_one_of_two = !self.held.token.is_empty() && self.held.twofold_token.as_ref() == Some(&self.held.token);
+        let has_other_contents = is_other_state || is_one_of_two;
+        let is_lost = is_other_state || trace == Trace::Lost;
         let kept_for = match trace {
             _ if self.held.row.is_none() => None,
             _ if has_other_contents => Some(KeptFor::AllDespiteToken),
