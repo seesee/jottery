@@ -346,6 +346,10 @@ fn take_look(app: &mut App, mut looked: Looked, before: Option<(MovePurpose, usi
     if let Need::Upgrade { never_synced, .. } = &mut need {
         *never_synced |= was_new_here;
     }
+    // It stays the second one that is asked for. This look had none to try
+    if let (Need::Password { is_another: true, .. }, Need::Password { is_another, trouble: None, .. }) = (&app.account.need, &mut need) {
+        *is_another = true;
+    }
     app.account.need = need;
     read_facts(app);
     // The program was closed as the server switched, and this device has just followed: that is the end of it
@@ -618,7 +622,7 @@ fn end_joining(app: &mut App, result: JoinResult, is_own: bool) {
         Need::Password { why, .. } => why,
         _ => PasswordFor::Replaced,
     };
-    let need = app.db.as_ref().and_then(|db| need_after(db.connection(), why, &result));
+    let need = app.db.as_ref().and_then(|db| need_after(db.connection(), why, &result, true));
     let over = match &result {
         JoinResult::Joined { .. } if is_own => Some("password.fixed"),
         JoinResult::Joined { has_other_password: true, .. } => Some("join.done_differs"),

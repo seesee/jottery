@@ -713,6 +713,26 @@ fn a_joining_whose_password_was_right_can_be_hidden_and_its_end_is_told() {
     assert_eq!(person.app(|app| app.all_notes().len()), 3);
 }
 
+/// Found with the real server: the second sync, which has no password to try, called it one that is
+/// left, once more, of somebody who had typed none
+#[test]
+fn a_device_whose_key_was_replaced_elsewhere_is_told_that_however_often_it_syncs() {
+    let world = new_world();
+    world.device.sync();
+    let person = Person::at(&world.device);
+    person.unlock();
+    let theirs = made_up();
+    let wrapped = crate::crypto::sealed::wrap_sync_key(&world.account.sync_key(), &theirs, &world.account.on_server.user_id, 3).unwrap();
+    world.server.vault(&world.account.on_server, |vault| {
+        vault.generation = 3;
+        vault.wrap(&wrapped);
+    });
+    person.key('y').key('y').key('y').key('u').reads("join.replaced").reads_nothing_of("join.almost");
+    person.enter(&made_up()).reads("join.wrong").reads("join.replaced").reads_nothing_of("join.almost");
+    person.press(KeyCode::Esc).key('y').key('u').reads("join.replaced").reads_nothing_of("join.almost");
+    person.enter(&theirs).reads("join.done_differs");
+}
+
 /// Whether or not a page of the first had come
 #[test]
 fn a_right_password_is_not_called_wrong_if_the_key_is_another_by_then() {
@@ -737,6 +757,7 @@ fn a_right_password_is_not_called_wrong_if_the_key_is_another_by_then() {
         });
         person.enter(&first).reads("join.almost").reads_nothing_of("join.wrong");
         account.server.behave();
+        person.press(KeyCode::Esc).key('y').key('u').reads("join.almost");
         person.enter(&second).reads("join.done_differs");
     }
 }
