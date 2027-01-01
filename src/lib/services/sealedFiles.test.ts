@@ -8,7 +8,7 @@ import {
   closeVault, DAY, encrypt, EARLIER, ID, joinedVault, noteBody, NOW, pushes, runOf, saveTwice, sealed, sealedDeletion, serverBody, synced, textsOnServer, token,
   type JoinedVault,
 } from '../../test/sealedVault';
-import { getSent } from '../../test/sealedRecords';
+import { getSent, putSealed } from '../../test/sealedRecords';
 import { arrivedAttachments, settings } from '../stores/appStore';
 import type { Attachment, ExportData, Note, NoteVersion } from '../types';
 import { attachmentService } from './attachmentService';
@@ -16,10 +16,10 @@ import { resolveKeepBoth, resolveKeepMine, resolveKeepServer } from './conflictS
 import { getDB, STORES } from './db';
 import { importNotes } from './exportService';
 import { noteService } from './noteService';
-import { sealFile } from './sealedItems';
+import { bodyOfNote, sealFile } from './sealedItems';
 import { push } from './sealedPush';
 import { syncSealed } from './sealedSync';
-import { lostUploadsKey, syncRepository } from './syncRepository';
+import { lostUploadsKey, sentKey, syncRepository } from './syncRepository';
 import { syncService } from './syncService';
 import { repairAttachment, resetVaultHealth, serverMissingAttachments } from './vaultHealthService';
 
@@ -149,6 +149,48 @@ describe('files that go up', () => {
     await synced(vault);
     expect(paths(isPut)).toEqual([files[0].id]);
     expect(await getSent('file')).toEqual(new Set([files[0].id]));
+  });
+});
+
+describe('a file that only this device holds, of a note that another device has sent just the same', () => {
+  /** The server gets the same note from another device, which has no such file */
+  async function sentAlike(note: Note, name = 'alike'): Promise<void> {
+    vault.server.plant(vault.account, await sealed(vault.keys, { ...await bodyOfNote(note, vault.keys), modifiedAt: EARLIER, contentHash: token(name), parentHash: undefined, hashChain: [token(name)] }));
+  }
+  const asConflict = async ({ id }: Note) => {
+    await getDB().put(STORES.SYNC_METADATA, { noteId: id, lastSyncStatus: 'conflict', conflictData: { noteId: id, serverContentHash: token('x'), serverCreatedAt: EARLIER, detectedAt: NOW } } as never, `note:${id}`);
+  };
+
+  it.each<[string, (note: Note, file: Attachment) => Promise<void>]>([
+    ['as it was never sent', async () => {}],
+    ['as the server has removed since what it once had', async (_note, { id }) => putSealed({ [sentKey('file', id)]: { sent: true } })],
+    ['as the note waited in a conflict until then', async note => asConflict(note)],
+    ['as the note waited in a conflict, for which the server had removed it', async (note, { id }) => { await asConflict(note); await putSealed({ [sentKey('file', id)]: { sent: true } }); }],
+  ])('goes up in the same sync, and stays here: %s', async (_why, arrange) => {
+    const { note, files: [only] } = await noteWith('only here');
+    await arrange(note, only);
+    await sentAlike(note);
+    await synced(vault);
+    expect([...blobs().keys()]).toEqual([only.id]);
+    expect(paths(isPut)).toEqual([only.id]); // and once
+    expect(await noteOf(note.id)).toMatchObject({ contentHash: token('alike'), needsSync: false });
+    expect(await contents(only)).toBe('only here');
+    vault.server.requests = [];
+    await synced(vault);
+    expect(paths(isPut)).toEqual([]);
+  });
+
+  it('isn\'t removed here with the note\'s own change to it, before the server has it', async () => {
+    const { note, files: [only] } = await noteWith('only here');
+    await putSealed({ [sentKey('file', only.id)]: { sent: true } });
+    await sentAlike(note);
+    // It doesn't get through, and meanwhile another device takes the file out of the note
+    vault.server.before = async request => isPut(request) ? json({}, 502) : undefined;
+    await syncSealed(vault.account);
+    vault.server.plant(vault.account, await sealed(vault.keys, { ...await bodyOfNote({ ...note, attachments: [] }, vault.keys), contentHash: token('without'), parentHash: token('alike'), hashChain: [token('without'), token('alike')] }));
+    await syncSealed(vault.account);
+    expect((await noteOf(note.id)).attachments).toEqual([]);
+    expect(await contents(only)).toBe('only here');
   });
 });
 

@@ -6,6 +6,8 @@
  * A chain lists revisions newest first and starts with the item's own token.
  */
 
+import type { NoteBody } from './sealedBody';
+
 export type LocalItem =
   | { state: 'none' }
   | {
@@ -96,6 +98,22 @@ export function decidePull(local: LocalItem, remote: RemoteItem, { isJoining = f
       }
     }
   }
+}
+
+/**
+ * Whether two notes differ in nothing but their dates and chains, for the one exception to row 19:
+ * there is nothing to choose between then, so the server's is taken and nobody is asked. What this
+ * client doesn't know in them counts too.
+ */
+export const isSameNote = (own: NoteBody, theirs: NoteBody): boolean => saidBy(own) === saidBy(theirs);
+
+/** Both come from the same reading, so their fields are in one order */
+function saidBy(body: NoteBody): string {
+  const {
+    createdAt: _created, modifiedAt: _modified, archivedAt: _archived, lockedAt: _locked, deletedAt: _deleted,
+    version: _version, contentHash: _token, parentHash: _parent, hashChain: _chain, ...said
+  } = body;
+  return JSON.stringify(said);
 }
 
 /** A missing token is never in a chain */

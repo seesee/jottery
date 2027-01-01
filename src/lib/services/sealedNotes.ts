@@ -11,7 +11,7 @@ import { asServerSide, conflictState, serverCopyForHistory } from './conflictSer
 import { STORES, getDB } from './db';
 import { MAX_HASH_CHAIN_LENGTH } from './crypto';
 import { requireMasterKey } from './keyManager';
-import { decidePull } from './pullRules';
+import { decidePull, isSameNote } from './pullRules';
 import { changeAnyway, revise } from './recordChange';
 import { asRead, RefusedBody, type DeletionBody, type NoteBody, type VersionBody } from './sealedBody';
 import { newToken } from './sealedFormat';
@@ -22,7 +22,7 @@ import {
   type Change, type HeldNote,
 } from './sealedState';
 import { countLive, filesOf } from './sealedWork';
-import { acceptedTokenOf, isInConflict, lostStateKey, needsPush, updateNoteStateIn } from './syncRepository';
+import { acceptedTokenOf, isInConflict, lostStateKey, needsPush, sentKey, updateNoteStateIn } from './syncRepository';
 import { storageToSync } from './tagConversionService';
 import { deleteVersionsIn, keepReplacedIn } from './versionRepository';
 
@@ -74,12 +74,6 @@ async function readBack<Own extends NoteBody | VersionBody>(make: () => Promise<
   }
 }
 
-/** Whether a note is the same as the server's to the person, whatever its dates */
-async function isSameNote(run: SealedRun, note: Note, body: NoteBody): Promise<boolean> {
-  const own = await ownBody(run, note);
-  return !!own && contentsOf(own) === contentsOf(body) && flagsOf(own) === flagsOf(body);
-}
-
 /** Whether a note's history holds the same as a body, however it is encrypted there */
 async function isInHistory(run: SealedRun, id: string, body: NoteBody): Promise<boolean> {
   const wanted = contentsOf(body);
@@ -118,7 +112,9 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
     const { note, state, deletion } = held;
     const decided = decidePull(local, remote, run);
     // Two devices can have made the same of a note, as with the copies of a move. There is nothing to choose between then
-    const action = decided === 'conflict' && note && body.type === 'note' && await isSameNote(run, note, body) ? 'take' : decided;
+    const mine = decided === 'conflict' && note && body.type === 'note' ? await ownBody(run, note) : undefined;
+    const isSettled = !!mine && body.type === 'note' && isSameNote(mine, body);
+    const action = isSettled ? 'take' : decided;
     const conflict = conflictOf(held);
     const isWaiting = isInConflict(state);
     const shown = () => { changedNoteIds.push(id); };
@@ -211,15 +207,20 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
             (isUnknown && !isLost ? onlyHere : replaced).push(kept);
           }
         }
+        // Whoever pushes a note is told which of its files the server lacks, and this one isn't pushed.
+        // It can have removed one that this device sent, if nothing there named it while the note waited
+        const files = isSettled ? filesIn(note?.attachments).map(({ id: file }) => file).filter(file => !run.sentFiles.has(file)) : [];
         return {
           write: async tx => {
             await store(taken, replaced, synced(), tx, onlyHere);
+            await putRecords(tx, Object.fromEntries(files.map(file => [sentKey('file', file), undefined])));
             // It may have lost those too
             if (isLost) await markVersionsUnsent(tx, id);
             if (deletion) await tx.objectStore(STORES.DELETIONS).delete(id);
           },
           after: () => {
             keeps(replaced);
+            run.hasMoreToPush ||= files.length > 0;
             shown();
             run.outcome.pulled++;
             if (isToTell && isKept) lostByServer.push(id);

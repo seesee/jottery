@@ -434,3 +434,55 @@ test('a new device gets into a sealed account only with its notes password', asy
   const tablet = await Device.first(browser, server, email, { sealed: true, isMade: true });
   await tablet.hasNote('Sealed from the start');
 });
+
+test('a conflict that ends as both devices come to have the same note still brings over the file that only one of them holds', async ({ browser }) => {
+  await server.restart({ sealed: true });
+  const laptop = await Device.first(browser, server, email, { sealed: true });
+  await laptop.app.createNote('The plan');
+  await laptop.sync();
+  const phone = await Device.another(browser, server, email, NOTES_PASSWORD);
+  await phone.hasNote('The plan');
+  const write = (device: Device, content: string) => device.page.evaluate(async text => {
+    const { noteService } = await import('/src/lib/services/noteService.ts' as string);
+    const [{ id }] = await noteService.getAllNotes();
+    await noteService.updateNote(id, { content: text });
+  }, content);
+  await write(phone, 'The phone\'s plan');
+  await phone.sync();
+  await write(laptop, 'The one plan');
+  await laptop.sync();
+  await expect(laptop.page.getByRole('button', { name: /conflict/i }).first()).toBeVisible();
+  // While it waits, nothing of it goes up, so the file stays on the laptop
+  const file = await laptop.page.evaluate(async () => {
+    const { noteService } = await import('/src/lib/services/noteService.ts' as string);
+    const { attachmentService } = await import('/src/lib/services/attachmentService.ts' as string);
+    const [{ id }] = await noteService.getAllNotes();
+    const attachment = await attachmentService.addAttachment(new File(['the drawing'], 'plan.txt', { type: 'text/plain' }));
+    await noteService.updateNote(id, { attachments: [attachment] });
+    return { id: attachment.id, mimeType: attachment.mimeType, size: attachment.size };
+  });
+  await laptop.sync();
+  // The phone comes to the very same, and names a file that it has never had
+  await phone.page.evaluate(async ({ id: fileId, mimeType, size }) => {
+    const { noteService } = await import('/src/lib/services/noteService.ts' as string);
+    const { cryptoService } = await import('/src/lib/services/crypto.ts' as string);
+    const { keyManager } = await import('/src/lib/services/keyManager.ts' as string);
+    const [{ id }] = await noteService.getAllNotes();
+    const filename = JSON.stringify(await cryptoService.encryptText('plan.txt', keyManager.getMasterKey().key));
+    await noteService.updateNote(id, { content: 'The one plan', attachments: [{ id: fileId, mimeType, size, filename, data: fileId }] });
+  }, file);
+  await phone.sync();
+  const read = (device: Device) => device.page.evaluate(async () => {
+    const { noteService } = await import('/src/lib/services/noteService.ts' as string);
+    const { attachmentService } = await import('/src/lib/services/attachmentService.ts' as string);
+    const { attachments: [attachment] } = (await noteService.getAllNotes())[0];
+    return attachmentService.getAttachmentData(attachment).then((blob: Blob) => blob.text(), () => 'missing');
+  });
+  expect(await read(phone)).toBe('missing');
+
+  await laptop.sync();
+  await expect(laptop.page.getByRole('button', { name: /conflict/i })).toHaveCount(0);
+  await phone.sync();
+  expect(await read(phone)).toBe('the drawing');
+  expect(await read(laptop)).toBe('the drawing');
+});

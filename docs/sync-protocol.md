@@ -716,6 +716,17 @@ The copies in one reply take at most 16 MiB of counted size, except that the fir
 
 **`missingBlobs`** covers the accepted items only, including those held already. The list is complete only if it has **fewer than 1,000** ids. Otherwise upload what you hold of those, and if you uploaded any, push the same items again, which changes nothing and gives the next ones. If you hold none of them, the same push would only give the same ids: push fewer of the items at a time to see the others. Always act on the list: it is how a server that has lost a file gets it back.
 
+#### The same note on both sides
+
+A note that this device has changed and that meets a copy not built on it is a conflict, with one exception. **If the two differ in nothing but dates and chain, there is nothing to choose between, and nobody is asked.** It happens when two devices do the same thing to a note, and when each makes its copy of one in [a move](#moving-an-account). The client then:
+
+1. Takes the server's copy, with its dates and chain. The note counts as synced, and isn't pushed.
+2. Sends the steps of the note's history that only this device has, as it does for any note that the server has.
+3. Sends the note's files, **also one that it had sent before**. While a note waits in a conflict nothing on the server may have named its file, which is then deleted after [seven days](#files), and `missingBlobs` would only say so to whoever pushes the note. A file that the server still has gets 200.
+4. Removes none of those files here before the server has them.
+
+Dates are `createdAt`, `modifiedAt`, `archivedAt`, `lockedAt` and `deletedAt`, and the chain is `contentHash`, `parentHash`, `hashChain` and `version`. Everything else counts, and so do fields that the client doesn't know. A conflict that waits for the person ends in the same way if the server comes to have this device's side of it; the other side goes into the history. `casesOfSameNote` in [sync-rules-fixture.json](sync-rules-fixture.json) has the cases.
+
 #### Versions that are never sent
 
 A version whose key is `<noteId>:local:<UUID>` stays on the device that made it. No client sends it, by either version of the protocol. Otherwise it is in the note's history like any other. Which versions these are differs:

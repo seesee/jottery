@@ -6,7 +6,8 @@
 import { describe, it, expect } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
-import { decidePull, type LocalItem, type PullAction, type RemoteItem } from './pullRules';
+import { caseBodies, type SameNoteCase } from '../../test/sameNote';
+import { decidePull, isSameNote, type LocalItem, type PullAction, type RemoteItem } from './pullRules';
 
 interface Case { name: string; local: LocalItem; remote: RemoteItem; action: PullAction }
 
@@ -15,6 +16,7 @@ const fixture = JSON.parse(
 ) as {
   cases: Case[];
   casesWhileJoining: Case[];
+  casesOfSameNote: SameNoteCase[];
 };
 const all = [...fixture.cases, ...fixture.casesWhileJoining];
 
@@ -37,6 +39,13 @@ describe('pull rules fixture', () => {
 
   it.each(fixture.casesWhileJoining)('$name: $action', ({ local, remote, action }) => {
     expect(decidePull(local, remote, { isJoining: true })).toBe(action);
+  });
+
+  it.each(fixture.casesOfSameNote)('$name: $action', async given => {
+    const decided = decidePull(given.local, given.remote);
+    expect(decided).toBe('conflict'); // or the exception wouldn't come into it
+    const { own, theirs } = await caseBodies(given);
+    expect(isSameNote(own, theirs) ? 'take' : decided).toBe(given.action);
   });
 
   it('decides everything but row 15 in the same way while joining', () => {
