@@ -396,7 +396,8 @@ actor SealedMove {
 
     /// What a change of this vault's password still owes the account as it is, before a password is held against that: or
     /// the one that somebody had a reason to give up would open it, and the one of now wouldn't. So a replacement ends if
-    /// it can't be sent. An upgrade goes on (`openPresent`), as its server may take none any more. Returns whether the account has to be read again.
+    /// it can't be sent. An upgrade goes on (`openPresent`), as its server may take none any more. Returns whether the
+    /// account has to be read again.
     private func finishPasswordChange() async throws -> Bool {
         if options.pendingPurpose == .upgrade {
             await around.finishPasswordChange()
@@ -1287,7 +1288,9 @@ actor SealedMove {
         guard let answer else {
             return .stopped(.sync(stopper.isLocked ? .locked : .cancelled), isIn: (try? read(SyncRepository.isJoined)) == true, sync: nil)
         }
-        if stopper.isLocked, case .stopped(.sync(.cancelled), let isIn, let sync) = answer { return .stopped(.sync(.locked), isIn: isIn, sync: sync) }
+        if stopper.isLocked, case .stopped(.sync(.cancelled), let isIn, let sync) = answer {
+            return .stopped(.sync(.locked), isIn: isIn, sync: sync)
+        }
         return answer
     }
 
