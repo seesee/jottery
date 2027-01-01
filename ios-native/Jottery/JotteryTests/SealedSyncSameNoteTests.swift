@@ -179,6 +179,16 @@ import Testing
         #expect(side.map { .init(token: $0.revision.contentHash, chain: $0.revision.hashChain) } == item.becomes)
     }
 
+    @Test("What the other side of a conflict had is gone without a trace, or kept twice", arguments: PullRulesFixture.replacedSide)
+    func keepsTheReplacedSideAsTheFixtureDoes(_ item: PullRulesFixture.ReplacedSide) {
+        let kept = PullRules.keeping(
+            otherSide: item.otherSide, stoodForTwo: item.stoodForTwo, under: item.remote.chain, isElsewhere: item.contentsIn != .nowhere
+        )
+        #expect((kept != .not) == item.isKept)
+        // Under the server's token nobody would look for another text
+        #expect(kept != .underItsToken || !item.remote.chain.contains(item.otherSide))
+    }
+
     @Test("The same note is judged otherwise than on the other clients", arguments: PullRulesFixture.sameNote)
     func asTheFixtureHasIt(_ item: PullRulesFixture.SameNote) async throws {
         let (own, theirs) = try item.bodies()

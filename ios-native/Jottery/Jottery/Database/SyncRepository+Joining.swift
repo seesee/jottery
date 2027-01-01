@@ -108,6 +108,9 @@ extension SyncRepository {
         let side = old.otherSide.flatMap {
             SealedJoinRules.prepareSide(old.item, chain: held, against: $0, itsChain: itsChain, newToken: token, keys: keys)
         }
+        if side != nil, let twofold = old.otherSide.flatMap({ SealedJoinRules.token(of: $0, keys: keys) }) {
+            try markTwofold(twofold, of: old.item.id, in: db)
+        }
         guard let revision = side?.revision ?? SealedJoinRules.prepareToJoin(old.item, chain: held, unsent: true, newToken: token, keys: keys) else { return }
         try db.execute(
             sql: """
@@ -121,6 +124,11 @@ extension SyncRepository {
                 old.isChanged ? side.map(\.acceptedToken) ?? old.acceptedToken : nil, !old.isChanged, revision.contentHash, old.isOnlyBinned, old.item.id,
             ]
         )
+    }
+
+    /// The token stands for two states of the note, so that somebody knew it doesn't say which.
+    static func markTwofold(_ token: String, of noteId: String, in db: Database) throws {
+        try db.execute(sql: "UPDATE notes SET twofold_token = ? WHERE id = ?", arguments: [token, noteId])
     }
 
     // MARK: - The pull

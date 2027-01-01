@@ -14,7 +14,7 @@ extension SealedArrivals {
     /// server's copy, and a deletion was to go there.
     mutating func settleFromBefore(kind: String, id: String, _ body: SealedBody) throws {
         guard let remote = RemoteItem(body) else { return }
-        if kind == NoteRecord.kind { try endOldConflict(id, chain: remote.chain) }
+        if kind == NoteRecord.kind { try endOldConflict(id, chain: remote.chain, body) }
         let modifiedAt: String? = switch body {
         case .note(let note): note.modifiedAt
         case .search(let search): search.modifiedAt
@@ -26,7 +26,7 @@ extension SealedArrivals {
     /// End a conflict with a copy that isn't this account's. Whether the note is in one with what the account
     /// has is for the rules to say: it's unsent in any case. The other side stays in its history, unless the
     /// account's copy was built on it.
-    private mutating func endOldConflict(_ id: String, chain: [String]) throws {
+    private mutating func endOldConflict(_ id: String, chain: [String], _ body: SealedBody? = nil) throws {
         guard let note = try NoteRecord.fetchOne(db, key: id), try ConflictRepository.isWaiting(noteId: id, in: db) else { return }
         let conflict = try ConflictRepository.stored(noteId: id, key: key, in: db)
         if let conflict, isOfThisAccount(conflict) { return }
@@ -35,7 +35,8 @@ extension SealedArrivals {
         var other = conflict
         other?.serverContentHash = SealedJoinRules.realToken(conflict?.serverContentHash)
         other?.serverParentHash = SealedJoinRules.realToken(conflict?.serverParentHash)
-        try keepOtherSide(of: other, over: note, chain: chain)
+        let arrived: NoteRecord? = if case .note(let theirs) = body { try items.note(from: theirs, held: note, at: now) } else { nil }
+        try keepOtherSide(of: other, over: note, chain: chain, arrived)
         try ConflictRepository.remove(noteId: id, in: db)
         changed(id, endsConflict: true)
     }

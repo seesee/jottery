@@ -151,7 +151,7 @@ enum SealedJoinRules {
         )
     }
 
-    private static func token(of item: OldItem, keys: SyncKeys) -> String? {
+    static func token(of item: OldItem, keys: SyncKeys) -> String? {
         realToken(item.contentHash) ?? tokenBeforeJoining(item, keys: keys)
     }
 

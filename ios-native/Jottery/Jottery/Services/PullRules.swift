@@ -67,6 +67,19 @@ enum PullRules {
         return mine == other
     }
 
+    enum Keeping { case not, underItsToken, underNewToken }
+
+    /// Whether the other side of a conflict goes into the history as the server's item replaces it, or ends the conflict, without
+    /// the person's choice. It may be nowhere else, unless that item was built on it: then a device knew it. But if its token
+    /// stood for two states, that device may have known only the other. `isElsewhere`: what it has is in the note, in the
+    /// server's item or in the history.
+    static func keeping(
+        otherSide: String?, stoodForTwo: Bool, under chain: [String], isElsewhere: @autoclosure () throws -> Bool
+    ) rethrows -> Keeping {
+        if stoodForTwo { return try isElsewhere() ? .not : .underNewToken }
+        return holds(chain, otherSide) ? .not : .underItsToken
+    }
+
     /// An unsent edit beats a deletion; putting the note in the bin, if that is
     /// all, doesn't. Taking it out again is an edit, or a note just restored
     /// would be deleted.

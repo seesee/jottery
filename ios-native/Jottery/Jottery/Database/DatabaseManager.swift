@@ -375,6 +375,8 @@ final class DatabaseManager: Sendable {
         // `is_brought`: whether the pull of that joining has brought the item.
         // `lacked_token`: the token of a state that is only unsent because the account lacks it.
         // `lost_token`: the same, if the account had it before. It says so for as long as the two are equal.
+        // `twofold_token`: that of a conflict's other side, if this device had another state under it, or one on top of that. It
+        // outlives the conflict, which a joining ends and raises again, and goes on being true of that token.
         // `server_key_seen`: a digest of the last wrapped key on a server of version 1 that opened with this vault's
         // password. Null if that was before this column was there.
         // `account_notes`: what the person has answered about the account, and what is said of its password
@@ -392,6 +394,7 @@ final class DatabaseManager: Sendable {
             ALTER TABLE notes ADD COLUMN lacked_token TEXT;
             ALTER TABLE saved_searches ADD COLUMN lacked_token TEXT;
             ALTER TABLE notes ADD COLUMN lost_token TEXT;
+            ALTER TABLE notes ADD COLUMN twofold_token TEXT;
             ALTER TABLE sync_metadata ADD COLUMN server_key_seen TEXT;
             ALTER TABLE sync_metadata ADD COLUMN account_notes TEXT;
             """)

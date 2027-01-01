@@ -12,6 +12,7 @@ enum PullRulesFixture {
         let sameNote: [String: JSONValue]
         let casesOfSameNote: [SameNote]
         let casesOfOpenConflict: [OpenConflict]
+        let casesOfReplacedSide: [ReplacedSide]
     }
 
     struct Case: Decodable, Sendable, CustomTestStringConvertible {
@@ -35,6 +36,18 @@ enum PullRulesFixture {
         var testDescription: String { name }
 
         func bodies() throws -> (own: NoteBody, theirs: NoteBody) { try PullRulesFixture.bodies(differs, local.chain, otherSide.chain) }
+    }
+
+    /// What becomes of the other side of a conflict that is replaced or dropped, without the person's choice.
+    struct ReplacedSide: Decodable, Sendable, CustomTestStringConvertible {
+        enum Place: String, Decodable, Sendable { case note, remote, history, nowhere }
+        let name: String
+        let otherSide: String
+        let stoodForTwo: Bool
+        let remote: RemoteItem
+        let contentsIn: Place
+        let isKept: Bool
+        var testDescription: String { name }
     }
 
     /// The one exception to row 19.
@@ -87,6 +100,7 @@ enum PullRulesFixture {
     static let cases: [Case] = (try? load())?.cases ?? []
     static let whileJoining: [Case] = (try? load())?.casesWhileJoining ?? []
     static let sameNote: [SameNote] = (try? load())?.casesOfSameNote ?? []
+    static let replacedSide: [ReplacedSide] = (try? load())?.casesOfReplacedSide ?? []
     static let openConflict: [OpenConflict] = (try? load())?.casesOfOpenConflict ?? []
 }
 
@@ -112,6 +126,7 @@ enum PullRulesFixture {
     @Test func theFixtureLoads() throws {
         let file = try PullRulesFixture.load()
         #expect(!file.casesWhileJoining.isEmpty)
+        #expect(Set(file.casesOfReplacedSide.map(\.isKept)) == [true, false])
         #expect(Set(file.casesOfOpenConflict.map { $0.becomes != nil }) == [true, false])
         #expect(Set(file.casesOfSameNote.map(\.action)) == [.take, .conflict])
     }

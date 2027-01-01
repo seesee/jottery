@@ -624,6 +624,63 @@ struct SealedJoinItemsTests {
         }
     }
 
+    /// How the other side of the conflict differs from this one, whose token it has but in an ordinary conflict.
+    enum Replaced: CaseIterable, Sendable { case bin, file, text, ordinary }
+    /// When a third device that had this side's state has gone on from it, or sent the same as this one has.
+    enum Third: CaseIterable, Sendable { case asItJoins, onceIn, sameAsItJoins, sameOnceIn }
+
+    /// Its token is in the chain of what the server has then, which says that somebody knew it. Under that token, they knew
+    /// this side. A joining ends the old conflict and raises it again from what it pulls, and that must be known afterwards.
+    @Test("A file or a text of the other side is nowhere any more, once a third device went on from this side", arguments: Replaced.allCases, Third.allCases)
+    func theOtherSideIsReplaced(_ replaced: Replaced, _ third: Third) async throws {
+        let device = try SealedDevice.before()
+        let (mine, theirs) = (try device.file("mine"), try device.file("theirs"))
+        let hasOwnText = replaced == .text || replaced == .ordinary
+        let isSame = third == .sameAsItJoins || third == .sameOnceIn
+        func asHere(_ note: inout NoteRecord) throws {
+            if replaced == .bin { try SealedDevice.bins()(&note) }
+            if replaced == .file { note.attachments = try SealedDevice.named([mine]) }
+        }
+        try device.old(hasOwnText ? "my text" : "base", id: Self.id, chain: [replaced == .ordinary ? "own" : "one", "zero"]) {
+            $0.needsSync = true
+            try asHere(&$0)
+        }
+        let files = replaced == .file ? [theirs] : []
+        try device.oldConflict(Self.id, with: hasOwnText ? "their text" : "base", hash: "one", files: files)
+        func goesOn(_ tokens: [String]) throws {
+            try device.plant(Self.id, isSame ? hasOwnText ? "my text" : "base" : "went on", chain: tokens.map(SealedDevice.hash)) {
+                if isSame || replaced == .file { try asHere(&$0) }
+            }
+        }
+        if third == .onceIn || third == .sameOnceIn {
+            try device.plant(Self.id, hasOwnText ? "their text" : "base", chain: ["one", "zero"].map(SealedDevice.hash)) {
+                $0.attachments = try SealedDevice.named(files)
+            }
+            try await device.joins()
+            #expect(try device.conflict(Self.id)?.serverContent == (hasOwnText ? "their text" : "base"))
+            try goesOn(["two", "one", "zero"])
+        } else {
+            try goesOn(["two", "one", "zero"])
+            try await device.joins()
+        }
+        try await device.synced()
+        // And on, which keeps nothing twice
+        if !isSame { try goesOn(["three", "two", "one", "zero"]) }
+        try await device.synced()
+
+        let conflict = try device.conflict(Self.id)
+        #expect(isSame ? conflict == nil : conflict?.serverContent == "went on")
+        let kept = try device.history(Self.id).filter {
+            hasOwnText ? try ChangeVault.opened($0.content) == "their text"
+                : replaced == .bin || SyncService.decodeAttachments($0.attachments).map(\.id) == [theirs.id]
+        }
+        #expect(kept.count == (replaced == .file || replaced == .text ? 1 : 0))
+        for version in kept {
+            #expect(version.contentHash?.isEmpty == false && version.contentHash != SealedDevice.hash("one"))
+            #expect(device.server.held("version", version.versionKey, in: device.account) != nil, "only here")
+        }
+    }
+
     /// Settled, this side is built on the other one. That holds whatever happens before it's sent.
     @Test("Somebody who has answered to keep theirs is asked again as the device joins", arguments: [true, false], Differs.allCases)
     func whatWasAnsweredStaysAnswered(isInAlready: Bool, _ differs: Differs) async throws {
