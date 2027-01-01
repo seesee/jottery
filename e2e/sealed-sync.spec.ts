@@ -148,7 +148,7 @@ class Device {
    * A whole sync that begins now. One that runs already, as the server told of a change, may have
    * read what there is before this, so it is waited for and doesn't count
    */
-  async sync(): Promise<void> {
+  async sync(ending: object = { success: true }): Promise<void> {
     let answer: { success: boolean; error?: string } | undefined;
     await expect.poll(async () => {
       answer = await this.page.evaluate(async () => {
@@ -157,7 +157,7 @@ class Device {
       });
       return answer!.error;
     }, { timeout: 30_000, intervals: [50] }).not.toBe('Sync already in progress');
-    expect(answer).toEqual({ success: true });
+    expect(answer).toEqual(ending);
   }
 
   async answer(password: string, button: RegExp | string): Promise<void> {
@@ -201,7 +201,7 @@ test('an account is upgraded while another device joins it, and then its key is 
   await laptop.dialog().getByRole('button', { name: 'Close' }).click();
 
   // The phone finds out as it syncs, and is asked
-  await phone.sync();
+  await phone.sync({ success: false, error: expect.stringContaining('update_required') });
   await expect(phone.notice()).toContainText('Enter your notes password to carry on syncing.');
   await shoot(phone.page, '05-notice-password');
   await phone.notice().getByRole('button', { name: 'Enter password' }).click();
