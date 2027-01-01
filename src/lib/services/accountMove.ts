@@ -59,6 +59,8 @@ interface Move {
   leftBehind: number;
   /** The account has switched, and only this device is still to follow */
   isDone?: true;
+  /** The password is one that was typed for the account's other one */
+  isForAccount?: boolean;
   /** The vault's password was changed for it */
   hasNewPassword?: boolean;
 }
@@ -158,7 +160,7 @@ export async function seeToAccount(): Promise<void> {
   if (!await syncRepository.isJoined()) await seen;
 }
 
-/** What this device had begun goes on by itself, unless the person had stopped it */
+/** What this device had begun goes on by itself, unless it waits for the person */
 async function carryOnAfterUnlock(password: string): Promise<void> {
   const record = await syncRepository.getMove();
   if (!record || record.purpose === 'firstKey' || current) return;
@@ -213,6 +215,9 @@ const OVER: readonly AnyStop[] = ['alreadyMoved', 'committed', 'needsKey', 'serv
 /** Of a server that is behind nobody knows what it will have */
 const UNKNOWN: readonly AnyStop[] = ['lowerGeneration', 'oldServer'];
 
+/** What is over by itself sooner or later, so a move that it stopped goes on with the next unlock. Everything else waits for the person */
+const GOES_ON: readonly AnyStop[] = ['busy', 'offline', 'timedOut', 'serverError', 'alreadySyncing', 'locked'];
+
 /** What is stored of a move. Storage that can't be read says nothing, and is no reason to say nothing at all */
 const storedMove = async () => keyManager.isLocked() ? undefined : syncRepository.getMove().catch(error => { console.error('[AccountMove] Could not read the move:', error); return undefined; });
 
@@ -239,7 +244,10 @@ async function settle(move: Move, outcome: MoveOutcome): Promise<void> {
     await lookAtAccount();
     await syncAfterwards();
   };
-  const stopped = async (reason: AnyStop, more: { copyBytes?: number } = {}) => end({ ...await stoppedView(move, reason, outcome.mayBeDone), ...more });
+  const stopped = async (reason: AnyStop, more: { copyBytes?: number } = {}) => {
+    if (!GOES_ON.includes(reason) && current === move) await rememberMoveStopped(true).catch(error => { console.error('[AccountMove] Could not note the stop:', error); });
+    return end({ ...await stoppedView(move, reason, outcome.mayBeDone), ...more });
+  };
   const ask = (whose: 'vault' | 'account', wasWrong = false) => show(move, { purpose, step: 'password', whose, wasWrong });
 
   switch (outcome.state) {
@@ -250,7 +258,8 @@ async function settle(move: Move, outcome: MoveOutcome): Promise<void> {
       move.shown = outcome.items;
       return show(move, { purpose, step: 'agree', items: outcome.items, fresh });
     }
-    case 'needsPassword': return ask('account');
+    // This vault's own opens nothing of the account's. Where the other was asked for, that is a wrong one
+    case 'needsPassword': return ask('account', !!move.isForAccount && !await isNotTheVaults(move.password));
     // The first one was this vault's, which is no mistake of the person's
     case 'wrongPassword': return ask('account', await isNotTheVaults(move.password));
     case 'inProgress': return end({
@@ -263,11 +272,7 @@ async function settle(move: Move, outcome: MoveOutcome): Promise<void> {
     case 'switchedOff': return stopped(outcome.state);
     case 'overQuota': return stopped('overQuota', { copyBytes: outcome.copyBytes });
     case 'syncIsRunning': return stopped('alreadySyncing');
-    case 'stopped': {
-      // Stopped by the person, it doesn't go on by itself the next time
-      if (outcome.reason === 'cancelled' && current === move) await rememberMoveStopped(true).catch(error => { console.error('[AccountMove] Could not note the stop:', error); });
-      return stopped(outcome.reason);
-    }
+    case 'stopped': return stopped(outcome.reason);
   }
 }
 
@@ -313,6 +318,7 @@ export async function answerPassword(password: string): Promise<boolean> {
     return false;
   }
   current.password = password;
+  current.isForAccount = view.whose === 'account';
   go(current);
   return true;
 }

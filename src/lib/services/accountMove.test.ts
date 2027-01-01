@@ -137,6 +137,18 @@ describe('upgrading', () => {
     expect(get(passwordCase)).toBe('changedElsewhere');
   });
 
+  it('calls this vault\'s password wrong where the account\'s other one was asked for, and not only asks again', async () => {
+    const world = await oldWorld();
+    world.old.putKey(await wrappedOld(OTHER_PASSWORD));
+    await startMove('upgrade', PASSWORD);
+    await until('password');
+    await answerPassword(PASSWORD);
+    await settled();
+    expect(get(moveView)).toMatchObject({ step: 'password', whose: 'account', wasWrong: true });
+    await answerPassword(OTHER_PASSWORD);
+    await until('done');
+  });
+
   it('asks before it leaves anything behind, and marks what is new when the list has grown', async () => {
     const world = await oldWorld();
     await plantBad(world);
@@ -228,6 +240,33 @@ describe('upgrading', () => {
     world.server.before = undefined;
     await followUp(PASSWORD);
     expect(get(moveView)).toEqual({ purpose: 'upgrade', step: 'done', leftBehind: 0 });
+  });
+
+  /** The server refuses everything that is uploaded for the move */
+  const refuseItems = (world: Pick<JoinedVault, 'server'>, status: number, code: string) => {
+    world.server.before = async request => isItems(request) ? new Response(JSON.stringify({ error: 'no', code }), { status }) : undefined;
+  };
+  it.each([
+    ['a full account', 507, 'storage_quota_exceeded', 'overQuota'],
+    ['an account that was disabled', 403, 'account_disabled', 'disabled'],
+  ])('stopped by %s, it waits for the person, and an unlock doesn\'t begin it again', async (_name, status, code, reason) => {
+    const world = await oldWorld();
+    await plantMuch(world);
+    refuseItems(world, status, code);
+    await startMove('upgrade', PASSWORD);
+    expect(await until('stopped')).toMatchObject({ reason });
+    await whenIdle();
+    dismissMove();
+    forgetMove();
+    world.server.before = undefined;
+
+    await followUp(PASSWORD);
+    await whenIdle();
+    expect(get(moveView)).toBeNull();
+    expect(get(accountNeed)).toMatchObject({ kind: 'unfinished' });
+    expect(world.server.vaultOf(world.account).state).toBe('legacy');
+    await startMove('upgrade', PASSWORD);
+    await until('done');
   });
 
   it('can be given up, and then everything is as it was', async () => {
