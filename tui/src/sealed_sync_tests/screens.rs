@@ -520,6 +520,50 @@ fn a_move_that_a_person_has_to_see_to_waits_for_them_and_not_for_the_next_sync()
     }
 }
 
+/// A move that the server stopped, and that the person closed. It is to go on with the next sync
+fn closed_halfway<'d>(device: &'d Device, server: &FakeServer, purpose: MovePurpose) -> Person<'d> {
+    let person = Person::at(device);
+    person.unlock();
+    are_down(server, ITEMS);
+    match purpose {
+        MovePurpose::Upgrade => person.key('u').enter(database_password()),
+        MovePurpose::ReplaceKey => person.settings().key('K').enter(database_password()).choose(&say("replace.keep")),
+    };
+    person.reads("stop.offline.title").choose(&say("close"));
+    if purpose == MovePurpose::ReplaceKey {
+        person.press(KeyCode::Esc);
+    }
+    server.behave();
+    person
+}
+
+fn sync_by_itself(person: &Person) {
+    person.app(|app| app.sync_requested = Some(false));
+    person.tick().wait_for_the_end();
+}
+
+/// Also after a sync that did reach the server: the card is what says that the move still waits
+#[test]
+fn a_hidden_move_that_waits_says_what_is_not_finished_and_why() {
+    for (purpose, title) in [(MovePurpose::Upgrade, "move.unfinished_upgrade"), (MovePurpose::ReplaceKey, "move.unfinished_replace")] {
+        let (old, new) = (old_world(), new_world());
+        let (device, server) = match purpose {
+            MovePurpose::Upgrade => (&old.device, &old.server),
+            MovePurpose::ReplaceKey => (&new.device, &new.server),
+        };
+        device.write(&id(5), "One");
+        let person = closed_halfway(device, server, purpose);
+        are_down(server, ITEMS);
+        sync_by_itself(&person);
+        person.reads(title);
+        server.behave();
+        sync_by_itself(&person);
+        person.reads(title);
+        assert!(is_said(&person.drawn(80, 24), &say(title), false), "small screens have room for it:\n{}", person.drawn(80, 24));
+        person.settings().reads(title).reads("stop.offline.title");
+    }
+}
+
 /// Another device at it, and one that has taken over: whether to go on is the person's to say
 #[test]
 fn a_move_that_another_device_has_taken_over_does_not_take_it_back_by_itself() {

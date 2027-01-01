@@ -5,7 +5,7 @@ use rust_i18n::t;
 
 use super::texts::{password_text, say, say_count, stop_text, Text};
 use super::view::{begun, password_words, title_of, unfinished_words, Tone};
-use super::{MoveView, Screen};
+use super::{Known, MoveView, Screen};
 use crate::sealed_account::Need;
 use crate::sealed_sync::run::StopReason;
 use crate::ui::app::App;
@@ -80,7 +80,15 @@ fn move_card(app: &App) -> Option<Card> {
         MoveView::Elsewhere { .. } | MoveView::Lost { .. } | MoveView::NoteIsOpen | MoveView::Stopped { .. } => (None, Tone::Warning, "move.show"),
     };
     let changed = moving.says_password_changed().then(|| say("move.password_changed"));
-    Some(Card::new(title_of(moving), body.into_iter().chain(changed), tone).key('u', action))
+    let title = title_of(moving);
+    // Syncs that do get through come and go, and it still waits. So that comes first, and then why it stopped
+    let (title, body) = match (&moving.view, &app.account.need) {
+        (MoveView::Stopped { known, .. }, Need::Unfinished { purpose, may_be_done }) if *known != Some(Known::Done) => {
+            (unfinished_words(*purpose, *may_be_done || *known == Some(Known::MayBeDone)).0, Some(title))
+        }
+        _ => (title, body),
+    };
+    Some(Card::new(title, body.into_iter().chain(changed), tone).key('u', action))
 }
 
 fn joining_card(app: &App) -> Option<Card> {
