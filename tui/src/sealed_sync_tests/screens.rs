@@ -589,6 +589,28 @@ fn a_new_key_for_an_account_with_another_password_calls_a_wrong_one_wrong() {
     assert!(opens(&world.moved(), &theirs) || opens(&world.moved(), database_password()));
 }
 
+/// The one that unlocks this device, which is no answer to the question for the account's
+#[test]
+fn the_vault_s_own_password_is_called_wrong_where_the_account_s_is_asked_for() {
+    let theirs = made_up();
+    let world = new_world();
+    let person = Person::at(&world.device);
+    person.unlock().settings().key('K').enter(database_password());
+    wrap_for(&world.account, &theirs, 2);
+    person.choose(&say("replace.keep")).reads("move.account_password").reads_nothing_of("join.wrong");
+    for _ in 0..2 {
+        person.enter(database_password()).reads("move.account_password").reads("join.wrong");
+    }
+    person.enter(&theirs).reads("move.replace_done");
+
+    let world = new_world();
+    wrap_for(&world.account, &theirs, 2);
+    let mut typist = Typist { passwords: vec![database_password().to_string(), theirs], ..Typist::default() };
+    assert!(run_command(&world.device, MovePurpose::ReplaceKey, YES, &mut typist));
+    assert_eq!(typist.warned.matches(&say("move.account_password")).count(), 2);
+    assert_eq!(typist.warned.matches(&say("join.wrong")).count(), 1, "{}", typist.warned);
+}
+
 // ---------------------------------------------------------------- The server's state
 
 #[test]

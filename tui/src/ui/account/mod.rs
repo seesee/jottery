@@ -776,6 +776,13 @@ fn ask_password(app: &mut App, is_account: bool, was_wrong: bool) {
     }
 }
 
+/// The first one was this vault's, which is no mistake of the person's. Typed where the account's is asked
+/// for, it is.
+fn ask_account_password(app: &mut App, was_refused: bool, is_vaults: bool) {
+    let was_asked = app.account.moving.as_ref().is_some_and(|moving| moving.is_account);
+    ask_password(app, true, if is_vaults { was_asked } else { was_refused });
+}
+
 /// The move is over for now, whatever it ended with.
 fn end_move(app: &mut App, view: MoveView) {
     if let Some(moving) = &mut app.account.moving {
@@ -841,7 +848,7 @@ fn settle(app: &mut App, MoveOutcome { result, .. }: MoveOutcome, is_vaults: boo
                     end_move(app, view);
                 }
                 JoinResult::NeedsPassword { .. } => ask_password(app, false, false),
-                JoinResult::WrongPassword { .. } => ask_password(app, true, !is_vaults),
+                JoinResult::WrongPassword { .. } => ask_account_password(app, true, is_vaults),
                 JoinResult::SyncIsRunning => end_stopped(app, StopReason::AlreadySyncing.into(), None, false),
                 JoinResult::Stopped { stop, .. } => end_stopped(app, stop.reason.into(), None, false),
             }
@@ -855,9 +862,8 @@ fn settle(app: &mut App, MoveOutcome { result, .. }: MoveOutcome, is_vaults: boo
             moving.shown = Some(items.clone());
             show(app, MoveView::Agree { items, fresh });
         }
-        MoveResult::NeedsPassword => ask_password(app, true, false),
-        // The first one was this vault's, which is no mistake of the person's
-        MoveResult::WrongPassword => ask_password(app, true, !is_vaults),
+        MoveResult::NeedsPassword => ask_account_password(app, false, is_vaults),
+        MoveResult::WrongPassword => ask_account_password(app, true, is_vaults),
         MoveResult::InProgress(mover) => {
             let is_idle = mover.last_activity.is_some_and(|last| Utc::now() - last >= IDLE);
             let view = MoveView::Elsewhere {
