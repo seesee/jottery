@@ -900,12 +900,16 @@ struct NoteRepository: Sendable {
     ///
     /// The deletion is sent with the time the note was binned, so an edit made
     /// elsewhere since then still beats it.
+    ///
+    /// Does nothing while this device joins an account, and the next unlock does it. Version 1 moves no hash as
+    /// a note is taken out of the bin, so until the whole pull is here, nobody knows that another device did that.
     @discardableResult
     func purgeOldDeletedNotes(
         olderThan interval: TimeInterval = 30 * 24 * 60 * 60, key: SymmetricKey? = nil
     ) throws -> Int {
         let cutoff = Date().addingTimeInterval(-interval).iso8601
         return try db.dbPool.write { db in
+            if try SyncRepository.isComparing(in: db) { return 0 }
             let isUnsent = try SyncRepository.isJoined(in: db) ? Self.isUnsentSQL : "needs_sync = 1"
             let rows = try Row.fetchAll(db, sql: """
                 SELECT id, deleted_at FROM notes

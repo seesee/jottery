@@ -538,4 +538,36 @@ struct SealedJoinItemsTests {
         #expect(try device.text(edited) == "typed since" && device.sync.keyMark() == nil)
         #expect(try await device.synced().conflictNoteIds.isEmpty)
     }
+
+    // MARK: - The 30 days of the bin
+
+    /// Another device took a note out of the bin again under version 1, which moved no hash. The bin is emptied by
+    /// itself as the app is unlocked, and that must not delete the note for good for everybody: nobody asked for it.
+    @Test(arguments: ["before", "while", "after"], [true, false])
+    func emptyingTheBinByItselfKeepsWhatWasTakenOutElsewhere(_ when: String, isElsewhereToo: Bool) async throws {
+        let (device, still) = (try SealedDevice.before(), "22222222-2222-4222-8222-222222222222")
+        try device.old("my text", id: Self.id, SealedDevice.bins())
+        try device.old("in the bin", id: still, SealedDevice.bins())
+        try device.plant(Self.id, "my text", chain: [Self.one, Self.zero]) { $0.modifiedAt = "2026-05-20T10:00:00.000Z" }
+        try device.plant(still, "in the bin", chain: [Self.one, Self.zero], SealedDevice.bins())
+        let other = isElsewhereToo ? try device.anotherBefore() : nil
+        try await other?.joins()
+        func unlocks() throws -> Int { try device.notes.purgeOldDeletedNotes(olderThan: 0, key: SealedDevice.key) }
+
+        if when == "before" { #expect(try unlocks() == 2) }
+        device.server.change { $0.before = { when != "after" && $0.name == "v2/sync/pull" ? .status(500) : nil } }
+        _ = await device.service.join(password: SealedDevice.password)
+        device.server.change { $0.before = { _ in nil } }
+        #expect(try device.sync.isJoined() && device.isComparing() == (when != "after"))
+        if when == "while" { #expect(try unlocks() == 0 && device.deletion(Self.id) == nil) }
+
+        try await device.synced()
+        // What is still in the bin goes at the next unlock
+        #expect(try unlocks() == (when == "before" ? 0 : 1))
+        try await device.synced()
+        try await other?.synced()
+        #expect(try device.text(Self.id) == "my text" && device.textOnServer(Self.id) == "my text")
+        #expect(try other == nil || other?.text(Self.id) == "my text")
+        #expect(try device.text(still) == nil && device.textOnServer(still) == "deleted")
+    }
 }
