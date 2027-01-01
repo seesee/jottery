@@ -392,6 +392,17 @@ describe('a version that the server skips though its note is in step', () => {
     expect(vault.server.held(vault.account, 'version', ID(31))).toBeDefined();
   });
 
+  it('is told as lost if a deletion wins before it has gone up again that doesn\'t know it', async () => {
+    const note = await skipped();
+    vault.server.vaultOf(vault.account).items.clear();
+    vault.server.before = async request => isPush(request) && vault.server.requests.some(isItem) ? json({}, 500) : undefined;
+    expect((await syncSealed(vault.account)).lostByServer).toEqual([]);
+    vault.server.before = undefined;
+    vault.server.plant(vault.account, await sealedDeletion(vault.keys, note.id, [token('gone')]));
+    expect((await synced(vault)).lostByServer).toEqual([note.id]);
+    expect(await noteOf(note.id)).toMatchObject({ deleted: true, deletionHeld: true });
+  });
+
   it('is no change of the note, so a deletion that comes before it has gone up again takes it', async () => {
     const note = await skipped();
     vault.server.vaultOf(vault.account).items.clear();

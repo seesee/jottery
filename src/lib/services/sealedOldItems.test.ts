@@ -454,6 +454,7 @@ describe('what goes up only because the account lacks it', () => {
   const clean = async (): Promise<OldRows> => ({ notes: [await oldNote(1)], searches: [await oldSearch(5)] });
   const isGone = async () => [await note(1), await search(5), ...(['note', 'search'] as const).map((kind, at) => vault.server.held(vault.account, kind, ID([1, 5][at]))?.gone)];
   const GONE = [undefined, undefined, true, true];
+  const inStep = (n: number): NoteSyncMetadata => ({ noteId: ID(n), syncedAt: EARLIER, syncHash: '', serverVersion: 1, lastSyncStatus: 'synced' });
 
   /** Joined, but for the push, as the server isn't reached for that */
   async function marked(rows?: OldRows): Promise<void> {
@@ -464,6 +465,7 @@ describe('what goes up only because the account lacks it', () => {
     expect((await device())!.joinStage).toBeUndefined();
   }
   const synced = async () => expect((await syncSealed(vault.account)).stopped).toBeUndefined();
+  const losses = async () => (await getDB().getAllKeys(STORES.SEALED_SYNC)).filter(key => String(key).startsWith('lost:'));
 
   it('goes with a deletion that comes before it is sent, wherever the app was closed', async () => {
     const stages = new Set<string>();
@@ -501,10 +503,12 @@ describe('what goes up only because the account lacks it', () => {
     expect(await isGone()).toEqual(GONE);
   });
 
-  it('goes into the bin with a deletion that knows nothing of it, as any other', async () => {
-    await marked();
+  it('goes into the bin with a deletion that knows nothing of it, as any other, and isn\'t told as lost', async () => {
+    // The old server had it, and no sealed one yet
+    await marked({ notes: [await oldNote(1)], states: [inStep(1)] });
     await goneThere(1, [token('gone')]);
-    await synced();
+    const { stopped, lostByServer } = await syncSealed(vault.account);
+    expect([stopped, lostByServer]).toEqual([undefined, []]);
     expect(await note(1)).toMatchObject({ deleted: true, deletionHeld: true, needsSync: false });
     expect(vault.server.held(vault.account, 'note', ID(1))).toMatchObject({ gone: true });
   });
@@ -518,8 +522,7 @@ describe('what goes up only because the account lacks it', () => {
   });
 
   it('is replaced by what another device has made of it, and nobody is asked', async () => {
-    const state = (n: number): NoteSyncMetadata => ({ noteId: ID(n), syncedAt: EARLIER, syncHash: '', serverVersion: 1, lastSyncStatus: 'synced' });
-    await marked({ notes: [await oldNote(1), await oldNote(2)], searches: [await oldSearch(5)], states: [state(1), state(2)] });
+    await marked({ notes: [await oldNote(1), await oldNote(2)], searches: [await oldSearch(5)], states: [inStep(1), inStep(2)] });
     await there(1, [token('newer'), hash('note 1')]);
     await there(2, [token('another')]);
     plant(await sealed(vault.keys, searchBody({ id: ID(5), name: 'theirs 5', hashChain: [token('newer'), await legacySearch()] })));
@@ -669,7 +672,15 @@ describe('what goes up only because the account lacks it', () => {
   it('has no mark of that any more once the server took it, also if only a pull says so', async () => {
     const marks = async () => [(await note(1))!, (await search(5))!].map(({ lackedToken, needsSync }) => [lackedToken, needsSync]);
     const TAKEN = [[undefined, false], [undefined, false]];
-    await joined(await clean());
+    await marked();
+    expect(await marks()).toEqual([[hash('note 1'), true], [await legacySearch(), true]]);
+    // The last pull isn't answered
+    vault.server.before = async ({ path }) => {
+      if (path === '/api/v2/sync/pull' && pushes(vault).length > 0) throw new TypeError('lost');
+      return undefined;
+    };
+    vault.server.requests = [];
+    await syncSealed(vault.account);
     expect(await marks()).toEqual(TAKEN);
 
     await closeVault();
@@ -680,6 +691,21 @@ describe('what goes up only because the account lacks it', () => {
     await join(PASSWORD);
     for (let n = 0; n < 3; n++) await syncSealed(vault.account);
     expect(await marks()).toEqual(TAKEN);
+  });
+
+  it('nor if it is put in the bin as the server takes it', async () => {
+    await marked();
+    vault.server.after = async ({ path }) => {
+      if (path !== '/api/v2/sync/push') return undefined;
+      vault.server.after = undefined;
+      await noteService.deleteNote(ID(1));
+      vault.server.before = async () => { throw new TypeError('lost'); };
+      return undefined;
+    };
+    await syncSealed(vault.account);
+    const binned = (await note(1))!;
+    expect(binned).toMatchObject({ deleted: true, needsSync: true, onlyBinned: true, serverHash: hash('note 1') });
+    expect(binned.lackedToken).toBeUndefined();
   });
 
   it.each([false, true])('though the server had taken it, is told as lost when a deletion wins that doesn\'t know it (binned here: %s)', async isBinned => {
@@ -693,23 +719,41 @@ describe('what goes up only because the account lacks it', () => {
     expect((await syncSealed(vault.account)).lostByServer).toEqual([]);
     vault.server.before = undefined;
     expect(await note(1)).toMatchObject({ needsSync: true, lackedToken: (await note(1))!.contentHash });
+    expect(await losses()).toEqual([`lost:note:${ID(1)}`]);
     if (isBinned) await noteService.deleteNote(ID(1));
     await goneThere(1, [token('gone'), hash('note 1')]);
     expect((await syncSealed(vault.account)).lostByServer).toEqual([ID(1)]);
     expect(await note(1)).toMatchObject({ deleted: true, deletionHeld: true });
     expect(await textOf(1)).toBe('an hour of work');
     expect((await syncSealed(vault.account)).lostByServer).toEqual([]);
+    expect(await losses()).toEqual([]);
+  });
+
+  it('is no loss any more once the server has it again', async () => {
+    await joined({ notes: [await oldNote(1)] });
+    const before = vault.server.held(vault.account, 'note', ID(1))!;
+    await noteService.updateNote(ID(1), { content: 'an hour of work' });
+    await synced();
+    plant(before);
+    vault.server.before = async ({ path }) => { if (path === '/api/v2/sync/push') throw new TypeError('lost'); return undefined; };
+    await syncSealed(vault.account);
+    expect(await losses()).toHaveLength(1);
+    vault.server.before = undefined;
+    await synced();
+    expect(await theirText(1)).toBe('an hour of work');
+    expect(await losses()).toEqual([]);
   });
 
   it('in the state of a server that was put back, goes with a deletion, and into the bin if that knew another text', async () => {
     const chain = (n: number) => ({ hashChain: [hash(`note ${n}`), hash('before')] });
     await there(1, [hash('before')]);
     await there(2, [hash('before')]);
-    await marked({ notes: [await oldNote(1, chain(1)), await oldNote(2, chain(2))] });
+    await marked({ notes: [await oldNote(1, chain(1)), await oldNote(2, chain(2))], states: [inStep(1), inStep(2)] });
     expect((await note(1))!.needsSync).toBe(true);
     await goneThere(1, [token('gone'), hash('note 1'), hash('before')]);
     await goneThere(2, [token('gone'), hash('before')]);
-    await synced();
+    const { stopped, lostByServer } = await syncSealed(vault.account);
+    expect([stopped, lostByServer]).toEqual([undefined, []]); // It was the old server that had it
     expect(await note(1)).toBeUndefined();
     expect(await note(2)).toMatchObject({ deleted: true, deletionHeld: true });
     expect(await textOf(2)).toBe('text 2');
