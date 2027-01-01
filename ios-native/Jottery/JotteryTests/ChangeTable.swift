@@ -67,12 +67,13 @@ struct ChangeVault: Sendable {
                 deleted: false, deletedAt: nil, version: 3, needsSync: start == .unsent
             )
         }
+        // Before there is anything to make ready for it: that it does so is for SealedJoinItemsTests
+        if joined { try join() }
         try write { db in
             try note.insert(db)
             for search in searches { try search.insert(db) }
         }
         if joined {
-            try join()
             for table in ["notes", "saved_searches"] { try set("extra = ?", [try Self.sealed(Self.extra)], on: table) }
         }
     }

@@ -40,6 +40,8 @@ struct SealedArrivals {
     let db: Database
     /// They answer a push, which was refused for them.
     var isAnswer = false
+    /// Items from before are still being held against what the account has.
+    var isJoining = false
     var effects = SealedEffects()
 
     var key: SymmetricKey { items.key }
@@ -101,6 +103,7 @@ struct SealedArrivals {
         let held = try SavedSearchRepository.SavedSearchRecord.fetchOne(db, key: id)
         let deletion = try DeletionRecord.fetchOne(db, key: ["kind": SavedSearchRepository.SavedSearchRecord.kind, "id": id])
         let local = try items.local(held, isUnsent: held?.isMarkedUnsent ?? false, isWaiting: false, deletion: deletion)
+            .beside(remote, wasAccepted: held?.syncHash != nil)
 
         switch PullRules.decide(local: local, remote: remote) {
         case .report: return
@@ -130,7 +133,8 @@ struct SealedArrivals {
     private mutating func takeSearch(_ body: SealedBody, over same: SavedSearchRepository.SavedSearchRecord? = nil) throws {
         guard case .search(let theirs) = body else { return }
         let arrived = try items.search(from: theirs, at: now)
-        if let same, BodyComparison(key: key).difference(from: same, to: arrived) == .none { return }
+        if let same, !same.isMarkedUnsent, BodyComparison(key: key).difference(from: same, to: arrived) == .none,
+           Date(iso8601: same.modifiedAt) == Date(iso8601: arrived.modifiedAt) { return }
         try arrived.save(db)
         try DeletionRecord.deleteOne(db, key: ["kind": SavedSearchRepository.SavedSearchRecord.kind, "id": theirs.id])
         effects.pulled += 1
@@ -218,6 +222,15 @@ extension RemoteItem {
 }
 
 extension LocalItem {
+    /// As the rules are to see it beside `remote`. What was only unsent because the account lacked it, or because
+    /// it came from a backup, no longer is once the account has that very state: its copy is the one to go by.
+    /// One that was accepted before is unsent for what was done with it since.
+    func beside(_ remote: RemoteItem, wasAccepted: Bool) -> LocalItem {
+        guard !wasAccepted, case .live(let token, let chain, true, true, let deletedElsewhere) = self, case .live = remote,
+              token == remote.token else { return self }
+        return .live(token: token, chain: chain, unsent: false, onlyBinned: false, deletedElsewhere: deletedElsewhere)
+    }
+
     var token: String? {
         switch self {
         case .none: nil
@@ -243,9 +256,11 @@ extension SealedItems {
         if let held {
             let token = try held.ownToken(keys: keys)
             let note = held as? NoteRecord
+            // Either way, nobody has changed what is in it
+            let isNoEdit = note?.onlyBinned == true || (held as? SavedSearchRepository.SavedSearchRecord)?.onlyLacking == true
             return .live(
                 token: token, chain: Chain.repair(held.chainItem(token: token)), unsent: isUnsent,
-                onlyBinned: note?.onlyBinned == true && !isWaiting, deletedElsewhere: note?.deletedElsewhere == true
+                onlyBinned: isNoEdit && !isWaiting, deletedElsewhere: note?.deletedElsewhere == true
             )
         }
         guard let deletion else { return .none }

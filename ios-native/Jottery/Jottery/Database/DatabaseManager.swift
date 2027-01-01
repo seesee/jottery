@@ -371,8 +371,9 @@ final class DatabaseManager: Sendable {
         // `owed_*`: the wrapped key that the server is still to get, and the time it is to go over.
         // `made_keys`: digests of the last wrapped keys that this device made, by which it knows them.
         // `key_mark`: why the server's wrapped key doesn't open with this vault's password (`KeyMark`).
-        // `joining`: how far a joining has got: 'prepare', 'pull' or 'compare', and null once it's done.
+        // `joining`: 'pull' while what was here before is held against what the account has, then null.
         // `is_brought`: whether the pull of that joining has brought the item.
+        // `only_lacking`: whether the account lacks the search, and nobody here has changed it.
         try db.execute(sql: """
             ALTER TABLE sealed_sync ADD COLUMN unrecorded INTEGER NOT NULL DEFAULT 0;
             ALTER TABLE sealed_sync ADD COLUMN key_updated_at TEXT;
@@ -383,6 +384,7 @@ final class DatabaseManager: Sendable {
             ALTER TABLE sealed_sync ADD COLUMN joining TEXT;
             ALTER TABLE notes ADD COLUMN is_brought INTEGER NOT NULL DEFAULT 0;
             ALTER TABLE saved_searches ADD COLUMN is_brought INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE saved_searches ADD COLUMN only_lacking INTEGER NOT NULL DEFAULT 0;
             """)
 
         // `sealed_accounts` outlives the connection to an account: it's what gives away a server that was

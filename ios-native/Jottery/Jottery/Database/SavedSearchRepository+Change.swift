@@ -18,6 +18,7 @@ extension SavedSearchRepository {
             if BodyComparison(key: key).difference(from: before, to: after) == .none { return }
             let item = try before.chainItem(key: key, in: db)
             try after.revise(to: Chain.extend(item, with: SyncKeys.newToken()), accepted: item.acceptedToken)
+            after.onlyLacking = false
         }
         after.modifiedAt = now
         after.version = before.version.oneMoreOrMost

@@ -67,7 +67,8 @@ extension NoteRepository {
             let isUnsent = try Self.isUnsent(id: id, in: db)
             let item = try before.chainItem(key: key, in: db)
             try after.revise(to: Chain.extend(item, with: SyncKeys.newToken()), accepted: item.acceptedToken)
-            after.onlyBinned = isBinning && !isUnsent
+            // Likewise if it was only unsent because the account lacks it
+            after.onlyBinned = isBinning && (!isUnsent || before.onlyBinned)
             after.modifiedAt = date ?? Date().iso8601
         } else {
             switch stamp {

@@ -167,15 +167,21 @@ extension SyncRepository {
     ///
     /// A device that has joined with this key at this generation already stays as it is, with what is owed.
     /// Only if it can't read its copy of the key does it get that again.
+    ///
+    /// What is here from before is made ready in the same step, and the next sync goes on with it by itself
+    /// (SyncRepository+Joining.swift). With `connection`, this throws `SealedSyncStop.left` if that one is over:
+    /// `syncKey` is then another account's.
     func join(
         syncKey: Data, generation: Int, keyId: String, keyUpdatedAt: String?, key: SymmetricKey,
-        lock: EncryptionMetadata, mark: KeyMark? = nil
+        lock: EncryptionMetadata, mark: KeyMark? = nil, on connection: Int? = nil
     ) throws {
-        guard try SyncKeys(syncKey: syncKey).keyId == keyId else { throw SealedDataError.unsupportedKey }
+        let keys = try SyncKeys(syncKey: syncKey)
+        guard keys.keyId == keyId else { throw SealedDataError.unsupportedKey }
         let stored = try CryptoService.serializeEncryptedJSON(CryptoService.encrypt(syncKey, key: key))
         let turns = db.syncTurns
         try db.dbPool.write { db in
             guard !turns.isVersion1Running else { throw SyncIsRunning() }
+            guard connection == nil || connection == turns.connection else { throw SealedSyncStop.left }
             try Self.requireLock(lock, of: key, in: db)
             if let joined = try Self.joining(in: db), joined.generation == generation, joined.keyId == keyId {
                 guard (try? Self.syncKey(key: key, in: db)) != syncKey else { return }
@@ -196,11 +202,12 @@ extension SyncRepository {
             try Self.forgetUploads(in: db)
             try db.execute(sql: """
                 INSERT INTO sealed_sync
-                    (id, sync_key, generation, key_id, key_updated_at, made_keys, owed_key, owed_over, key_mark)
-                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (id, sync_key, generation, key_id, key_updated_at, made_keys, owed_key, owed_over, key_mark, joining)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, 'pull')
                 """, arguments: [
                     stored, generation, keyId, keyUpdatedAt, pending?["made_keys"] as String?, owed, over, mark?.rawValue,
                 ])
+            try Self.prepareItems(keys: keys, in: db)
             try Self.hasSeen(generation, isJoined: true, in: db)
         }
     }
@@ -344,17 +351,18 @@ extension SyncRepository {
     /// Have the next sync put this device's copy of a note or a search over the server's, which
     /// doesn't open. It goes up as a change, and says that it follows the bad one, or the server
     /// would refuse it. Returns false, having done nothing, if the server's copy isn't known, or
-    /// there's none here, or one that waits in a conflict.
+    /// there's none here, or one that waits in a conflict, or this device is still joining.
     func replaceWithOwn(_ item: UnverifiedItem, key: SymmetricKey) throws -> Bool {
         guard !item.rev.isEmpty else { return false }
         return try db.dbPool.write { db in
-            guard try Self.isJoined(in: db) else { return false }
+            // While joining, whether this device's copy is any good for that isn't known yet
+            guard try Self.isJoined(in: db), try !Self.isComparing(in: db) else { return false }
             let hasOwn = switch item.kind {
             case NoteRecord.kind:
                 try !ConflictRepository.isWaiting(noteId: item.id, in: db)
                     && Self.reviseOwn(NoteRecord.self, id: item.id, key: key, in: db) { $0.onlyBinned = false }
             case SavedSearchRepository.SavedSearchRecord.kind:
-                try Self.reviseOwn(SavedSearchRepository.SavedSearchRecord.self, id: item.id, key: key, in: db) { _ in }
+                try Self.reviseOwn(SavedSearchRepository.SavedSearchRecord.self, id: item.id, key: key, in: db) { $0.onlyLacking = false }
             default: false
             }
             guard hasOwn else { return false }

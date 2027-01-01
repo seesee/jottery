@@ -52,6 +52,9 @@ final class FakeSealedServer: Sendable {
         var seq = 0
         /// The device moving the account, if one is.
         var isMoving = false
+        /// What a `legacy` account holds, and whether this was one.
+        var old: OldAccount?
+        var hasMoved = false
 
         var inOrder: [Held] { items.values.sorted { $0.seq < $1.seq } }
 
@@ -75,6 +78,8 @@ final class FakeSealedServer: Sendable {
         var devices: [String: String] = [:]
         /// Over its quota: it takes deletions, and what it holds already.
         var isFull = false
+        /// How many items a page has at most, whatever was asked for.
+        var pageLimit = 500
         /// Of a push of more than one item, and of a file.
         var uploadLimit = 5 * 1024 * 1024
         /// Without version 2, or without the account's approval.
@@ -232,6 +237,14 @@ private extension FakeSealedServer.State {
         if route == ["v1", "sync", "status"] {
             return Fake.json(["clientId": device, "deviceName": "test", "serverLastModified": "then"])
         }
+        if route.first == "v1", var old = vault.old {
+            defer {
+                vault.old = old
+                vaults[device] = vault
+            }
+            return old.answer(request) ?? Fake.refuse(404)
+        }
+        if route.first == "v1", vault.hasMoved { return Fake.refuse(426, "update_required") }
         // As an older server answers its unknown paths
         if isOld, route.first == "v2" { return Fake.refuse(401) }
         if route == ["v2", "vault"] { return standing(of: vault) }
@@ -257,7 +270,7 @@ private extension FakeSealedServer.State {
             return (try? JSONDecoder().decode(Fake.PushBody.self, from: request.body)).map { push($0.items, to: &vault) }
                 ?? Fake.refuse(400)
         case ("POST", "sync", 3) where route[2] == "pull":
-            return (try? JSONDecoder().decode(Fake.PullBody.self, from: request.body)).map { Self.page($0, of: vault) }
+            return (try? JSONDecoder().decode(Fake.PullBody.self, from: request.body)).map { [pageLimit] in Self.page($0, of: vault, atMost: pageLimit) }
                 ?? Fake.refuse(400)
         default: return Fake.refuse(404)
         }
@@ -371,13 +384,13 @@ private extension FakeSealedServer.State {
         return .status(201)
     }
 
-    static func page(_ request: Fake.PullBody, of vault: Fake.Vault) -> Fake.Reply {
+    static func page(_ request: Fake.PullBody, of vault: Fake.Vault, atMost limit: Int) -> Fake.Reply {
         let parts = request.cursor.split(separator: ".").map(String.init)
         let isKnown = parts.count == 3 && parts[0] == "v2" && Int(parts[1]) == vault.generation
         let from = isKnown ? Int(parts[2]).flatMap { $0 <= vault.seq ? $0 : nil } ?? 0 : 0
         let waiting = vault.inOrder.filter { $0.seq > from }
         var (page, size) = ([Fake.Vault.Held](), 0)
-        for held in waiting.prefix(min(max(request.limit ?? 100, 1), 500)) {
+        for held in waiting.prefix(min(max(request.limit ?? 100, 1), limit)) {
             size += Fake.size(of: held.item)
             if !page.isEmpty, size > Fake.pageBytes { break }
             page.append(held)

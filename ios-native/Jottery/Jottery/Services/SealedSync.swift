@@ -155,6 +155,11 @@ actor SealedSync {
         try await checkVault()
         try await sendOwedKey()
         if pullsAll { try store.write(SyncRepository.beginFullPull) }
+        // Nothing goes up before what is here from before is held against all that the account has
+        if try store.read(SyncRepository.isComparing) {
+            try await pull()
+            outcome.hasPulled = true
+        }
 
         for _ in 1...Self.maxRounds {
             hasMoreToPush = false

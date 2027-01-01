@@ -14,7 +14,7 @@ extension SealedArrivals {
         let conflict = isWaiting ? try ConflictRepository.stored(noteId: id, key: key, in: db) : nil
         let local = try items.local(
             note, isUnsent: note != nil && NoteRepository.isUnsent(id: id, in: db), isWaiting: isWaiting, deletion: deletion
-        )
+        ).beside(remote, wasAccepted: note?.syncHash != nil)
 
         // The server has taken this side of a conflict, so the other one is over
         if isWaiting, let note, local.token == remote.token, case .live = remote {
@@ -34,7 +34,8 @@ extension SealedArrivals {
             if let note {
                 // Every push comes back like this. Anything else under the token that is held is
                 // taken, or two devices could differ for ever
-                if local.token == remote.token, isAsHeld(note, arrived) { return }
+                if local.token == remote.token, !note.isMarkedUnsent, isAsHeld(note, arrived),
+                   Date(iso8601: note.modifiedAt) == Date(iso8601: arrived.modifiedAt) { return }
                 try keepOtherSide(of: conflict, over: note, remote)
                 try keepUnlessKnown(note, local, over: arrived, remote)
             }
@@ -82,13 +83,13 @@ extension SealedArrivals {
         }
     }
 
-    private mutating func changed(_ id: String, endsConflict: Bool = false) {
+    mutating func changed(_ id: String, endsConflict: Bool = false) {
         effects.changes.updatedIds.insert(id)
         if endsConflict { effects.hasNewConflicts = true }
     }
 
     /// The server drops the versions of a note that is deleted, so they go up with it again.
-    private func markVersionsUnsent(of id: String) throws {
+    func markVersionsUnsent(of id: String) throws {
         try db.execute(sql: "UPDATE note_versions SET sent = 0 WHERE note_id = ?", arguments: [id])
     }
 
@@ -128,10 +129,15 @@ extension SealedArrivals {
         changed(note.id, endsConflict: true)
     }
 
+    /// Whether the other side came from the account as it is now.
+    func isOfThisAccount(_ conflict: ConflictInfo) -> Bool {
+        conflict.serverKeyId == joining.keyId && conflict.serverGeneration == joining.generation
+    }
+
     /// Whether the server's copy was built on the side that the user is to choose about. This device
     /// can know that copy already, from another's backup, but the user hasn't seen it.
     private func hasMovedOn(from conflict: ConflictInfo, _ remote: RemoteItem) -> Bool {
-        guard conflict.serverKeyId == joining.keyId, conflict.serverGeneration == joining.generation,
+        guard isOfThisAccount(conflict),
               let side = conflict.serverContentHash else { return false }
         return side != remote.token && remote.chain.contains(side)
     }
@@ -140,8 +146,12 @@ extension SealedArrivals {
     /// may be nowhere else, unless the server's copy was built on it: then a device knew it. A
     /// deletion has no text to keep, and one that can't be read is no use.
     private mutating func keepOtherSide(of conflict: ConflictInfo?, over note: NoteRecord, _ remote: RemoteItem) throws {
+        try keepOtherSide(of: conflict, over: note, chain: remote.chain)
+    }
+
+    mutating func keepOtherSide(of conflict: ConflictInfo?, over note: NoteRecord, chain: [String]) throws {
         guard let conflict, conflict.serverDeletedForGoodAt == nil,
-              !(conflict.serverContentHash.map(remote.chain.contains) ?? false), canRead(conflict) else { return }
+              !(conflict.serverContentHash.map(chain.contains) ?? false), canRead(conflict) else { return }
         try SyncService.keepServerSideInHistory(of: conflict, over: note, syncedAt: now, key: key, in: db)
         effects.hasMoreToPush = true
     }
@@ -196,8 +206,10 @@ extension SealedArrivals {
         if fate == .lost { nameAsLost(note) }
     }
 
-    /// Only what a server is known to have accepted. That isn't known of a state from a backup.
+    /// Only what a server is known to have accepted. That isn't known of a state from a backup, and
+    /// what is here as this device joins was for another server.
     private mutating func nameAsLost(_ note: NoteRecord) {
+        if isJoining { return }
         if !note.isMarkedUnsent || note.syncHash?.nonEmpty != nil { effects.lostByServer.insert(note.id) }
     }
 

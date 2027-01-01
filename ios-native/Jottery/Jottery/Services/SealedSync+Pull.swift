@@ -78,14 +78,23 @@ extension SealedSync {
         var effects = SealedEffects()
         try store.write { db in
             var arrivals = SealedArrivals(items: items, joining: store.joining, now: store.now, db: db)
+            arrivals.isJoining = try SyncRepository.isComparing(in: db)
             for (key, body) in opened {
+                if arrivals.isJoining { try arrivals.settleFromBefore(kind: key.kind, id: key.id, body) }
                 try arrivals.apply(kind: key.kind, id: key.id, body)
                 if !givenUp.contains(key) { try SyncRepository.clearUnopened(kind: key.kind, id: key.id, in: db) }
             }
             let unrecorded = try refused.count { try !record($0.key, of: $0.noteId, rev: $0.rev, $0.reason, in: db) }
             if unrecorded > 0 { try SyncRepository.countUnrecorded(unrecorded, in: db) }
+            if arrivals.isJoining {
+                for item in refused { try arrivals.settleUnverified(kind: item.key.kind, id: item.key.id) }
+                try SyncRepository.markBrought(opened.map(\.key) + refused.map(\.key), in: db)
+            }
             try SyncRepository.setSealedCursor(page.nextCursor, in: db)
-            if isLastOfAll { try SyncRepository.setLastFullPull(store.now, in: db) }
+            if isLastOfAll {
+                if arrivals.isJoining { try arrivals.compare() }
+                try SyncRepository.setLastFullPull(store.now, in: db)
+            }
             effects = arrivals.effects
         }
         add(effects)

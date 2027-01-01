@@ -194,8 +194,8 @@ struct JoinedChangeTests {
         #expect(try vault.storedVersions() == [kept("pre-overwrite", from: .unhashed)])
     }
 
-    /// What this device alone had before it joined goes on being its own: it gets no
-    /// number, and isn't stored a second time.
+    /// What this device alone had before it joined goes on being its own: it gets no number. The note has a new
+    /// token since, as its hash may not have moved with its last change, so its next version is another state.
     @Test func aVersionOnlyThisDeviceHasStaysSo() throws {
         let vault = try ChangeVault(.unsent)
         let record = try #require(try vault.notes.getRaw(id: noteId))
@@ -206,9 +206,12 @@ struct JoinedChangeTests {
 
         try vault.notes.markSynced(id: noteId, syncedAt: "2026-01-06T00:00:00.000Z", serverVersion: 4)
         let accepted = try #require(try vault.notes.getRaw(id: noteId))
-        try vault.versions.createVersion(from: accepted, reason: "sync", key: key)
+        #expect(accepted.contentHash != record.contentHash)
+        for _ in 0..<2 { try vault.versions.createVersion(from: accepted, reason: "sync", key: key) }
 
-        #expect(try vault.versions.getVersions(noteId: noteId).map(\.versionKey) == held)
+        let keys = try vault.versions.getVersions(noteId: noteId).map(\.versionKey)
+        #expect(keys.count == 2 && keys.contains(held[0]))
+        #expect(keys.filter { $0.contains(":local:") } == held)
     }
 
     /// As when it was made before its note had one.
@@ -668,7 +671,8 @@ struct JoinedChangeTests {
 
         let stored = try #require(try vault.note(asStored: noteId))
         #expect(stored["content"] == "theirs")
-        #expect(stored["hash_chain"] == "token,server,server-parent,accepted")
+        // What the other account had accepted is no token, so joining left it out
+        #expect(stored["hash_chain"] == "token,server,server-parent")
         #expect(stored["needs_sync"] == "1")
     }
 
@@ -1055,6 +1059,14 @@ struct ChangeSitesTests {
         ],
         "SealedArrivals+Notes.swift": [
             ".cancelDeletion(", "arrived.save(db", "held.update(db", "note.update(db", "settled.update(db", "waiting.update(db",
+        ],
+        // Joining: what the account lacks is to go up, and what it has under the same token is settled
+        "SealedArrivals+Joining.swift": [
+            "UPDATE notes", "UPDATE notes", "UPDATE saved_searches", "deletion.delete(db", "deletion.update(db",
+        ],
+        // Before it, every item gets the token that it goes by, and in it a mark for what the account has
+        "SyncRepository+Joining.swift": [
+            "UPDATE \\(", "UPDATE \\(", "UPDATE \\(", "UPDATE notes", "UPDATE notes", "UPDATE saved_searches",
         ],
         // The first marks a note that the server has lost, under the token that it has
         "SealedSync+Push.swift": [

@@ -54,7 +54,8 @@ import Testing
         case .live(let own, let chain, let unsent, let onlyBinned, let deletedElsewhere):
             var note = try device.record(id, "mine", chain: [own.map(token) ?? "-"] + chain.dropFirst().map(token))
             if own == nil { (note.contentHash, note.parentHash, note.hashChain, note.syncHash) = (nil, nil, nil, nil) }
-            if unsent { (note.needsSync, note.syncHash) = (true, nil) }
+            // What was only put in the bin has been accepted as it was before
+            if unsent { (note.needsSync, note.syncHash) = (true, onlyBinned ? SyncKeys.newToken() : nil) }
             (note.onlyBinned, note.deletedElsewhere) = (onlyBinned, deletedElsewhere)
             if onlyBinned || deletedElsewhere { (note.deleted, note.deletedAt) = (true, "2026-05-02T00:00:00.000Z") }
             try device.write { [note] in try note.insert($0) }

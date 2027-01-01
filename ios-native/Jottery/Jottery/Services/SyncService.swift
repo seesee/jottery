@@ -157,6 +157,12 @@ actor SyncService {
     /// `SealedSync`, for a device that has joined a sealed account. The caller sees to it that
     /// no other sync runs.
     private func syncSealed(pullsAll: Bool = false) async throws -> SyncChanges {
+        let outcome = try await runSealed(pullsAll: pullsAll)
+        if let error = outcome.error { throw error }
+        return outcome.changes
+    }
+
+    private func runSealed(pullsAll: Bool = false) async throws -> SealedSyncOutcome {
         guard let apiKey = await syncClient.apiKey else { throw SealedSyncStop.revoked }
         let endpoint = await syncClient.endpoint
         guard !isShutDown else { throw SealedSyncStop.locked }
@@ -172,12 +178,87 @@ actor SyncService {
         sealedOutcome = outcome
         tooLarge = findTooLarge(heldBack: outcome.heldBack)
         if let wait = outcome.requestedWait { retryNotBefore = Date().addingTimeInterval(wait) }
-        if let error = outcome.error { throw error }
+        guard outcome.error == nil else { return outcome }
 
         // The stored one belongs to version 1's sync
         lastSyncAt = surroundings.now().iso8601
         await postSyncHandler?(.none)
-        return outcome.changes
+        return outcome
+    }
+
+    /// So often the account can be given another key meanwhile, all of which the password opens, or this vault
+    /// another password.
+    private static let joinTries = 3
+
+    /// Join the sealed account that this device is connected to, or go on with that. `password` is the one that
+    /// the account's key is wrapped with. It needn't be this vault's: that stays as it is, and this device then
+    /// remembers that the two differ. It isn't kept. If a sync is running, this does nothing and says so.
+    func join(password: String? = nil) async -> SealedJoinAnswer { await join(by: .password(password)) }
+
+    /// Join with the key that this device has given the account: its first one, or that of a move. With this
+    /// vault's `password`, the server is first given the key under that, if it has it under an earlier one of
+    /// this device's. Without it, that is left to what the change of the password has stored, or the two are
+    /// taken to differ: for a key whose password on the server nobody here knows.
+    func joinWithOwnKey(password: String? = nil) async -> SealedJoinAnswer { await join(by: .ownKey(password: password)) }
+
+    private func join(by means: SealedJoiner.Means) async -> SealedJoinAnswer {
+        let isIn = { [syncRepo] in (try? syncRepo.isJoined()) == true }
+        guard !isShutDown else { return .stopped(.sync(.locked), isIn: isIn(), sync: nil) }
+        guard !isSyncing else { return .syncIsRunning }
+        if let wait = retryNotBefore?.timeIntervalSinceNow, wait > 0 {
+            return .stopped(.sync(.busy(retryAfter: wait)), isIn: isIn(), sync: nil)
+        }
+        isSyncing = true
+        lastError = nil
+        defer { isSyncing = false }
+
+        do {
+            for tries in 1...Self.joinTries {
+                // A new one each time, as the password and the key that it was made with can be others by now
+                let vault = try await sealedVault()
+                let joiner = SealedJoiner(vault: vault, passes: surroundings.passes)
+                guard try joiner.hasUser() else { return .stopped(.unknownUser, isIn: isIn(), sync: nil) }
+                let standing = try await vault.readSituation()
+                if standing.situation != .current || !joiner.canReadKey() {
+                    await surroundings.saveUnsavedText()
+                    do {
+                        switch try await joiner.enter(by: means, standing) {
+                        case nil: break
+                        case .needsPassword(let hasOwnKey): return .needsPassword(hasOwnKey: hasOwnKey, isIn: isIn())
+                        // For the key before this one it was right
+                        case .wrongPassword(let hasOwnKey):
+                            return tries > 1 && isIn() ? .needsPassword(hasOwnKey: hasOwnKey, isIn: true)
+                                : .wrongPassword(hasOwnKey: hasOwnKey, isIn: isIn())
+                        case .stopped(let stop): return .stopped(stop, isIn: isIn(), sync: nil)
+                        }
+                    } catch is VaultLockChanged {
+                        continue
+                    } catch is SealedJoiner.KeyIsAnother {
+                        continue
+                    }
+                }
+                let outcome = try await runSealed()
+                if outcome.stop == .needsKey, tries < Self.joinTries { continue }
+                return try answer(after: outcome)
+            }
+            return .stopped(.sync(.moving), isIn: isIn(), sync: nil)
+        } catch is SyncIsRunning {
+            return .syncIsRunning
+        } catch {
+            noteFailure(error)
+            return .stopped(SealedJoinStop(error), isIn: isIn(), sync: nil)
+        }
+    }
+
+    private func answer(after outcome: SealedSyncOutcome) throws -> SealedJoinAnswer {
+        if let error = outcome.error { noteFailure(error) }
+        let isIn = try syncRepo.isJoined()
+        if outcome.stop == .needsKey { return .needsPassword(hasOwnKey: false, isIn: isIn) }
+        guard try isIn && !syncRepo.isComparing() else {
+            let stop = outcome.error.map(SealedJoinStop.init) ?? .sync(.left)
+            return .stopped(stop, isIn: isIn, sync: outcome)
+        }
+        return .joined(outcome, passwordDiffers: try syncRepo.keyMark() == .changedElsewhere)
     }
 
     /// Where this device's account stands, and its key, joined or not. It asks the server nothing by itself.

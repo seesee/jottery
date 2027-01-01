@@ -356,7 +356,7 @@ extension SealedArrivals {
         if token == sent.token {
             search.syncHash = token
             search.hashChain = try NoteRecord.encoded(sent.state.chain)
-            (search.contentHash, search.syncedAt, search.needsSync) = (token, now, false)
+            (search.contentHash, search.syncedAt, search.needsSync, search.onlyLacking) = (token, now, false, false)
         } else if search.isMarkedUnsent {
             (search.syncHash, search.syncedAt, search.needsSync) = (sent.token, now, true)
         } else {

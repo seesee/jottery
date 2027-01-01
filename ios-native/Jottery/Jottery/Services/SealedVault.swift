@@ -18,7 +18,7 @@ struct SealedVaultService: Sendable {
     /// The vault's own, which everything here is encrypted with.
     let key: SymmetricKey
     let client: SealedClient
-    private let connection: Int
+    let connection: Int
 
     init(db: DatabaseManager, key: SymmetricKey, client: SealedClient) {
         (self.db, self.key, self.client) = (db, key, client)

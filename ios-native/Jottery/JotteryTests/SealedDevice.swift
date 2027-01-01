@@ -11,6 +11,8 @@ final class TestClock: Sendable {
     private let time = OSAllocatedUnfairLock(initialState: Date(iso8601: "2026-06-01T12:00:00.000Z")!)
 
     var now: Date { time.withLock { $0 } }
+    /// For those who live with dates that the app makes, rather than the test.
+    func set(_ now: Date) { time.withLock { $0 = now } }
     func pass(days: Double) { time.withLock { $0 += days * 24 * 60 * 60 } }
 }
 
@@ -276,6 +278,8 @@ extension SyncRepository {
             syncKey: syncKey, generation: generation, keyId: keyId, keyUpdatedAt: keyUpdatedAt, key: key,
             lock: EncryptionRepository(db: db).lock(of: key)
         )
+        // As if it had joined long ago. SealedJoinTests is about the way there
+        try db.dbPool.write(Self.endJoining)
     }
 }
 
