@@ -147,6 +147,8 @@ final class FakeSealedServer: Sendable {
     var configuration: URLSessionConfiguration { transport.configuration }
     /// Every request that arrived, in order.
     var requests: [Request] { transport.requests }
+    /// Waits until `before` and `after` have returned for every request, also for those that were given up.
+    func hasAnswered() async { await transport.hasAnswered() }
 
     @discardableResult
     func change<Value: Sendable>(_ change: @Sendable (inout State) throws -> Value) rethrows -> Value {

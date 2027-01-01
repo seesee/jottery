@@ -9,7 +9,9 @@ import Testing
 /// Several devices of one sealed account, on which people do at random what the app offers. The
 /// server is honest, but the line can drop, and the app can be closed at any point of a sync.
 ///
-/// One thing happens after another, in a sync's hooks too, so nothing here needs a lock.
+/// One thing happens after another, in a sync's hooks too, so nothing here needs a lock. That holds because whoever waits
+/// for a sync lends the turn to its hooks (`lending`), and takes it back only once the server has made every answer: a
+/// request that is given up returns at once, while its hook may still be typing. Two at once fail the life.
 final class Household: @unchecked Sendable {
     struct Trouble: Error, CustomStringConvertible {
         let description: String
@@ -101,6 +103,7 @@ final class Household: @unchecked Sendable {
     /// The move that runs, for the person to stop.
     private var moving: Task<MoveOutcome, Never>?
     private var stopsAt = Int.max
+    private var isToStop = false
     /// What each device has had of each note and saved search, by name: all that is in one, and its date.
     private var states: [String: [String: Set<String>]] = [:]
     /// What somebody deleted for good, with what they had seen of it.
@@ -114,6 +117,15 @@ final class Household: @unchecked Sendable {
     private var closesAt = 0
     private var actsAt = 0
     private var isActing = false
+
+    /// Whether somebody is at something: the life itself, or a hook while that waits.
+    private struct Turn {
+        var isTaken = true
+        var overlaps: [String] = []
+    }
+    private let turn = OSAllocatedUnfairLock(initialState: Turn())
+    /// What was about to happen while something else did. It makes a life worthless, whatever its end looks like.
+    var overlaps: [String] { turn.withLock { $0.overlaps } }
 
     var server: FakeSealedServer { members[0].device.server }
     private var key: SymmetricKey { Self.key }
@@ -136,6 +148,12 @@ final class Household: @unchecked Sendable {
         var old = OldAccount()
         if movesItself { old.write(try first.oldKey(with: password)) }
         server.vault(of: first.account) { [old] in ($0.state, $0.generation, $0.keyId, $0.old) = ("legacy", 0, "", old) }
+    }
+
+    /// What was done, once nobody does anything any more.
+    func story() async -> String {
+        await server.hasAnswered()
+        return log.joined(separator: "\n")
     }
 
     /// Let go of the databases, and delete them.
@@ -678,13 +696,47 @@ final class Household: @unchecked Sendable {
         }
     }
 
+    // MARK: - One after another
+
+    private func takesTurn(_ what: String) -> Bool {
+        turn.withLock { turn in
+            if turn.isTaken { turn.overlaps.append(what) }
+            defer { turn.isTaken = true }
+            return !turn.isTaken
+        }
+    }
+
+    private func endsTurn() { turn.withLock { $0.isTaken = false } }
+
+    /// Wait for something in which hooks act.
+    private func lending<Outcome>(_ what: String, _ run: () async throws -> Outcome) async throws -> Outcome {
+        endsTurn()
+        let outcome: Result<Outcome, any Error>
+        do { outcome = .success(try await run()) } catch { outcome = .failure(error) }
+        await server.hasAnswered()
+        guard takesTurn("the life goes on after \(what)") else { throw Trouble("a hook still acts after \(what)") }
+        return try outcome.get()
+    }
+
+    /// A hook, which does nothing if it isn't its turn. A stop of the move comes after everything else: what waits for
+    /// this goes on then.
+    private func acting<Outcome>(_ what: String, _ act: () -> Outcome) -> Outcome? {
+        guard takesTurn(what) else { return nil }
+        let outcome = act()
+        let stopping = isToStop ? moving : nil
+        isToStop = false
+        endsTurn()
+        stopping?.cancel()
+        return outcome
+    }
+
     // MARK: - Syncing
 
     /// A step of the sync that runs. Returns whether the app is closed there.
     private func pass(_ member: Member) -> Bool {
         guard !isActing else { return false }
         steps += 1
-        if steps == stopsAt { moving?.cancel() }
+        if steps == stopsAt { isToStop = true }
         switch line {
         case .good, .bad: return false
         case .closes: return steps >= closesAt
@@ -716,6 +768,8 @@ final class Household: @unchecked Sendable {
 
     /// The sync has whoever types save, and is about to store something.
     private func saveUnsaved(_ member: Member) async {
+        guard takesTurn("text is saved") else { return }
+        defer { endsTurn() }
         guard !isActing else { return }
         isActing = true
         defer { isActing = false }
@@ -757,16 +811,20 @@ final class Household: @unchecked Sendable {
     private func hooked<Outcome>(_ member: Member, _ run: () async throws -> Outcome) async throws -> Outcome {
         server.change { state in
             state.before = { [unowned self] request in
-                if request.isCommit, !hasMoved { leavesVersionOne() }
-                return dropped(member)
+                acting("before \(request.name)") {
+                    if request.isCommit, !hasMoved { leavesVersionOne() }
+                    return dropped(member)
+                } ?? nil
             }
             state.after = { [unowned self] request, reply in
-                if request.isCommit, FakeSealedServer.isSuccess(reply) { isCommitted() }
-                return dropped(member)
+                acting("after \(request.name)") {
+                    if request.isCommit, FakeSealedServer.isSuccess(reply) { isCommitted() }
+                    return dropped(member)
+                } ?? nil
             }
         }
         member.device.around.state.withLock { state in
-            state.passes = { [unowned self] _ in if pass(member) { throw Closed() } }
+            state.passes = { [unowned self] _ in if acting("something is stored", { pass(member) }) == true { throw Closed() } }
             state.typing = { [unowned self] in await saveUnsaved(member) }
         }
         removing = []
@@ -796,7 +854,7 @@ final class Household: @unchecked Sendable {
         let isIn = try device.sync.isJoined()
         // A sync by itself goes on with a joining that was cut short, without the password
         if isIn, try !device.isComparing() || chance(0.6) {
-            let outcome = try await device.syncing()
+            let outcome = try await lending("a sync") { try await device.syncing() }
             guard life == .replaced, hasMoved, outcome.stop == .needsKey else { return outcome }
             say("is asked for the password, as the account has another key", member)
             Self.count("joined the account's next key")
@@ -804,7 +862,7 @@ final class Household: @unchecked Sendable {
         if !hasMoved || (!isIn && line != .good && chance(0.2)) {
             let before = server.requests.count
             var failure: (any Error)?
-            do { _ = try await device.service.sync() } catch { failure = error }
+            do { _ = try await lending("a sync") { try await device.service.sync() } } catch { failure = error }
             if hasMoved {
                 Self.count("synced as before with an account that has moved")
                 let others = server.requests.dropFirst(before).map(\.name).filter { !$0.hasPrefix("v1/") }
@@ -816,7 +874,7 @@ final class Household: @unchecked Sendable {
         }
         say(isIn ? "goes on joining" : "joins", member)
         Self.count(isIn ? "went on joining with the password" : "joined: \(line)")
-        switch await device.service.join(password: password) {
+        switch try await lending("joining", { await device.service.join(password: password) }) {
         case .joined(let outcome, let passwordDiffers):
             guard !passwordDiffers, try device.sync.isJoined() else { throw Trouble("\(member.name) joined, but for its password") }
             return outcome
@@ -898,7 +956,7 @@ final class Household: @unchecked Sendable {
             let options = MoveOptions(purpose: life == .upgraded ? .upgrade : .replaceKey(newPassword: nil), password: password, takeOver: true)
             let task = Task { await service.runMove(options) }
             moving = task
-            return await task.value
+            return try await lending("a move") { await task.value }
         }
         moving = nil
         let isStopped = steps >= stopsAt
@@ -913,7 +971,7 @@ final class Household: @unchecked Sendable {
         }
         line = .good
         if !hasMoved, chance(0.3), let moveId = try member.device.moveRecord?.moveId {
-            let said = await member.device.service.giveUpMove(moveId).said
+            let said = try await lending("giving up") { await member.device.service.giveUpMove(moveId) }.said
             guard said == "gaveUp" else { throw Trouble("it can't be given up: \(said)") }
             say("gives the move up", member)
             Self.count("given up")
@@ -1002,8 +1060,11 @@ final class Household: @unchecked Sendable {
         steps = 0
         member.device.around.state.withLock { state in
             state.passes = { [unowned self] _ in
-                steps += 1
-                if steps == at { try type(member, saves: 1) }
+                _ = acting("something is stored") {
+                    steps += 1
+                    guard steps == at else { return }
+                    do { try type(member, saves: 1) } catch { failures.append("as somebody types: \(error)") }
+                }
             }
             state.typing = { [unowned self] in await saveUnsaved(member) }
         }
@@ -1011,6 +1072,7 @@ final class Household: @unchecked Sendable {
         let outcome = try await syncOnce(member)
         member.device.around.state.withLock { $0 = SealedDevice.Around.State() }
         if let outcome { try judge(outcome, member) }
+        guard failures.isEmpty else { throw Trouble(failures.joined(separator: "; ")) }
         if steps < at { try type(member, saves: 1) }
         try await follow(member)
         try look(member)

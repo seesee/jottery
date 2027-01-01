@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import os
 import Testing
 
 @testable import Jottery
@@ -12,7 +13,7 @@ import Testing
 /// and each device joins at another. In the last kind, one of them gives a sealed account another key.
 ///
 /// `RANDOM_SEEDS=from-to` runs others than the usual ones (`TEST_RUNNER_RANDOM_SEEDS` for
-/// xcodebuild). One that fails says what was done, in order.
+/// xcodebuild), `RANDOM_LIFE=upgraded` only that kind, and `RANDOM_TIMES=48` each so often. One that fails says what was done, in order.
 struct SealedSyncDevicesTests {
     private typealias Trouble = Household.Trouble
 
@@ -144,15 +145,45 @@ struct SealedSyncDevicesTests {
             let made = try Household(seed: seed, count: seed % 2 == 0 ? 3 : 2, life: life)
             home = made
             try await run(seed, in: made)
-            return nil
+            guard !made.overlaps.isEmpty else { return nil }
+            return await "two things at once: \(made.overlaps)\n\(made.story())"
         } catch {
-            return "\(error)\n\(home?.log.joined(separator: "\n") ?? "")"
+            let overlaps = home?.overlaps ?? []
+            return await "\(overlaps.isEmpty ? "" : "two things at once: \(overlaps)\n")\(error)\n\(home?.story() ?? "")"
         }
     }
 
+    /// Or a life goes on beside the hook of a move that was stopped, and what it says of lost texts is worth nothing.
+    @Test("Whoever waits for the server waits for the answers too that nobody wants any more")
+    func anAnswerThatIsGivenUpIsWaitedFor() async throws {
+        let (begins, hasBegun) = AsyncStream<Void>.makeStream()
+        let (isGivenUp, isDone) = (DispatchSemaphore(value: 0), OSAllocatedUnfairLock(initialState: false))
+        let server = FakeSealedServer()
+        server.change {
+            $0.before = { _ in
+                hasBegun.yield()
+                isGivenUp.wait()
+                isDone.withLock { $0 = true }
+                return nil
+            }
+        }
+        let client = SealedClient(endpoint: server.endpoint, apiKey: server.account().apiKey, configuration: server.configuration)
+        let asking = Task { try? await client.vault() }
+        for await _ in begins { break }
+        asking.cancel()
+        #expect(await asking.value == nil && !isDone.withLock { $0 })
+        isGivenUp.signal()
+        await server.hasAnswered()
+        #expect(isDone.withLock { $0 })
+    }
+
     @Test(arguments: Household.Life.allCases) func everyDeviceEndsWithTheSameAndNoTextIsLost(_ life: Household.Life) async throws {
-        let bounds = ProcessInfo.processInfo.environment["RANDOM_SEEDS"]?.split(separator: "-").compactMap { UInt64($0) }
-        let seeds = bounds.map { $0[0]...$0[1] } ?? 1...8 // about a second for each kind
+        let environment = ProcessInfo.processInfo.environment
+        let bounds = environment["RANDOM_SEEDS"]?.split(separator: "-").compactMap { UInt64($0) }
+        var seeds = Array(bounds.map { $0[0]...$0[1] } ?? 1...8) // about a second for each kind
+        if let only = environment["RANDOM_LIFE"], !only.isEmpty, only != "\(life)" { return }
+        // One life many times over shows what depends on the machine
+        if let times = environment["RANDOM_TIMES"].flatMap(Int.init) { seeds = seeds.flatMap { Array(repeating: $0, count: times) } }
         await withTaskGroup(of: Void.self) { group in
             for (index, seed) in seeds.enumerated() {
                 if index >= 8 { await group.next() }
