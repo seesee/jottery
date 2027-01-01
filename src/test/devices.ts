@@ -119,8 +119,8 @@ export interface Device {
   editedInBackup?: Set<string>;
   /** Files that nothing names, as the app was closed or a sync stopped before they could go. The app has a tidy-up for them */
   strays: Set<string>;
-  /** What each note said when it was last looked at, and its date, and the notes that were deleted for good here */
-  texts: Map<string, { text: string; modifiedAt: string }>;
+  /** What each note said when it was last looked at, with the date of its last change but putting it in the bin, and the notes that were deleted for good here */
+  texts: Map<string, { text: string; changedAt: number }>;
   deleted: Set<string>;
   /** Notes that somebody changed here, which no server is known to have taken yet. Putting one in the bin doesn't count */
   edited: Set<string>;
@@ -417,11 +417,7 @@ export class Household {
     lock: () => this.to(this.live, 'locks', id => noteService.lockNote(id)),
     unlock: () => this.to(() => this.one(({ locked }) => locked), 'unlocks', id => noteService.unlockNote(id)),
     bin: () => this.to(() => this.one(({ deleted, locked }) => !deleted && !locked), 'bins', id => noteService.deleteNote(id)),
-    restore: () => this.to(() => this.one(({ deleted }) => deleted), 'restores', async id => {
-      await noteService.restoreNote(id);
-      // With version 1, that doesn't show in its hash
-      if (!await this.isIn()) this.deletedAs.delete(id);
-    }),
+    restore: () => this.to(() => this.one(({ deleted }) => deleted), 'restores', id => noteService.restoreNote(id)),
     purge: () => this.to(() => this.one(({ deleted }) => deleted), 'deletes for good', id => this.purge([id], () => noteService.permanentlyDeleteNote(id))),
     duplicate: () => this.to(this.live, 'duplicates', async id => {
       // One that is still to come is fetched for it, or it isn't made at all
@@ -438,8 +434,8 @@ export class Household {
       await this.leaveEditor();
       this.say(`goes back to a version of ${this.name(note)}`);
       await noteService.restoreNoteVersion(note.id, this.pick(versions).versionKey).catch(error => {
-        // The device that has the file may be one that hasn't joined. The app says so, and nothing changes
-        if (!this.old || !(error instanceof Error) || !error.message.includes('could not be fetched')) throw error;
+        // The device that has the file may be one that hasn't joined, and in the middle of a sync none is fetched. The app says so, and nothing changes
+        if (!(this.old || this.isSyncing) || !(error instanceof Error) || !error.message.includes('could not be fetched')) throw error;
         this.say('can\'t yet, as a file of it is still to come');
         Household.count('went back to a version too early');
       });
@@ -542,6 +538,8 @@ export class Household {
         this.changes.set(note.id, (this.changes.get(note.id) ?? new Set()).add(change));
         this.device.known.set(note.id, (this.device.known.get(note.id) ?? new Set()).add(change));
         if (this.isUnseen.has(note.id)) this.isUnseen.set(note.id, true);
+        // With version 1, not every change shows in the hash
+        if (!await this.isIn()) this.deletedAs.delete(note.id);
       }
       await this.seeChanges();
       await this.forgetTaken();
@@ -578,16 +576,25 @@ export class Household {
       for (const typed of this.typed) if (text.includes(typed.mark)) typed.inHistoryOf.add(noteId);
     }
     const now: Device['texts'] = new Map();
-    for (const { id, content, modifiedAt } of await this.allNotes()) now.set(id, { text: await this.openText(content), modifiedAt });
+    for (const { id, content, modifiedAt } of await this.allNotes()) {
+      // The last is the one that made this state. An import has the date that its file gives
+      const change = [...this.changesIn.get(`${id} ${modifiedAt}`) ?? []].at(-1);
+      now.set(id, { text: await this.openText(content), changedAt: Date.parse(change?.slice(id.length + 1) ?? modifiedAt) });
+    }
     // Seen again, it has to stay from here on, or go for a reason of its own
     for (const typed of this.typed) if (typed.isTakenBefore && [...now.values()].some(({ text }) => text.includes(typed.mark))) typed.isTakenBefore = false;
-    for (const [id, { text, modifiedAt }] of this.device.texts) {
-      if (now.has(id) || this.device.deleted.has(id)) continue;
-      const isBefore = Date.parse(modifiedAt) <= (this.deletedBefore.get(id) ?? -Infinity);
+    for (const [id, { text, changedAt }] of this.device.texts) {
+      // What somebody else brought back after that deletion takes its place at once
+      const isReplaced = now.has(id) && !this.device.edited.has(id);
+      if ((now.has(id) && !isReplaced) || this.device.deleted.has(id)) continue;
+      const deleted = this.deletedBefore.get(id);
+      const isBefore = deleted !== undefined && changedAt <= deleted;
       for (const typed of this.typed) {
-        if (!text.includes(typed.mark)) continue;
-        if (isBefore) typed.isTakenBefore = true;
-        else if (typed.by === this.device.name) typed.isTaken = true;
+        if (!text.includes(typed.mark) || now.get(id)?.text.includes(typed.mark)) continue;
+        if (isBefore) {
+          typed.isTakenBefore = true;
+          if (typed.at > deleted) Household.count('an import that lost to an earlier deletion, as its file has an older date');
+        } else if (!isReplaced && typed.by === this.device.name) typed.isTaken = true;
       }
     }
     this.device.texts = now;
@@ -799,7 +806,8 @@ export class Household {
     await this.save(editor);
     editor.stop();
     this.device.editor = undefined;
-    await noteService.keepClosingVersion(editor.session.noteId);
+    // Version 1 marks the note as changed with it, and nothing tells that from a note that was taken out of the bin
+    await this.changing(() => noteService.keepClosingVersion(editor.session.noteId));
   }
 
   // -------------------------------------------------------------- Syncing
