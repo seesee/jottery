@@ -120,7 +120,8 @@ enum MoveResult: Sendable {
     case overQuota(copyBytes: Int)
     case switchedOff
     case syncIsRunning
-    /// `mayBeDone`: the commit was sent, and nothing says yet what came of it. Call this again, and it finds out.
+    /// `mayBeDone`: the commit was sent, and nothing says yet what came of it, or that it was made. Call this again, and it
+    /// finds out.
     case stopped(MoveStop, mayBeDone: Bool)
 }
 
@@ -329,6 +330,10 @@ actor SealedMove {
     var copiedNoteIds: [String] = []
     /// By the id of a note, what its copy was held against in this call.
     var copied: [String: String] = [:]
+    /// In this call, so its password was right.
+    private var hasSentCommit = false
+    /// See `unsure`.
+    private var mayBeDone = false
 
     init(_ around: Around, _ options: MoveOptions) {
         (self.around, self.options) = (around, options)
@@ -345,11 +350,32 @@ actor SealedMove {
     func run() async -> MoveOutcome {
         var result: MoveResult
         do { result = try await begun() } catch { result = answer(for: error) }
+        if mayBeDone { result = await unsure(result) }
         // However far it got, the app is locked now
         if case .stopped(.sync(.cancelled), let mayBeDone) = result, stopper.isLocked {
             result = .stopped(.sync(.locked), mayBeDone: mayBeDone)
         }
         return MoveOutcome(result: result, copiedNoteIds: copiedNoteIds)
+    }
+
+    /// A commit was sent, or the vault has it, and since then nothing has said that the account is as it was. Nobody is to
+    /// be told of anything else then, as if nothing had come of the move.
+    private func unsure(_ result: MoveResult) async -> MoveResult {
+        switch result {
+        case .done: return result
+        case .stopped(let stop, _): return .stopped(stop, mayBeDone: true)
+        case .overQuota: return .stopped(.sync(.overQuota), mayBeDone: true)
+        case .switchedOff: return .stopped(.sync(.switchedOff), mayBeDone: true)
+        case .needsAgreement, .needsPassword, .wrongPassword, .inProgress, .takenOver, .updateApp, .syncIsRunning: break
+        }
+        // These ask for something, which only makes sense if the move didn't go through
+        do {
+            let found = try await readSituation(stopper.steady)
+            if found.situation == .committed { return try await finish(found) }
+            return mayBeDone ? .stopped(misfit(of: found) ?? .notCommitted, mayBeDone: true) : result
+        } catch {
+            return .stopped(stop(for: error), mayBeDone: true)
+        }
     }
 
     private func begun() async throws -> MoveResult {
@@ -477,8 +503,17 @@ actor SealedMove {
         SealedVaultService(db: around.db, key: around.key, client: client)
     }
 
-    private func readAccount() async throws -> SealedVaultService.Standing {
-        try await patiently { try await vault(asking).readSituation() }
+    private func readAccount() async throws -> SealedVaultService.Standing { try await patiently { try await readSituation(asking) } }
+
+    private func readSituation(_ client: SealedClient) async throws -> SealedVaultService.Standing {
+        let found = try await vault(client).readSituation()
+        switch found.situation {
+        case .committed: mayBeDone = true
+        case .needsUpgrade, .current: mayBeDone = false
+        // One that lets this device in no more, was put back, emptied or given another key can have committed all the same
+        case .oldServer, .lowerGeneration, .needsKey, .serverEmpty, .newAccount: break
+        }
+        return found
     }
 
     /// What the account has to be to this device. Anything else ends the move before it starts.
@@ -754,12 +789,12 @@ actor SealedMove {
                     items: left.filter { !$0.isFile }.map { .init(kind: $0.kind, id: $0.id) }, blobs: left.filter(\.isFile).map(\.id)
                 )
             )
-            // Of any try: the server can have made it, and then not let this device in any more
-            var mayBeThere = false
             do {
                 _ = try await patiently {
+                    hasSentCommit = true
                     do { return try await stopper.steady.commitMove(commit) } catch let error as SealedSyncError {
-                        mayBeThere = mayBeThere || error.mayHaveTakenEffect
+                        // Of any try: the server can have made it, and then not let this device in any more
+                        mayBeDone = mayBeDone || error.mayHaveTakenEffect
                         throw error
                     }
                 }
@@ -776,28 +811,20 @@ actor SealedMove {
                     try refusedAgain(.copyIncomplete)
                     if let absent { try await sendAbsent(absent, move) }
                 case .moveLost, .vaultChanged: throw error
-                case .tooLarge where !mayBeThere: throw left.isEmpty ? error : Ended(.tooMuchLeft)
+                case .tooLarge where !mayBeDone: throw left.isEmpty ? error : Ended(.tooMuchLeft)
                 default:
-                    guard mayBeThere else { throw error }
+                    guard mayBeDone else { throw error }
                     return try await afterLostCommit(error)
                 }
                 continue
-            } catch {
-                // The app locked, or sync was switched off, between two tries
-                throw mayBeThere ? unsure(error) : error
             }
+            mayBeDone = true
             // Only the vault says that it was made: to believe an answer would be to join with a key that the account
             // doesn't have
-            let found: SealedVaultService.Standing
-            do {
-                found = try await patiently { try await vault(stopper.steady).readSituation() }
-            } catch {
-                throw unsure(error)
-            }
-            guard !Self.saysNothing(found) else { throw unsure(misfit(of: found).map { Ended($0) } ?? Ended(.notCommitted)) }
-            guard found.situation == .committed else { throw Ended(.notCommitted) }
+            let found = try await patiently { try await readSituation(stopper.steady) }
+            guard found.situation == .committed else { throw Ended(mayBeDone ? misfit(of: found) ?? .notCommitted : .notCommitted) }
             tell(isLast: true)
-            return try await finish(found, isOwnCommit: true, isConfirmed: true)
+            return try await finish(found, isConfirmed: true)
         }
     }
 
@@ -805,21 +832,14 @@ actor SealedMove {
     /// told that nothing came of it if something did.
     private func afterLostCommit(_ error: SealedSyncError) async throws -> MoveResult {
         let found: SealedVaultService.Standing
-        do { found = try await vault(stopper.steady).readSituation() } catch let unread {
+        do { found = try await readSituation(stopper.steady) } catch let unread {
             // A lock can have come since
-            throw unsure(stopper.isLocked ? unread : error)
+            throw stopper.isLocked ? unread : error
         }
-        guard !Self.saysNothing(found) else { throw unsure(error) }
         guard found.situation == .committed else { throw error }
         tell(isLast: true)
-        return try await finish(found, isOwnCommit: true)
+        return try await finish(found)
     }
-
-    /// A server that lets this device in no more, or was put back, can have committed all the same.
-    private static func saysNothing(_ found: SealedVaultService.Standing) -> Bool { [.oldServer, .lowerGeneration].contains(found.situation) }
-
-    /// What ended a move whose commit was sent, with the word that it may have gone through.
-    private func unsure(_ error: any Error) -> Ended { Ended(.stopped(stop(for: error), mayBeDone: true)) }
 
     /// Another wrapping of the same key. Whoever wrote it, what was sent is still good.
     private func openChangedKey() async throws {
@@ -1224,11 +1244,8 @@ actor SealedMove {
 
     /// The account has the key that this device made. Nothing is given up from here on: the key is tried with the
     /// password, and this device joins with it. Whatever keeps it from that, the account has moved. `isConfirmed`: the
-    /// server answered the commit, so the copies from before are deleted too. `isOwnCommit`: it was this call's, so its
-    /// password was right.
-    private func finish(
-        _ found: SealedVaultService.Standing, isOwnCommit: Bool = false, isConfirmed: Bool = false
-    ) async throws -> MoveResult {
+    /// server answered the commit, so the copies from before are deleted too.
+    private func finish(_ found: SealedVaultService.Standing, isConfirmed: Bool = false) async throws -> MoveResult {
         // What was left is forgotten as this device joins
         let (record, left) = try read {
             (try Row.fetchOne($0, sql: "SELECT purpose, generation FROM sealed_move"), try SyncRepository.leftBehind(in: $0).count)
@@ -1239,7 +1256,7 @@ actor SealedMove {
         let isReplacement = record["purpose"] == PendingKey.Purpose.replace.rawValue
         var mayHoldOldCopies = false
         if isReplacement, !isConfirmed { mayHoldOldCopies = try await !commitAgain(there.wrapped) }
-        return .done(join: await joinMoved(isOwnCommit: isOwnCommit), leftBehind: left, mayHoldOldCopies: mayHoldOldCopies)
+        return .done(join: await joinMoved(), leftBehind: left, mayHoldOldCopies: mayHoldOldCopies)
     }
 
     /// The same commit once more, for the server to finish deleting. It knows it by its key.
@@ -1251,7 +1268,7 @@ actor SealedMove {
         return (try? await stopper.steady.commitMove(commit)) == move.generation
     }
 
-    private func joinMoved(isOwnCommit: Bool) async -> SealedJoinAnswer {
+    private func joinMoved() async -> SealedJoinAnswer {
         let answer = await join(by: .password(options.chosen))
         guard case .wrongPassword(hasOwnKey: true, let isIn) = answer else { return answer }
         // It was this vault's, and has been changed since. What the account has can be under the new one already, and
@@ -1259,7 +1276,7 @@ actor SealedMove {
         let isOwed = (try? read(SyncRepository.owedPendingKey)) != nil
         if lock != nil, !isOwed, await (try? isVaults(options.chosen)) != true { return .needsPassword(hasOwnKey: true, isIn: isIn) }
         // Typed now, for a commit from before, and it opens neither the account's key nor this vault
-        if lock == nil, !isOwnCommit { return answer }
+        if lock == nil, !hasSentCommit { return answer }
         // Under a password that isn't this vault's. That stays, and this device remembers that they differ
         return await join(by: .ownKey(password: nil))
     }

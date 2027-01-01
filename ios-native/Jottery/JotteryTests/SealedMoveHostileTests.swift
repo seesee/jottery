@@ -82,7 +82,7 @@ struct SealedMoveHostileTests {
             sent.withLock { $0 = device.server.requests.count { $0.method != "GET" } }
             return .status(200, #"{"generation":\#(purpose.generation),"keyUpdatedAt":"now"}"#)
         } }
-        #expect(await Self.runs(purpose, device).said == "stopped: notCommitted")
+        #expect(await Self.runs(purpose, device).said == "stopped: needsKey, may be done")
         try Self.expectUntouched(device, before)
         #expect(device.server.requests.count { $0.method != "GET" } == sent.withLock { $0 })
     }

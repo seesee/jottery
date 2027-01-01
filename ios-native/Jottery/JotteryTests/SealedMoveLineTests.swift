@@ -185,22 +185,64 @@ struct SealedMoveLineTests {
     }
 
     /// The device can be let out between the two.
-    @Test("Nobody is told that nothing came of a move that went through") func aRefusalAfterALostReplyIsNoAnswer() async throws {
-        let device = try SealedDevice.toUpgrade()
-        device.changeOld { $0.lose("file \(ID(44))") }
-        let isMade = OSAllocatedUnfairLock(initialState: false)
-        device.server.change {
-            $0.before = { _ in isMade.withLock { $0 } ? Fake.refuse(401) : nil }
-            $0.after = { request, _ in
-                guard request.isCommit, !isMade.withLock({ let was = $0; $0 = true; return was }) else { return nil }
-                return .failure(.networkConnectionLost)
+    /// What the server says to everything after the commit, whose answer was lost, or what broke here after one that wasn't.
+    enum Since: CaseIterable, Sendable {
+        case revoked, closed, switchedOff, isFull, brokenHere
+
+        var reply: FakeSealedServer.Reply? {
+            switch self {
+            case .revoked: Fake.refuse(401)
+            case .closed: Fake.refuse(403)
+            case .switchedOff: Fake.refuse(403, "sealed_sync_off")
+            case .isFull: Fake.refuse(507, "storage_quota_exceeded")
+            case .brokenHere: nil
             }
         }
-        let said = await device.upgrades().said
-        #expect(said == "stopped: revoked, may be done")
-        #expect(device.server.vault(of: device.account).state == "ready")
+
+        var said: String { [.revoked: "revoked", .closed: "disabled", .switchedOff: "switchedOff", .isFull: "overQuota"][self] ?? "" }
+    }
+
+    @Test("Nobody is told that nothing came of a move that went through", arguments: [true, false], Since.allCases)
+    func aRefusalAfterALostReplyIsNoAnswer(isUpgrade: Bool, _ since: Since) async throws {
+        let device = try isUpgrade ? SealedDevice.toUpgrade() : .toReplace()
+        device.changeOld { $0.lose("file \(ID(44))") }
+        let isMade = OSAllocatedUnfairLock(initialState: false)
+        func runs() async -> String { await (isUpgrade ? device.upgrades() : device.replaces()).said }
+        device.server.change {
+            $0.before = { _ in isMade.withLock { $0 } ? since.reply : nil }
+            $0.after = { request, _ in
+                guard request.isCommit, !isMade.withLock({ let was = $0; $0 = true; return was }) else { return nil }
+                if since == .brokenHere { try? device.write { try $0.execute(sql: "ALTER TABLE sealed_move RENAME TO aside") } }
+                return since == .brokenHere ? nil : .failure(.networkConnectionLost)
+            }
+        }
+        let said = await runs()
+        #expect(since == .brokenHere ? said.hasPrefix("stopped: failed") && said.hasSuffix(", may be done") : said == "stopped: \(since.said), may be done")
+        #expect(device.server.vault(of: device.account).generation == (isUpgrade ? 1 : 2))
         device.isHonest()
-        #expect(await device.upgrades().said == "done: joined")
+        if since == .brokenHere { try device.write { try $0.execute(sql: "ALTER TABLE aside RENAME TO sealed_move") } }
+        #expect(await runs().hasPrefix("done: joined"))
+    }
+
+    /// The account is given yet another key before this device hears of its own.
+    @Test("Who replaced the key as another device did too isn't told that nothing came of it") func anotherKeyRightAfterTheCommit() async throws {
+        let device = try SealedDevice.toReplace()
+        device.server.change { $0.after = { request, reply in
+            request.isCommit && Fake.isSuccess(reply) ? .failure(.networkConnectionLost) : nil
+        } }
+        let syncKey = WrappedSyncKey.generate()
+        let keyId = try SyncKeys(syncKey: syncKey).keyId
+        let wrapped = try WrappedSyncKey.wrap(syncKey, password: Quick.password, userId: device.account.userId, generation: 3)
+        Self.whileWaiting(device) {
+            device.isHonest()
+            device.server.vault(of: device.account) { vault in
+                guard vault.generation == 2 else { return }
+                (vault.generation, vault.highest, vault.keyId, vault.items, vault.blobs) = (3, 3, keyId, [:], [:])
+                vault.write(wrapped)
+            }
+        }
+        let said = await device.replaces().said
+        #expect(said == "stopped: needsKey, may be done")
     }
 
     @Test("Who gives the account another key hears if notes under the old one may still be on the server", arguments: [true, false])
