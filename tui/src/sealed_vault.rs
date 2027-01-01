@@ -20,7 +20,7 @@ use crate::repository::sync::{AccountConnection, SyncRepository};
 use crate::sealed_client::{KeyCondition, SealedClient, SealedSyncError, VaultRef};
 use crate::sealed_join_rules::{situation, DeviceState, Situation};
 use crate::sealed_replies::{Vault, VaultState};
-use crate::sealed_sync::run::{StopReason, SyncStopped};
+use crate::sealed_sync::run::{pass, Point, StopReason, SyncStopped};
 use crate::ui::operations::sync::{credentials, SyncCancelled, SyncLink};
 
 /// The highest that every client can hold, and that a server takes
@@ -42,6 +42,44 @@ pub struct Reading {
     pub vault: Option<Vault>,
 }
 
+/// What unlocks this vault with its notes password. It's another after every change of that, also
+/// one in another copy of the program.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Envelope([Option<String>; 2]);
+
+impl Envelope {
+    /// The one of now
+    pub fn now(conn: &Connection) -> Result<Self> {
+        Ok(EncryptionRepository::new(conn).get()?
+            .map(|metadata| Self([metadata.local_wrapped_master, metadata.device_salt]))
+            .unwrap_or_default())
+    }
+
+    /// The one that `password` opens. None if it isn't this vault's password.
+    fn opened_by(conn: &Connection, password: &str, local_key: &[u8; 32]) -> Result<Option<Self>> {
+        if EncryptionRepository::new(conn).get()?.is_none() {
+            return Ok(None);
+        }
+        // First, so that a change during the check is noticed by whoever compares it
+        let envelope = Self::now(conn)?;
+        Ok(crate::vault::password_matches(conn, &CryptoService::new(), password, local_key)?.then_some(envelope))
+    }
+}
+
+/// The password that a key was to be wrapped with isn't this vault's, or not any more. Nothing was
+/// stored or sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("this vault has another password")]
+pub struct PasswordChanged;
+
+/// Which password the server's wrapped key opens with
+pub enum OpenedWith {
+    /// This vault's, for as long as this is what unlocks it
+    Own(Envelope),
+    /// Another one, which may be none that is known here
+    Another,
+}
+
 /// An account's key, for `sealed_sync::join_account`
 #[allow(dead_code)] // Until something joins with one
 pub struct AccountKey {
@@ -50,13 +88,14 @@ pub struct AccountKey {
     pub key_id: String,
     /// The server's time of the wrapped key that it is from
     pub key_updated_at: Option<String>,
+    pub opened: OpenedWith,
 }
 
 impl AccountKey {
     #[allow(dead_code)] // The same
-    pub fn of(sync_key: Zeroizing<[u8; 32]>, generation: u64, key_updated_at: Option<String>) -> Self {
+    pub fn of(sync_key: Zeroizing<[u8; 32]>, generation: u64, key_updated_at: Option<String>, opened: OpenedWith) -> Self {
         let key_id = SyncKeys::derive(&sync_key).key_id().to_string();
-        Self { sync_key, generation, key_id, key_updated_at }
+        Self { sync_key, generation, key_id, key_updated_at, opened }
     }
 }
 
@@ -170,6 +209,7 @@ pub fn owe_key(
             wrap(&pending.sync_key, vault.generation).map(|wrapped| (vault, wrapped))
         }).transpose()?;
 
+        pass(Point::BeforeStoring);
         let is_stored = atomically(conn, || {
             let has_same_pending = user_id.as_deref().map(|id| sealed.pending_key_id(id)).transpose()?.flatten() == pending_id;
             if sealed.joining()? != joining || !has_same_pending {
@@ -202,9 +242,11 @@ pub fn owe_key(
     anyhow::bail!("This device keeps changing its account")
 }
 
-/// What unlocks this vault with the notes password, for telling whether that has been changed
-fn local_envelope(conn: &Connection) -> Result<Option<String>> {
-    Ok(EncryptionRepository::new(conn).get()?.and_then(|metadata| metadata.local_wrapped_master))
+/// A key wrapped with this vault's password, for sending it as often as that takes
+struct Wrapping {
+    vault: VaultRef,
+    wrapped_key: String,
+    envelope: Envelope,
 }
 
 // ---------------------------------------------------------------- The account
@@ -251,6 +293,7 @@ impl<'a> AccountVault<'a> {
     }
 
     fn read<T>(&self, read: impl FnOnce() -> Result<T>) -> Result<T> {
+        pass(Point::BeforeReading);
         if self.link.is_cancelled() {
             return Err(SyncCancelled.into());
         }
@@ -260,12 +303,15 @@ impl<'a> AccountVault<'a> {
     }
 
     fn store<T>(&self, store: impl FnOnce() -> Result<T>) -> Result<T> {
-        self.link.write(|| {
+        pass(Point::BeforeStoring);
+        let stored = self.link.write(|| {
             atomically(self.conn, || {
                 self.require_connection()?;
                 store()
             })
-        })
+        });
+        pass(Point::Stored);
+        stored
     }
 
     fn user_id(&self) -> Result<String> {
@@ -348,16 +394,22 @@ impl<'a> AccountVault<'a> {
         let sync_key = open_wrapped(&key.wrapped_key, password, &user_id, &named)?;
         self.store(|| self.see_generation(vault.generation))?;
         self.forget_owed_if_settled(&named, &key.wrapped_key, password, &user_id)?;
-        Ok(AccountKey::of(sync_key, vault.generation, Some(key.updated_at.clone())))
+        Ok(AccountKey::of(sync_key, vault.generation, Some(key.updated_at.clone()), self.opened_with(password)?))
+    }
+
+    fn opened_with(&self, password: &str) -> Result<OpenedWith> {
+        Ok(Envelope::opened_by(self.conn, password, self.local_key)?.map_or(OpenedWith::Another, OpenedWith::Own))
     }
 
     /// The server has this wrapped key, and `password` opens it. Before this device joins with it,
-    /// that settles what a change of password has owed it: the server has the new one already, or
+    /// also if it has joined with another, that settles what a change of password has owed it: the server has the new one already, or
     /// another device's, which goes first. What another copy of the program owes it since stays.
     fn forget_owed_if_settled(&self, vault: &VaultRef, wrapped_key: &str, password: &str, user_id: &str) -> Result<()> {
         let sealed = self.sealed();
-        let (owed, is_own, has_joined) =
-            self.read(|| Ok((sealed.owed_key(vault)?, sealed.is_own_wrapping(wrapped_key)?, sealed.is_joined()?)))?;
+        let (owed, is_own, has_joined) = self.read(|| {
+            let has_joined = sealed.device()?.is_some_and(|device| (device.generation, &device.key_id) == (vault.generation, &vault.key_id));
+            Ok((sealed.owed_key(vault)?, sealed.is_own_wrapping(wrapped_key)?, has_joined))
+        })?;
         let Some(owed) = owed.filter(|_| !has_joined) else {
             return Ok(());
         };
@@ -369,8 +421,8 @@ impl<'a> AccountVault<'a> {
 
     // ------------------------------------------------------------ The first key
 
-    /// Give an empty account a new key, wrapped with the notes password, which the caller has
-    /// checked. The key is stored as pending before it's sent. After an error the server may hold
+    /// Give an empty account a new key, wrapped with the notes password. That has to be this
+    /// vault's, or it's `PasswordChanged`. The key is stored as pending before it's sent. After an error the server may hold
     /// it all the same: this can be called again, and finds out.
     #[allow(dead_code)] // Until a new account is sealed from the start
     pub fn put_first_key(&self, password: &str) -> Result<FirstKey> {
@@ -378,13 +430,12 @@ impl<'a> AccountVault<'a> {
         let Some(generation) = self.read(|| self.first_generation(&reading))? else {
             return self.own_key_or_not(reading, password);
         };
-        let (pending, wrapped) = self.pend_first_key(generation, password)?;
-        let vault = VaultRef { generation, key_id: pending.key_id() };
-        match self.client.put_key(&vault, &wrapped, KeyCondition::First) {
+        let (pending, made) = self.pend_first_key(generation, password)?;
+        match self.client.put_key(&made.vault, &made.wrapped_key, KeyCondition::First) {
             Ok(at) => {
                 self.store(|| self.see_generation(generation))?;
-                self.forget_owed_if_settled(&vault, &wrapped, password, &pending.user_id)?;
-                Ok(FirstKey::Stored(AccountKey::of(pending.sync_key, generation, Some(at))))
+                self.forget_owed_if_settled(&made.vault, &made.wrapped_key, password, &pending.user_id)?;
+                Ok(FirstKey::Stored(AccountKey::of(pending.sync_key, generation, Some(at), OpenedWith::Own(made.envelope))))
             }
             Err(error) => {
                 let is_taken = matches!(error, SealedSyncError::KeyChanged | SealedSyncError::VaultChanged);
@@ -397,15 +448,16 @@ impl<'a> AccountVault<'a> {
                 if matches!(&reading.vault, Some(vault) if vault.state == VaultState::Empty) {
                     return Err(error.into());
                 }
-                self.own_key_or_not(reading, password)
+                self.own_key_wrapped_once(reading, password, Some(made))
             }
         }
     }
 
     /// Store a first key and the hash of its wrapping, for sending it after that. One whose reply
     /// was lost is sent again. A move's is over, as the account is empty.
-    fn pend_first_key(&self, generation: u64, password: &str) -> Result<(PendingKey, String)> {
+    fn pend_first_key(&self, generation: u64, password: &str) -> Result<(PendingKey, Wrapping)> {
         let sealed = self.sealed();
+        let envelope = Envelope::opened_by(self.conn, password, self.local_key)?.ok_or(PasswordChanged)?;
         for _ in 0..WRAP_ATTEMPTS {
             let (user_id, before) = self.read(|| {
                 let user_id = self.user_id()?;
@@ -421,15 +473,26 @@ impl<'a> AccountVault<'a> {
                 if sealed.pending_key_id(&pending.user_id)? != id_before {
                     return Ok(false); // Another copy of the program is at it too
                 }
+                self.require_envelope(&envelope)?;
                 sealed.save_pending_key(&pending, self.local_key)?;
                 sealed.remember_wrapping(&wrapped)?;
                 Ok(true)
             })?;
             if is_stored {
-                return Ok((pending, wrapped));
+                let vault = VaultRef { generation, key_id: pending.key_id() };
+                return Ok((pending, Wrapping { vault, wrapped_key: wrapped, envelope }));
             }
         }
         anyhow::bail!("Another copy of the program keeps making a first key")
+    }
+
+    /// A password changed meanwhile, in another copy of the program too, goes before the one that
+    /// something was wrapped with.
+    fn require_envelope(&self, envelope: &Envelope) -> Result<()> {
+        if Envelope::now(self.conn)? != *envelope {
+            return Err(PasswordChanged.into());
+        }
+        Ok(())
     }
 
     /// The generation for a first key. None if the account isn't empty.
@@ -448,7 +511,13 @@ impl<'a> AccountVault<'a> {
     /// since is wrapped anew. What another device wrapped is left alone: that one changed the
     /// password, and the vault's is needed.
     #[allow(dead_code)] // The same, and for a move whose last reply was lost
-    pub fn own_key_or_not(&self, mut reading: Reading, password: &str) -> Result<FirstKey> {
+    pub fn own_key_or_not(&self, reading: Reading, password: &str) -> Result<FirstKey> {
+        self.own_key_wrapped_once(reading, password, None)
+    }
+
+    /// `made` is what this call has wrapped already. However often it's sent, it's one text: each
+    /// that is made takes the place of an earlier one among those that the device knows again.
+    fn own_key_wrapped_once(&self, mut reading: Reading, password: &str, mut made: Option<Wrapping>) -> Result<FirstKey> {
         let sealed = self.sealed();
         for _ in 0..KEY_WRITE_ATTEMPTS {
             let (Situation::Committed, Some(Vault { state: VaultState::Ready(key), generation, .. })) = (reading.situation, &reading.vault) else {
@@ -462,40 +531,71 @@ impl<'a> AccountVault<'a> {
             self.store(|| self.see_generation(*generation))?;
             let vault = VaultRef { generation: *generation, key_id: key.key_id.clone() };
             let (at, user_id) = (key.updated_at.clone(), pending.user_id.clone());
-            let own_key = |at| FirstKey::Stored(AccountKey::of(pending.sync_key.clone(), vault.generation, Some(at)));
+            let own_key = |at, opened| FirstKey::Stored(AccountKey::of(pending.sync_key.clone(), vault.generation, Some(at), opened));
             if open_wrapped(&key.wrapped_key, password, &user_id, &vault).is_ok() {
                 self.forget_owed_if_settled(&vault, &key.wrapped_key, password, &user_id)?;
-                return Ok(own_key(at));
+                return Ok(own_key(at, self.opened_with(password)?));
             }
-            let (is_own, envelope) = self.read(|| Ok((sealed.is_own_wrapping(&key.wrapped_key)?, local_envelope(self.conn)?)))?;
-            if !is_own {
+            if !self.read(|| sealed.is_own_wrapping(&key.wrapped_key))? {
                 return Ok(FirstKey::NeedsPassword(reading));
             }
-            // Another copy of the program may have changed the password, and wrapped the key with it
-            if !crate::vault::password_matches(self.conn, &CryptoService::new(), password, self.local_key)? {
-                return Ok(own_key(at));
-            }
-            let wrapped = wrap_sync_key(&pending.sync_key, password, &user_id, vault.generation)?;
+            let wrapping = match made.take().filter(|made| made.vault == vault) {
+                Some(wrapping) => wrapping,
+                None => {
+                    // Another copy of the program may have changed the password, and wrapped the key with it
+                    let Some(envelope) = Envelope::opened_by(self.conn, password, self.local_key)? else {
+                        return Ok(own_key(at, OpenedWith::Another));
+                    };
+                    let wrapped_key = wrap_sync_key(&pending.sync_key, password, &user_id, vault.generation)?;
+                    Wrapping { vault: vault.clone(), wrapped_key, envelope }
+                }
+            };
             let is_current = self.store(|| {
-                let is_current = local_envelope(self.conn)? == envelope;
+                let is_current = Envelope::now(self.conn)? == wrapping.envelope;
                 if is_current {
-                    sealed.remember_wrapping(&wrapped)?;
+                    // The one that is there first, so that it isn't forgotten before this one
+                    sealed.remember_wrapping(&key.wrapped_key)?;
+                    sealed.remember_wrapping(&wrapping.wrapped_key)?;
                 }
                 Ok(is_current)
             })?;
             if !is_current {
-                return Ok(own_key(at));
+                return Ok(own_key(at, OpenedWith::Another));
             }
-            match self.client.put_key(&vault, &wrapped, KeyCondition::Unchanged(&at)) {
+            match self.client.put_key(&vault, &wrapping.wrapped_key, KeyCondition::Unchanged(&at)) {
                 Ok(at) => {
-                    self.forget_owed_if_settled(&vault, &wrapped, password, &user_id)?;
-                    return Ok(own_key(at));
+                    self.forget_owed_if_settled(&vault, &wrapping.wrapped_key, password, &user_id)?;
+                    return Ok(own_key(at, OpenedWith::Own(wrapping.envelope)));
                 }
                 Err(SealedSyncError::KeyChanged | SealedSyncError::VaultChanged) => reading = self.read_situation()?,
                 Err(error) => return Err(error.into()),
             }
+            made = Some(wrapping);
         }
         Err(SealedSyncError::KeyChanged.into())
+    }
+
+    /// The account's key without a password, if this device made it. The password that the server's
+    /// wrapped key opens with is then taken for one that nobody here knows. If another device wrapped
+    /// that, a change of password that is owed here isn't to go over it. None if the key isn't this
+    /// device's, or can't be read any more.
+    #[allow(dead_code)] // For joining
+    pub fn own_key(&self, reading: &Reading) -> Result<Option<AccountKey>> {
+        let (Situation::Committed, Some(Vault { state: VaultState::Ready(key), generation, .. })) = (reading.situation, &reading.vault) else {
+            return Ok(None);
+        };
+        let sealed = self.sealed();
+        let pending = self.read(|| Ok(sealed.pending_key(&self.user_id()?, self.local_key).ok().flatten()))?;
+        let Some(pending) = pending.filter(|pending| pending.generation == *generation) else {
+            return Ok(None);
+        };
+        self.store(|| {
+            if !sealed.is_own_wrapping(&key.wrapped_key)? {
+                sealed.drop_owed_to(&VaultRef { generation: *generation, key_id: key.key_id.clone() })?;
+            }
+            Ok(())
+        })?;
+        Ok(Some(AccountKey::of(pending.sync_key, *generation, Some(key.updated_at.clone()), OpenedWith::Another)))
     }
 
     /// A first key never will be the account's once that has another, or none. A server that is old
@@ -514,13 +614,16 @@ impl<'a> AccountVault<'a> {
     // ------------------------------------------------------------ Another password
 
     /// Wrap the account's key, which this device holds, with the notes password, and have the
-    /// server hold that. What can't be sent now goes with the next sync.
+    /// server hold that. What can't be sent now goes with the next sync. The password has to be
+    /// this vault's, or it's `PasswordChanged`.
     #[allow(dead_code)] // For the repair of a wrapped key that the password doesn't open
     pub fn rewrap_sync_key(&self, password: &str, over: Over<'_>) -> Result<KeySent> {
+        anyhow::ensure!(self.sealed().is_joined()?, "This device hasn't joined the account");
+        let envelope = Envelope::opened_by(self.conn, password, self.local_key)?.ok_or(PasswordChanged)?;
         let owed = owe_key(self.conn, self.local_key, password, over, || {
             self.require_connection()?;
             anyhow::ensure!(self.sealed().is_joined()?, "This device hasn't joined the account");
-            Ok(())
+            self.require_envelope(&envelope)
         })?;
         anyhow::ensure!(owed == KeyOwed::Owed, "The sync key doesn't open with this vault's key");
         self.send_owed_key(Some(password))
@@ -576,7 +679,10 @@ impl<'a> AccountVault<'a> {
             return Ok(KeySent::Stored);
         }
         if self.read(|| sealed.is_own_wrapping(&key.wrapped_key))? {
-            self.store(|| sealed.owe_over_earlier(owed, &key.updated_at))?;
+            self.store(|| {
+                sealed.remember_wrapping(&key.wrapped_key)?;
+                sealed.owe_over_earlier(owed, &key.updated_at)
+            })?;
             return Ok(KeySent::StillOwed);
         }
         // It's what this device joined all the same, or the key that it asked to go over

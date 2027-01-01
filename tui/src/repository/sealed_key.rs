@@ -148,9 +148,11 @@ impl SealedSyncRepository<'_> {
     }
 
     /// Remember a wrapped key that this device has made. This goes before sending it, in one
-    /// transaction with what it is sent for.
+    /// transaction with what it is sent for. One that it knows already is the last one again.
     pub fn remember_wrapping(&self, wrapped_key: &str) -> Result<()> {
-        self.conn.execute("INSERT INTO own_wrappings (hash) VALUES (?1)", params![hash_of(wrapped_key)])?;
+        let hash = hash_of(wrapped_key);
+        self.conn.execute("DELETE FROM own_wrappings WHERE hash = ?1", params![hash])?;
+        self.conn.execute("INSERT INTO own_wrappings (hash) VALUES (?1)", params![hash])?;
         self.conn.execute(
             "DELETE FROM own_wrappings WHERE number NOT IN (SELECT number FROM own_wrappings ORDER BY number DESC LIMIT ?1)",
             params![OWN_WRAPPINGS],
@@ -191,6 +193,11 @@ impl SealedSyncRepository<'_> {
         vault.map(|vault| self.owed_key(&vault)).transpose().map(Option::flatten)
     }
 
+    /// Whether any is owed, also for a key that is to be the account's
+    pub fn owes_keys(&self) -> Result<bool> {
+        Ok(self.conn.query_row("SELECT EXISTS (SELECT 1 FROM owed_keys)", [], |row| row.get(0))?)
+    }
+
     /// The server took this wrapped key, and holds it since `at`. One that has come to be owed
     /// meanwhile goes over it. `before` is the time that was stored when it was sent: if another
     /// answer came first, no older one is put back.
@@ -224,15 +231,37 @@ impl SealedSyncRepository<'_> {
         Ok(())
     }
 
+    /// Nothing is to be sent to a vault any more, whatever that is by now.
+    pub fn drop_owed_to(&self, vault: &VaultRef) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM owed_keys WHERE generation = ?1 AND key_id = ?2", params![i64::try_from(vault.generation)?, vault.key_id],
+        )?;
+        Ok(())
+    }
+
+    /// This device has joined a vault. `is_own_password` says whether the server's wrapped key opens
+    /// with this vault's password. Otherwise the two differ, unless a change is still to be sent.
+    pub fn settle_password(&self, vault: &VaultRef, is_own_password: bool) -> Result<()> {
+        if is_own_password {
+            return self.drop_owed_to(vault);
+        }
+        if self.owed_key(vault)?.is_none() {
+            self.conn.execute("UPDATE sealed_sync SET password_elsewhere = 1", [])?;
+        }
+        Ok(())
+    }
+
     /// Whether the user is still to be told that another device has changed the password. This is
     /// for telling them: it's said once.
     pub fn take_password_elsewhere(&self) -> Result<bool> {
         Ok(self.conn.execute("UPDATE sealed_sync SET password_elsewhere = 0 WHERE password_elsewhere = 1", [])? > 0)
     }
 
-    /// The password has been changed, and the sync key couldn't be wrapped with it.
+    /// The password has been changed, and the sync key couldn't be wrapped with it. One wrapped with
+    /// a password from between isn't to be sent any more.
     pub fn mark_key_damaged(&self) -> Result<()> {
         self.conn.execute("UPDATE sealed_sync SET key_damaged = 1", [])?;
+        self.conn.execute("DELETE FROM owed_keys WHERE (generation, key_id) IN (SELECT generation, key_id FROM sealed_sync)", [])?;
         Ok(())
     }
 

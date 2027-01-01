@@ -10,7 +10,7 @@ fn conn(app: &App) -> &Connection {
 }
 
 fn join(app: &App) -> Result<()> {
-    join_account(conn(app), &crate::sealed_vault::AccountKey::of(generate_sync_key(), 1, None), key())
+    join_account(conn(app), &crate::sealed_vault::AccountKey::of(generate_sync_key(), 1, None, crate::sealed_vault::OpenedWith::Another), key())
 }
 
 fn is_told_that_a_sync_runs(joining: Result<()>) -> bool {

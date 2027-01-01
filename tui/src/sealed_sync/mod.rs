@@ -24,8 +24,8 @@ use run::{stop_for, Run, SealedOutcome, Start, StopReason, SyncStopped};
 
 use crate::repository::sealed::{ItemKind, SealedSyncRepository};
 use crate::repository::{atomically, NoteRepository, SavedSearchRepository};
-use crate::sealed_client::SealedSyncError;
-use crate::sealed_vault::AccountKey;
+use crate::sealed_client::{SealedSyncError, VaultRef};
+use crate::sealed_vault::{AccountKey, Envelope, OpenedWith};
 
 const MAX_ROUNDS: usize = 3;
 
@@ -35,7 +35,19 @@ const MAX_ROUNDS: usize = 3;
 #[allow(dead_code)] // Only tests join until the user can
 pub fn join_account(conn: &Connection, key: &AccountKey, local_key: &[u8; 32]) -> Result<()> {
     let _alone = lock::alone(conn).ok_or_else(|| SyncStopped::from(StopReason::AlreadySyncing))?;
-    SealedSyncRepository::new(conn).join(&key.sync_key, key.generation, &key.key_id, key.key_updated_at.as_deref(), local_key)
+    atomically(conn, || enter(conn, key, local_key))
+}
+
+/// Hold the key, in the caller's transaction.
+fn enter(conn: &Connection, key: &AccountKey, local_key: &[u8; 32]) -> Result<()> {
+    let sealed = SealedSyncRepository::new(conn);
+    sealed.join(&key.sync_key, key.generation, &key.key_id, key.key_updated_at.as_deref(), local_key)?;
+    // The password may have been changed since the key opened
+    let is_own_password = match &key.opened {
+        OpenedWith::Own(envelope) => Envelope::now(conn)? == *envelope,
+        OpenedWith::Another => false,
+    };
+    sealed.settle_password(&VaultRef { generation: key.generation, key_id: key.key_id.clone() }, is_own_password)
 }
 
 /// Sync, and say what came of it. `on_page` hears of each page that is stored, with how many

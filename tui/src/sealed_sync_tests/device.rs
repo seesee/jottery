@@ -24,6 +24,7 @@ use crate::sealed_body::{AttachmentBody, Body, DeletionBody, NoteBody, SearchBod
 use crate::sealed_items::{SealedItem, SealedItems};
 use crate::sealed_sync::run::{Point, SealedOutcome, Start, StopReason, AT_POINT};
 use crate::sealed_sync::sync_sealed;
+use crate::sealed_vault::{AccountKey, Envelope, OpenedWith};
 use crate::ui::operations::sync::{servers_side, SyncLink};
 use crate::ui::operations::notes;
 use crate::test_support::database_password;
@@ -274,7 +275,9 @@ impl Device {
     }
 
     pub fn join(&self, account: &Account) {
-        let key = crate::sealed_vault::AccountKey::of(account.sync_key().into(), self.account.generation, None);
+        // As with the password that unlocks this vault
+        let opened = OpenedWith::Own(Envelope::now(self.conn()).unwrap());
+        let key = AccountKey::of(account.sync_key().into(), self.account.generation, None, opened);
         crate::sealed_sync::join_account(self.conn(), &key, &self.key).unwrap();
     }
 

@@ -269,6 +269,12 @@ thread_local! {
     pub static AT_POINT: std::cell::RefCell<Option<AtPoint>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Where something can come in between: tests stop the sync there, or change the vault.
+pub fn pass(_point: Point) {
+    #[cfg(test)]
+    at_point(_point);
+}
+
 #[cfg(test)]
 fn at_point(point: Point) {
     // Whatever is done there may sync in turn
@@ -402,17 +408,11 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    /// Where something can come in between: tests stop the sync there, or change the vault.
-    fn pass(&self, _point: Point) {
-        #[cfg(test)]
-        at_point(_point);
-    }
-
     /// The one way in which a sync stores anything: in one transaction, which first makes sure
     /// that this device is still in the account that the sync is of. No key press is handled
     /// meanwhile, so nothing else is to be done in here.
     pub fn store<T>(&mut self, write: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
-        self.pass(Point::BeforeStoring);
+        pass(Point::BeforeStoring);
         let (link, conn) = (self.link, self.conn);
         let stored = link.write(|| {
             atomically(conn, || {
@@ -420,7 +420,7 @@ impl<'a> Run<'a> {
                 write(self)
             })
         });
-        self.pass(Point::Stored);
+        pass(Point::Stored);
         stored
     }
 
@@ -446,7 +446,7 @@ impl<'a> Run<'a> {
 
     /// Read what belongs together, without keeping anybody from working.
     pub fn read<T>(&self, read: impl FnOnce() -> Result<T>) -> Result<T> {
-        self.pass(Point::BeforeReading);
+        pass(Point::BeforeReading);
         if self.link.is_cancelled() {
             return Err(SyncCancelled.into());
         }
