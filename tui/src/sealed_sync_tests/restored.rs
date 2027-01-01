@@ -13,18 +13,18 @@ use crate::repository::note_version::VersionReason;
 use crate::repository::sealed::ItemKind;
 use crate::repository::SavedSearchRepository;
 
-struct Saved {
+pub struct Saved {
     data: BackupData,
     key: [u8; 32],
 }
 
-fn back_up(device: &Device) -> Saved {
+pub fn back_up(device: &Device) -> Saved {
     crate::vault::store_local_envelope(device.conn(), &CryptoService::new(), &crate::test_support::made_up(), &device.key).unwrap();
     let vault = device.vault.borrow();
     Saved { data: create_backup(vault.app.db.as_ref().unwrap(), &device.key, None).unwrap(), key: device.key }
 }
 
-fn restore(device: &Device, saved: &Saved) {
+pub fn restore(device: &Device, saved: &Saved) {
     restored_from(device, saved);
 }
 

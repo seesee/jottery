@@ -307,10 +307,16 @@ impl OneToken {
     }
 
     fn of(account: Account, device: Device, by: By) -> Self {
+        Self::after(account, device, by, |_| {})
+    }
+
+    /// `act`: what happens while this side is still all there is
+    fn after(account: Account, device: Device, by: By, act: impl FnOnce(&Device)) -> Self {
         device.write(&id(1), "before");
         device.sync();
         device.edit(&id(1), "mine");
         device.sync();
+        act(&device);
         let mine = account.note(&id(1)).unwrap();
         let mut theirs = mine.clone();
         match by {
@@ -431,6 +437,38 @@ fn such_a_conflict_still_waits_after_another_device_has_replaced_the_key() {
         sync_all(&world.device);
         world.waits("mine");
         assert!(account_of(&server, &other).note(&id(1)).is_some());
+    }
+}
+
+/// A backup from before has this side under the token that the other one has too, and a restore puts that into this
+/// side's chain. It's still the person who chooses
+#[test]
+fn a_backup_that_is_restored_in_such_a_conflict_ends_it_in_no_way() {
+    use super::restored::{back_up, restore};
+    for by in [By::Bin, By::File] {
+        let account = Account::new();
+        let device = account.device();
+        super::entries::connect(&device);
+        device.vault.borrow_mut().app.settings.sync_enabled = false;
+        let mut saved = None;
+        let world = OneToken::after(account, device, by, |device| saved = Some(back_up(device)));
+        world.device.edit(&id(1), "mine, longer");
+        restore(&world.device, &saved.unwrap());
+        world.is_mine("mine");
+        let is_waiting = |text: &str| {
+            world.is_mine("mine");
+            assert_eq!(world.device.conflict_text(&id(1)).as_deref(), Some(text), "{by:?}");
+            assert_ne!(world.device.conflict(&id(1)).unwrap().server_content_hash, world.device.note(&id(1)).content_hash);
+        };
+        sync_all(&world.device);
+        is_waiting("mine");
+        let moved = Old::moved(&world.account);
+        join(&moved, &world.device);
+        is_waiting("mine");
+        assert_apart(&world.device, "joined again");
+        moved.change_there(&id(1), |note| note.content = "theirs, longer".to_string());
+        sync_all(&world.device);
+        is_waiting("theirs, longer");
     }
 }
 

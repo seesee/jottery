@@ -379,6 +379,7 @@ impl Household {
             self.say(format!("{} restores a backup", home.name));
             self.count("backups restored");
             restore(home, &saved);
+            home.has_restored.set(true);
             notes::load_notes(&mut home.device.vault.borrow_mut().app).unwrap();
             assert!(home.texts().is_superset(&before), "a restore lost {:?}", before.difference(&home.texts()));
             return;

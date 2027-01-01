@@ -51,6 +51,7 @@ pub struct Home {
     pub files_open: RefCell<BTreeSet<String>>,
     /// It's in the middle of a sync, so that what it does comes in between
     pub is_syncing: Cell<bool>,
+    pub has_restored: Cell<bool>,
     /// Its versions' texts, by what is stored of them. A name isn't enough: what version 1 has under one
     /// can go and be another text later, also as a device joins
     read: RefCell<HashMap<Vec<u8>, BTreeSet<u32>>>,
@@ -126,7 +127,7 @@ impl Home {
             None => EncryptionRepository::new(device.conn()).save_envelope(1, "AAAA", "{}", 1).unwrap(),
         }
         let named = Named { had: password.iter().cloned().collect(), ..Default::default() };
-        Rc::new(Self { name, device, on_screen: RefCell::default(), files_open: RefCell::default(), is_syncing: Cell::default(), read: RefCell::default(), files_of_before: RefCell::default(), histories_seen: RefCell::default(), password: RefCell::new(password.unwrap_or_default()), named: RefCell::new(named) })
+        Rc::new(Self { name, device, on_screen: RefCell::default(), files_open: RefCell::default(), is_syncing: Cell::default(), has_restored: Cell::default(), read: RefCell::default(), files_of_before: RefCell::default(), histories_seen: RefCell::default(), password: RefCell::new(password.unwrap_or_default()), named: RefCell::new(named) })
     }
 
     /// The texts in each note: in the note itself, its history, and the other side of a conflict
@@ -573,6 +574,8 @@ impl Household {
         for note in home.conflicts() {
             let side = home.device.conflict(&note).and_then(|conflict| conflict.server_content_hash);
             let chain = home.device.note(&note).hash_chain.unwrap_or_default();
+            // A backup can have been built on the other side, and the conflict waits all the same
+            let chain = if home.has_restored.get() { &chain[..chain.len().min(1)] } else { &chain };
             assert!(!side.is_some_and(|side| chain.contains(&side)), "{note} waits at {} in a conflict with what it's built on", home.name);
         }
         if self.is_moving {
