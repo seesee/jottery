@@ -153,6 +153,46 @@ struct SyncedAccountMoveTests {
         #expect(later.account.moveSaid == "done" && later.account.need == .nothing)
     }
 
+    /// The answer to the commit was lost, and later the connection too, once the switch was found.
+    @Test("The server has switched, but this phone isn't in yet: nobody is told that all is done, nor that nothing has happened")
+    func cutOffAfterTheSwitch() async throws {
+        var said: [String] = []
+        // Cut off before the switch is found, between that and getting in, and after it
+        for allowed in 1...3 {
+            let app = try await upgrading()
+            await app.device.losesTheReply {
+                _ = await app.account.startMove(.upgrade, password: Quick.password)
+                await app.isIdle()
+                return MoveOutcome(result: .stopped(.sync(.offline), mayBeDone: true), copiedNoteIds: [])
+            }
+            let count = app.requests.count
+            app.device.server.change {
+                $0.before = { [server = app.device.server] _ in server.requests.count > count + allowed ? .failure(.notConnectedToInternet) : nil }
+            }
+            _ = await app.account.carryOn(password: Quick.password)
+            await app.isIdle()
+            said.append(app.account.moveSaid)
+            #expect(try (app.account.moveSaid == "done") == app.device.sync.isJoined())
+        }
+        #expect(said == ["stopped: offline, mayBeDone", "stopped: offline, isDone", "done"])
+    }
+
+    @Test("It is uncertain what came of an upgrade, and said so, though this phone has no record of it any more") func uncertainWithoutARecord() async throws {
+        let app = try await upgrading()
+        let isOver = OSAllocatedUnfairLock(initialState: false)
+        app.device.server.change {
+            $0.before = { [db = app.device.db] request in
+                guard request.isCommit || isOver.withLock({ $0 }) else { return nil }
+                isOver.withLock { $0 = true }
+                do { try db.dbPool.write { try $0.execute(sql: "DELETE FROM sealed_move") } } catch { Issue.record(error) }
+                return .failure(.notConnectedToInternet)
+            }
+        }
+        _ = await app.account.startMove(.upgrade, password: Quick.password)
+        await app.isIdle()
+        #expect(app.account.moveSaid.hasSuffix("mayBeDone"), "\(app.account.moveSaid)")
+    }
+
     @Test("An upgrade that iOS ends in the background goes on once the app is back, without a question") func inTheBackground() async throws {
         let app = try await upgrading()
         let old = app.device.oldAccount

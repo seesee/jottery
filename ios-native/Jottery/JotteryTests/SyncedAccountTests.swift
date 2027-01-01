@@ -119,6 +119,12 @@ struct SyncedAccountTests {
         #expect(app.account.topCard == nil)
     }
 
+    @Test("A joining whose connection was lost is called finished only by the sync that finishes it", arguments: [true, false])
+    func cutOff(isIn: Bool) {
+        let answer = SealedJoinAnswer.stopped(.sync(.offline), isIn: isIn, sync: SealedSyncOutcome(stop: .offline))
+        #expect(SyncedAccount.said(answer) == (isIn ? .done(isGood: false, .joinGoesOn) : .stopped(.offline)))
+    }
+
     @Test("A joining that iOS ends in the background goes on by itself, without the password being asked for again")
     func joiningInTheBackground() async throws {
         let app = try await app(.outside())
