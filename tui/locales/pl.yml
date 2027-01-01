@@ -43,7 +43,12 @@ password:
   change_keeps_key: "Klucz szyfrowania się nie zmienia: stare kopie zapasowe nadal otworzysz starym hasłem."
   enter_other: "Wprowadź nowe hasło"
   change_cut_off: "Zmiana hasła została przerwana. To hasło otwiera plik sejfu, ale notatki mają już nowe. Wprowadź nowe hasło, aby dokończyć zmianę."
-  change_cut_off_wrong: "To hasło nie otwiera notatek. Wprowadź nowe hasło, wybrane podczas przerwanej zmiany."
+  change_cut_off_wrong: "To hasło nie otwiera notatek. Wprowadź nowe, wybrane podczas przerwanej zmiany. Jeśli na pewno jest poprawne, klucz w sejfie jest uszkodzony: przywróć wtedy kopię zapasową."
+  change_unfinished: "Hasło jest poprawne, ale nie udało się dokończyć zmiany. %{reason} Potem wprowadź je ponownie."
+  change_no_space: "Na dysku jest za mało wolnego miejsca: potrzeba około %{size} MB."
+  change_in_use: "Inny program używa sejfu."
+  change_disk_error: "Dysk zgłosił błąd dotyczący pliku sejfu."
+  wrong_or_cut_off: "To hasło nie otwiera sejfu. Jeśli zmiana hasła została przerwana, spróbuj drugiego hasła, starego lub nowego."
   change_cut_off_command: "Zmiana hasła została przerwana: to hasło otwiera plik sejfu, ale notatki mają już nowe. Aby dokończyć zmianę, uruchom jottery bez polecenia i wprowadź to hasło, a potem nowe."
   change_finished: "Zmiana hasła zakończona: od teraz obowiązuje nowe hasło."
 menu:

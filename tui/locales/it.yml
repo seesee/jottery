@@ -43,7 +43,12 @@ password:
   change_keeps_key: "La chiave di cifratura non cambia: i vecchi backup si aprono ancora con la vecchia password."
   enter_other: "Inserisci la nuova password"
   change_cut_off: "Un cambio di password è stato interrotto. Questa password apre il file dell'archivio, ma le note hanno già quella nuova. Inserisci la nuova password per completare il cambio."
-  change_cut_off_wrong: "Questa password non apre le tue note. Inserisci quella nuova, scelta nel cambio di password che è stato interrotto."
+  change_cut_off_wrong: "Questa password non apre le tue note. Inserisci quella nuova, scelta nel cambio che è stato interrotto. Se è sicuramente giusta, la chiave dell'archivio è danneggiata: in tal caso ripristina un backup."
+  change_unfinished: "La password è giusta, ma non è stato possibile completare il cambio. %{reason} Una volta risolto, inseriscila di nuovo."
+  change_no_space: "Non c'è abbastanza spazio libero sul disco: servono circa %{size} MB."
+  change_in_use: "Un altro programma sta usando l'archivio."
+  change_disk_error: "Il disco ha segnalato un errore con il file dell'archivio."
+  wrong_or_cut_off: "Questa password non apre l'archivio. Se un cambio di password è stato interrotto, prova con l'altra, la vecchia o la nuova."
   change_cut_off_command: "Un cambio di password è stato interrotto: questa password apre il file dell'archivio, ma le note hanno già quella nuova. Per completare il cambio, avvia jottery senza alcun comando e inserisci questa password e poi quella nuova."
   change_finished: "Cambio di password completato: ora vale la nuova password."
 menu:

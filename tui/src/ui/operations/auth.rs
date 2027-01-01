@@ -6,7 +6,7 @@ use std::time::Instant;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
-    db::Database,
+    db::{Database, PasswordNotChanged},
     password_storage::RetrieveResult,
     repository::{NoteRepository, SettingsRepository, sync::SyncRepository},
     vault,
@@ -296,11 +296,20 @@ pub fn finish_password_change(app: &mut App) -> Result<()> {
 
 /// Say why the vault didn't open, on the lock screen.
 pub fn show_unlock_error(app: &mut App, error: &anyhow::Error) {
+    let is_wrong = vault::is_wrong_password(error);
     app.error = Some(match &app.file_password {
-        Some(_) if error.is::<vault::PasswordChangeCutOff>() => t!("password.change_cut_off").to_string(),
-        Some(_) if vault::is_wrong_password(error) => t!("password.change_cut_off_wrong").to_string(),
-        _ => t!("password.unlock_failed", error = error.to_string()).to_string(),
-    });
+        // The password had opened the envelope by then
+        Some(_) if error.is::<PasswordNotChanged>() => t!("password.change_unfinished", reason = error.to_string()),
+        Some(_) if error.is::<vault::PasswordChangeCutOff>() => t!("password.change_cut_off"),
+        Some(_) if is_wrong => t!("password.change_cut_off_wrong"),
+        // Somebody whose change was cut off can't know which password opens the file. It's said
+        // after every wrong one, so it gives nothing away
+        None if is_wrong && app.database_encrypted => t!("password.wrong_or_cut_off"),
+        _ => {
+            let reason = PasswordNotChanged::given_by(error, Some(&app.db_path));
+            t!("password.unlock_failed", error = reason.map_or_else(|| error.to_string(), |reason| reason.to_string()))
+        }
+    }.to_string());
 }
 
 /// Put the password that opens the vault from now on where the last one was stored for

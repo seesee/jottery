@@ -202,7 +202,7 @@ fn opened(folder: &Path, old: &str, new: &str) -> [Option<Found>; 2] {
     let first = [open_file(&path, old), open_file(&path, new)];
     let path = again.path().join("test.db");
     let second = open_file(&path, new);
-    assert_eq!([open_file(&path, old), second], first);
+    assert!([open_file(&path, old), second] == first, "{}: the second try found something else", folder.display());
     first
 }
 
@@ -255,7 +255,7 @@ fn assert_all_or_nothing(left: &[PathBuf], old: &str, new: &str, before: &Found,
             assert_eq!(changed, 0, "{about}: it went back");
             unchanged += 1;
         } else {
-            assert_eq!(found, expected[1], "{about}");
+            assert!(found == expected[1], "{about}: neither the vault before nor the one after");
             changed += 1;
         }
     }
@@ -329,6 +329,16 @@ fn a_change_that_does_not_fit_in_memory_is_all_or_nothing_too() {
     assert_all_or_nothing(&left, &old, &new, &envelope("before"), &envelope("after"));
 }
 
+/// Each thing that can keep a vault from getting another password.
+fn reasons() -> [String; 3] {
+    [no_space(), t!("password.change_in_use").to_string(), t!("password.change_disk_error").to_string()]
+}
+
+/// For a vault as small as the ones here.
+fn no_space() -> String {
+    t!("password.change_no_space", size = 1).to_string()
+}
+
 /// The disk refuses one thing, or everything from then on. Whatever that was, the file opens
 /// with one password, which is the new one if the change says that it worked. The connection
 /// that's given back can go on writing without spoiling the file.
@@ -356,11 +366,13 @@ fn a_disk_that_refuses_leaves_the_vault_and_its_connection_sound() {
         let (db, changed) = db.change_password(&old, &new, write_after);
         drop(watch);
 
-        let about = format!("refused {refuse_at} of {}, for good: {for_good}, {changed:?}", seen.borrow().len());
+        // Nothing that comes from a call with a password goes into a message, here or elsewhere
+        let (acts, is_changed) = (seen.borrow().len(), changed.is_ok());
+        let about = format!("refused {refuse_at} of {acts}, for good: {for_good}");
         if let Some(db) = db {
             db.connection().execute("UPDATE attachments SET filename = 'after' WHERE id = '9'", []).expect(&about);
         } else {
-            assert!(changed.is_err(), "{about}");
+            assert!(!is_changed, "{about}");
         }
         let now = opened(folder.path(), &old, &new);
         let (is_new, state) = if Database::encrypts_files() {
@@ -370,9 +382,12 @@ fn a_disk_that_refuses_leaves_the_vault_and_its_connection_sound() {
             let state = now[0].clone().unwrap();
             (state.envelope == "after", state)
         };
-        assert_eq!(state.envelope, if is_new { "after" } else { "before" }, "{about}");
-        assert!(changed.is_err() || is_new, "{about}");
-        (changed.is_ok(), Rc::into_inner(seen).unwrap().into_inner())
+        assert!(state.envelope == if is_new { "after" } else { "before" }, "{about}");
+        assert!(!is_changed || is_new, "{about}");
+        // The person is told why, in their language
+        let why = changed.err().map(|e| e.to_string());
+        assert!(why.is_none_or(|why| reasons().contains(&why)), "{about}: no reason");
+        (is_changed, Rc::into_inner(seen).unwrap().into_inner())
     };
 
     let (is_changed, acts) = attempt(usize::MAX, false);
@@ -384,6 +399,30 @@ fn a_disk_that_refuses_leaves_the_vault_and_its_connection_sound() {
         }
     }
     assert!(refusals > 10, "{refusals}");
+}
+
+/// SQLCipher only says that a rekey failed. If there's no room for the journal, that's why.
+#[test]
+fn a_rekey_that_fails_without_a_reason_is_put_down_to_a_full_disk_if_it_is_full() {
+    if !Database::encrypts_files() {
+        return;
+    }
+    let (old, new) = (quick_password(), quick_password());
+    for (free, expected) in [(None, t!("password.change_disk_error").to_string()), (Some(1000), no_space())] {
+        let home = tempfile::tempdir().unwrap();
+        let db = large_file(&home.path().join("test.db"), &old);
+        let mut journalled = 0;
+        let watch = disk::watched(move |act| {
+            journalled += usize::from(act == disk::Act::WriteJournal);
+            journalled < 40
+        });
+        crate::db::FREE_SPACE.set(free);
+        let (_db, changed) = db.change_password(&old, &new, write_after);
+        crate::db::FREE_SPACE.set(None);
+        drop(watch);
+
+        assert!(changed.is_err_and(|e| e.to_string() == expected), "{free:?}");
+    }
 }
 
 /// Another copy of the program is part-way through a write, or through reading. SQLCipher
@@ -401,8 +440,9 @@ fn another_copy_at_work_makes_the_change_fail_and_nothing_else() {
 
         change(&mut app, &old, &new);
 
-        assert!(app.error.as_deref().unwrap().contains(&*t!("password.change_failed")), "{statement}: {:?}", app.error);
-        assert_eq!(app.unlock_password.as_deref(), Some(&old));
+        let expected = format!("{}: {}", t!("password.change_failed"), t!("password.change_in_use"));
+        assert!(app.error == Some(expected), "{statement}");
+        assert!(app.unlock_password.as_deref() == Some(&old));
         drop(other);
         // The app goes on as before
         let note = Note::new(TEXT.to_string());
@@ -424,7 +464,7 @@ fn another_copy_that_is_open_cannot_spoil_the_changed_vault() {
     let (old, new) = (quick_password(), quick_password());
     let db = large_file(&path, &old);
     let other = Database::open_another(&path, &old).unwrap();
-    assert_eq!(found(other.connection()), envelope("before"));
+    assert!(found(other.connection()) == envelope("before"));
 
     let (db, changed) = db.change_password(&old, &new, write_after);
     changed.unwrap();
@@ -432,7 +472,7 @@ fn another_copy_that_is_open_cannot_spoil_the_changed_vault() {
 
     assert_eq!(written.is_err(), Database::encrypts_files());
     drop((db, other));
-    assert_eq!(open_file(&path, &new), Some(envelope("after")));
+    assert!(open_file(&path, &new) == Some(envelope("after")));
 }
 
 /// A vault can't be opened again after the failure: the app has to lock, not go on without one.
@@ -456,7 +496,7 @@ fn a_vault_out_of_reach_after_a_failure_locks_the_app() {
     change(&mut app, &old, &new);
     drop(watch);
 
-    assert!(app.error.as_deref().unwrap().contains(&*t!("password.change_failed")), "{:?}", app.error);
+    assert!(app.error == Some(format!("{}: {}", t!("password.change_failed"), no_space())));
     assert!(matches!(app.state, AppState::Locked));
     assert!(app.key.is_none());
     assert!(unlocked(&home.path(), &old).is_some());
@@ -472,8 +512,8 @@ fn the_stored_password_follows_the_change() {
 
     change(&mut app, &old, &new);
 
-    assert!(app.error.is_none(), "{:?}", app.error);
-    assert_eq!(app.unlock_password.as_deref(), Some(&new));
+    assert!(app.error.is_none());
+    assert!(app.unlock_password.as_deref() == Some(&new));
     assert!(found(app.db.as_ref().unwrap().connection()).is_remembered);
     drop(app);
     assert!(started(&home.path()).try_auto_unlock().unwrap());
@@ -510,10 +550,10 @@ fn a_new_password_that_cannot_be_stored_is_said_and_not_remembered() {
 
     change(&mut app, &old, &new);
 
-    assert_eq!(app.error, Some(t!("password.remember_disabled").to_string()));
+    assert!(app.error == Some(t!("password.remember_disabled").to_string()));
     assert!(!app.settings.remember_password);
     assert!(!found(app.db.as_ref().unwrap().connection()).is_remembered);
-    assert_eq!(app.unlock_password.as_deref(), Some(&new));
+    assert!(app.unlock_password.as_deref() == Some(&new));
 }
 
 /// A vault as a release up to 1.6.2 left it if it ended before the file's turn: the key in it
@@ -548,14 +588,14 @@ fn a_change_cut_off_by_an_older_release_is_finished_with_the_other_password() {
     let mut app = started(&home.path());
     assert!(app.try_auto_unlock().is_err());
     assert!(matches!(app.state, AppState::Locked));
-    assert_eq!(app.error, Some(t!("password.change_cut_off").to_string()));
+    assert!(app.error == Some(t!("password.change_cut_off").to_string()));
     assert!(app.password_input.is_empty());
 
     // A wrong one changes nothing, and the question stays
     for wrong in [password(), old.clone()] {
         press_enter(&mut app, &wrong);
         assert!(matches!(app.state, AppState::Locked));
-        assert_eq!(app.error, Some(t!("password.change_cut_off_wrong").to_string()));
+        assert!(app.error == Some(t!("password.change_cut_off_wrong").to_string()));
     }
     let before = open_file(&home.path(), &old).unwrap();
     assert!(open_file(&home.path(), &new).is_none());
@@ -563,10 +603,10 @@ fn a_change_cut_off_by_an_older_release_is_finished_with_the_other_password() {
     // The right one, with the program stopped at each write on the way
     let (_place, left) = left_at_each_act(&home.path(), || press_enter(&mut app, &new));
 
-    assert!(matches!(app.state, AppState::NoteList), "{:?}", app.error);
+    assert!(matches!(app.state, AppState::NoteList));
     assert_eq!(app.notes.len(), 1);
     assert_eq!(app.sync_status, Some(t!("password.change_finished").to_string()));
-    assert_eq!(app.unlock_password.as_deref(), Some(&new));
+    assert!(app.unlock_password.as_deref() == Some(&new));
     assert!(app.file_password.is_none());
     // The server may never have been asked
     let after = found(app.db.as_ref().unwrap().connection());
@@ -583,18 +623,75 @@ fn a_change_cut_off_by_an_older_release_is_finished_with_the_other_password() {
     assert!(started(&home.path()).try_auto_unlock().unwrap());
 }
 
-/// A wrong password is only that, to someone whose vault is in order.
+/// The disk refuses while the change is finished. The right password isn't called wrong then:
+/// somebody who believes that has only a backup left, or `--reset`.
 #[test]
-fn a_wrong_password_says_nothing_of_a_change() {
+fn a_repair_that_fails_says_that_the_password_is_right_and_why() {
+    if !Database::encrypts_files() {
+        return;
+    }
+    let (old, new) = (quick_password(), quick_password());
+    let home = Home::with_password(&old);
+    cut_off(&home, &new);
+    let unfinished = |reason: String| t!("password.change_unfinished", reason = reason).to_string();
+    let mut failures = 0;
+
+    // The journal from the start, the journal part-way, which SQLCipher gives no reason for, the
+    // vault's file, and the commit
+    for (kind, allowed) in [
+        (disk::Act::WriteJournal, 0),
+        (disk::Act::WriteJournal, 40),
+        (disk::Act::WriteDatabase, 0),
+        (disk::Act::DeleteJournal, 0),
+    ] {
+        let place = tempfile::tempdir().unwrap();
+        copy_files(&home.path(), place.path());
+        let path = place.path().join("test.db");
+        let mut app = started(&path);
+        press_enter(&mut app, &old);
+        assert!(app.file_password.is_some());
+
+        for attempt in 0..2 {
+            let mut done = 0;
+            let watch = disk::watched(move |act| {
+                done += usize::from(act == kind);
+                act != kind || done <= allowed
+            });
+            press_enter(&mut app, &new);
+            drop(watch);
+
+            let about = format!("{kind:?} after {allowed}");
+            assert!(matches!(app.state, AppState::Locked), "{about}");
+            let error = app.error.take().unwrap();
+            assert!(error != t!("password.change_cut_off_wrong"), "{about}: the right password is called wrong");
+            // With a journal that can't be played back, the vault doesn't even open for now
+            let is_shut = reasons().map(|reason| t!("password.unlock_failed", error = reason).to_string()).contains(&error);
+            assert!(is_shut && attempt == 1 && allowed == 0 || reasons().map(unfinished).contains(&error), "{about}: no reason");
+            failures += 1;
+        }
+
+        press_enter(&mut app, &new);
+        assert!(matches!(app.state, AppState::NoteList), "{kind:?} after {allowed}: not finished with room");
+    }
+    assert_eq!(failures, 8);
+}
+
+/// Somebody whose program ended can't know which of the two it was.
+#[test]
+fn a_wrong_password_names_the_other_one() {
     let home = Home::new();
     let mut app = started(&home.path());
 
     press_enter(&mut app, &password());
 
     assert!(app.file_password.is_none());
-    assert!(app.error.as_deref().is_some_and(|error| {
-        !error.is_empty() && error != t!("password.change_cut_off") && error != t!("password.change_cut_off_wrong")
-    }));
+    let expected = if Database::encrypts_files() {
+        t!("password.wrong_or_cut_off").to_string()
+    } else {
+        // There the file has no password, so the two are never apart
+        t!("password.unlock_failed", error = t!("password.incorrect")).to_string()
+    };
+    assert!(app.error == Some(expected));
 }
 
 /// The commands say what's wrong and where to mend it, and change nothing.
@@ -608,5 +705,5 @@ fn a_command_points_to_the_interface() {
     let error = vault::unlock(db.connection(), &CryptoService::new(), &old).unwrap_err();
 
     let expected = if Database::encrypts_files() { t!("password.change_cut_off_command") } else { t!("password.incorrect") };
-    assert_eq!(error.to_string(), expected);
+    assert!(error.to_string() == expected);
 }

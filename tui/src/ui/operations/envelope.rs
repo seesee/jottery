@@ -24,7 +24,7 @@ use crate::{
     models::{encryption::EncryptedData, sync::SyncMetadata},
     repository::{
         rekey::rekey_vault, sealed::SealedSyncRepository,
-        sync::{AccountConnection, SyncRepository},
+        sync::{AccountConnection, SyncRepository}, EncryptionRepository,
     },
     vault,
 };
@@ -161,6 +161,12 @@ fn remember_server_key(conn: &Connection, seen: Option<String>, stale: bool) -> 
     metadata.server_key_seen = seen;
     metadata.server_key_stale = stale;
     repo.update_metadata(&metadata)
+}
+
+/// The envelope that the vault has now. Each change of password makes a new one, so this tells
+/// whether there has been one since, also by another copy of the program.
+fn present_envelope(conn: &Connection) -> Result<Option<String>> {
+    Ok(EncryptionRepository::new(conn).get()?.and_then(|metadata| metadata.local_wrapped_master))
 }
 
 /// Settle which master key this device uses now it's connected to `account`,
@@ -445,9 +451,10 @@ pub(crate) fn change_local_password(
 ) -> Result<Option<SyncMetadata>> {
     let db = app.db.take().ok_or_else(|| anyhow::anyhow!("Database not unlocked"))?;
     let crypto = &app.crypto;
-    let mut before = None;
+    let (mut before, mut stored) = (None, None);
     let (db, changed) = db.change_password(current, new, |conn| {
         vault::store_local_envelope(conn, crypto, new, master_key)?;
+        stored = present_envelope(conn)?;
         before = owe_server_key(conn, crypto, master_key)?;
         // What is stored for the next start is the old password. The setting comes back with
         // the new one
@@ -455,9 +462,10 @@ pub(crate) fn change_local_password(
         Ok(())
     });
     let changed = match &db {
-        // A commit can report a failure and have been done all the same
-        Some(db) if changed.is_err() && vault::password_matches(db.connection(), crypto, new, master_key)
-            .unwrap_or(false) && current != new => Ok(()),
+        // A commit can report a failure and have been done all the same. That the new password
+        // opens the envelope doesn't show it: it did before, if this finishes a change
+        Some(db) if changed.is_err() && stored.is_some()
+            && present_envelope(db.connection()).is_ok_and(|present| present == stored) => Ok(()),
         _ => changed,
     };
     app.db = db;

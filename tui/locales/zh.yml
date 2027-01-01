@@ -43,7 +43,12 @@ password:
   change_keeps_key: "这不会更改您的加密密钥:旧备份仍可用旧密码打开。"
   enter_other: "输入新密码"
   change_cut_off: "密码更改曾被中断。此密码可以打开保险库文件，但笔记已在使用新密码。请输入新密码以完成更改。"
-  change_cut_off_wrong: "该密码无法打开您的笔记。请输入在被中断的更改中选择的新密码。"
+  change_cut_off_wrong: "该密码无法打开您的笔记。请输入在被中断的更改中选择的新密码。如果确定密码正确，则保险库中的密钥已损坏，此时请恢复备份。"
+  change_unfinished: "密码正确，但未能完成更改。%{reason}解决后请再次输入。"
+  change_no_space: "磁盘可用空间不足：大约需要 %{size} MB。"
+  change_in_use: "另一个程序正在使用保险库。"
+  change_disk_error: "磁盘报告保险库文件出错。"
+  wrong_or_cut_off: "该密码无法打开保险库。如果密码更改曾被中断，请尝试另一个密码（旧密码或新密码）。"
   change_cut_off_command: "密码更改曾被中断：此密码可以打开保险库文件，但笔记已在使用新密码。要完成更改，请不带命令启动 jottery，先输入此密码，再输入新密码。"
   change_finished: "密码更改已完成：现在使用新密码打开笔记。"
 menu:

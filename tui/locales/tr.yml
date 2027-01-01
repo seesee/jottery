@@ -43,7 +43,12 @@ password:
   change_keeps_key: "Şifreleme anahtarınız değişmez: eski yedekler eski parolayla açılmaya devam eder."
   enter_other: "Yeni parolayı girin"
   change_cut_off: "Bir parola değişikliği yarıda kaldı. Bu parola kasanın dosyasını açıyor, ancak notlarda artık yeni parola geçerli. Değişikliği tamamlamak için yeni parolayı girin."
-  change_cut_off_wrong: "Bu parola notlarınızı açmıyor. Yarıda kalan değişiklikte seçtiğiniz yeni parolayı girin."
+  change_cut_off_wrong: "Bu parola notlarınızı açmıyor. Yarıda kalan değişiklikte seçtiğiniz yeni parolayı girin. Doğru olduğundan eminseniz kasadaki anahtar bozulmuştur: o zaman bir yedeği geri yükleyin."
+  change_unfinished: "Parola doğru, ancak değişiklik tamamlanamadı. %{reason} Sorun giderilince yeniden girin."
+  change_no_space: "Diskte yeterli boş alan yok: yaklaşık %{size} MB gerekiyor."
+  change_in_use: "Kasayı başka bir program kullanıyor."
+  change_disk_error: "Disk, kasanın dosyasıyla ilgili bir hata bildirdi."
+  wrong_or_cut_off: "Bu parola kasayı açmıyor. Bir parola değişikliği yarıda kaldıysa diğer parolayı deneyin: eskisini ya da yenisini."
   change_cut_off_command: "Bir parola değişikliği yarıda kaldı: bu parola kasanın dosyasını açıyor, ancak notlarda artık yeni parola geçerli. Değişikliği tamamlamak için jottery'yi komutsuz başlatın, bu parolayı ve ardından yenisini girin."
   change_finished: "Parola değişikliği tamamlandı: artık yeni parola geçerli."
 menu:
