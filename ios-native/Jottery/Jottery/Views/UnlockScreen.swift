@@ -154,7 +154,7 @@ struct UnlockScreen: View {
                 // Envelope setup needs the notes password, which Face ID does not
                 // provide. Check instead whether the server is missing the key,
                 // and if so the app asks for the password once (jottery-x40w).
-                Task { await appState.checkAccountKeyAfterBiometricUnlock() }
+                appState.seeToAccount(password: nil) { await $0.checkAccountKeyAfterBiometricUnlock() }
             } else {
                 Log.debug("[Sync] biometricUnlock: Face ID failed")
             }

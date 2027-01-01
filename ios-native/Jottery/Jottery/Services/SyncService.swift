@@ -28,6 +28,7 @@ actor SyncService {
     /// hasn't accounted for yet.
     private var undelivered: Set<String> = []
     private var postSyncHandler: (@Sendable (SyncChanges) async -> Void)?
+    private var failureHandler: (@Sendable (any Error) async -> Void)?
     /// Set when the server said to wait. No sync starts until then.
     private var retryNotBefore: Date?
     /// The times on whatever the last push sent and heard nothing back about.
@@ -78,6 +79,9 @@ actor SyncService {
     func setPostSyncHandler(_ handler: @escaping @Sendable (SyncChanges) async -> Void) {
         postSyncHandler = handler
     }
+
+    /// Hear of a sync that failed and that nobody waits for, as the live updates began it.
+    func setFailureHandler(_ handler: @escaping @Sendable (any Error) async -> Void) { failureHandler = handler }
 
     /// Set what saves text that is typed and not yet saved. Only a sealed sync calls it, before
     /// it decides about what a server has.
@@ -2241,7 +2245,7 @@ actor SyncService {
         // Wire up the callback BEFORE starting so no early events are missed
         // Weak, or the service, and the key it holds, would never be released.
         await sseClient.setOnSyncEvent { [weak self] in
-            _ = try? await self?.sync()
+            do { try await self?.sync() } catch { await self?.failureHandler?(error) }
         }
         await sseClient.start()
     }

@@ -1,0 +1,234 @@
+import Foundation
+import GRDB
+import os
+import Testing
+
+@testable import Jottery
+
+/// Upgrading the account and replacing its key, as the person sees them.
+@MainActor
+@Suite(.lettingGo)
+struct SyncedAccountMoveTests {
+    private typealias Quick = MadeUp.Quick
+
+    private func upgrading(_ plant: (inout OldAccount) throws -> Void = { try $0.plantMuch() }) async throws -> AccountApp {
+        let app = try await AccountApp(.toUpgrade(plant))
+        await app.account.look()
+        return app
+    }
+
+    @Test("An upgrade says that it is done, and the notes are on the screen") func anUpgrade() async throws {
+        let app = try await upgrading()
+        let old = app.device.oldAccount
+        #expect(await app.account.startMove(.upgrade, password: Quick.thirdPassword) == false)
+        #expect(app.account.move == nil)
+        #expect(await app.account.startMove(.upgrade, password: Quick.password))
+        #expect(app.account.topCard?.body == [AccountWords(.moveWaits)])
+        await app.isIdle()
+        #expect(app.account.moveSaid == "done" && app.account.need == .nothing && app.account.canReplaceKey)
+        #expect(app.state.notes.count == 2 && app.state.archivedNotes.count == 1)
+        try await app.device.hasMoved(from: old)
+        app.account.dismissMove()
+        // The server had lost a file before
+        #expect(app.account.topCard == nil && app.account.settingsCards.map(\.id) == [.outOfStep])
+    }
+
+    @Test("What can't be converted is only left behind as it was shown, and what is new is marked") func leavingBehind() async throws {
+        let app = try await upgrading { try $0.plantBad() }
+        _ = await app.account.startMove(.upgrade, password: Quick.password)
+        await app.isIdle()
+        #expect(app.account.moveSaid == "agree: 4" && app.account.topCard?.title == AccountWords(.leftTitle))
+        app.device.server.vault(of: app.device.account) { try! $0.old!.plantNote(ID(70), content: "broken") }
+        app.account.agreeToLeave(copyNotes: false)
+        await app.isIdle()
+        #expect(app.account.moveSaid == "agree: 5, 1 new")
+        for _ in 1...3 { // what goes with it is only known then
+            app.account.agreeToLeave(copyNotes: false)
+            await app.isIdle()
+        }
+        #expect(app.account.moveSaid == "done, 6 left")
+    }
+
+    @Test("A stopped upgrade loses nothing, isn't called finished, and doesn't start again by itself") func stopping() async throws {
+        let app = try await upgrading()
+        let gate = AsyncGate()
+        app.device.around.state.withLock { $0.whileWaiting = { await gate.wait() } }
+        app.device.server.change { $0.before = { $0.isItems ? .failure(.networkConnectionLost) : nil } }
+        _ = await app.account.startMove(.upgrade, password: Quick.password)
+        await waitUntil { if case .running(let running) = app.account.move?.step { running.waiting != nil } else { false } }
+        app.account.stopMove()
+        await gate.open()
+        await app.isIdle()
+        #expect(app.account.moveSaid == "stopped: cancelled, isKept")
+        #expect(app.account.need == .unfinished(.upgrade, mayBeDone: false))
+
+        app.device.isHonest()
+        let later = try await app.reopened()
+        #expect(await later.account.followUp(password: Quick.password) == false)
+        #expect(later.account.move == nil && later.account.topCard?.title == AccountWords(.moveUnfinishedUpgrade))
+        #expect(await later.account.carryOn(password: Quick.password))
+        await later.isIdle()
+        #expect(later.account.moveSaid == "done")
+    }
+
+    @Test("An upgrade that the app was closed in goes on by itself at the next unlock with the password") func closed() async throws {
+        let app = try await upgrading()
+        try await app.device.stopsHalfway { await app.device.upgrades() }
+        let byFace = try await app.reopened()
+        #expect(await byFace.account.followUp(password: nil) == false)
+        #expect(byFace.account.need == .unfinished(.upgrade, mayBeDone: false) && byFace.account.move == nil)
+        let later = try await byFace.reopened()
+        _ = await later.account.followUp(password: Quick.password)
+        await later.isIdle()
+        #expect(later.account.moveSaid == "done")
+    }
+
+    @Test("While nobody knows whether the server switched, nobody is told that it hasn't") func uncertain() async throws {
+        let app = try await upgrading()
+        await app.device.losesTheReply {
+            _ = await app.account.startMove(.upgrade, password: Quick.password)
+            await app.isIdle()
+            return MoveOutcome(result: .stopped(.sync(.offline), mayBeDone: true), copiedNoteIds: [])
+        }
+        #expect(app.account.moveSaid == "stopped: offline, mayBeDone")
+        #expect(app.account.need == .unfinished(.upgrade, mayBeDone: true))
+
+        // Still out of reach after the app was closed
+        app.device.server.change { $0.before = { _ in .failure(.notConnectedToInternet) } }
+        let offline = try await app.reopened()
+        _ = await offline.account.followUp(password: Quick.password)
+        await offline.isIdle()
+        #expect(offline.account.need == .unfinished(.upgrade, mayBeDone: true))
+        #expect(offline.account.settingsCards.first?.title == AccountWords(.moveUncertainTitle))
+
+        app.device.isHonest()
+        let later = try await offline.reopened()
+        #expect(await later.account.followUp(password: Quick.password))
+        await later.isIdle()
+        #expect(later.account.moveSaid == "done" && later.account.need == .nothing)
+    }
+
+    @Test("An upgrade that iOS ends in the background goes on once the app is back, without a question") func inTheBackground() async throws {
+        let app = try await upgrading()
+        let old = app.device.oldAccount
+        let isFirst = OSAllocatedUnfairLock(initialState: true)
+        let gate = AsyncGate()
+        app.device.around.state.withLock { $0.whileWaiting = { await gate.wait() } }
+        app.device.server.change { $0.before = { $0.isItems && isFirst.withLock { $0 } ? .failure(.networkConnectionLost) : nil } }
+        _ = await app.account.startMove(.upgrade, password: Quick.password)
+        await waitUntil { await gate.waitingCount > 0 }
+        app.background.runsOut()
+        await gate.open()
+        await waitUntil { app.background.held.isEmpty }
+        #expect(app.account.moveSaid == "running")
+        isFirst.withLock { $0 = false }
+        app.account.cameBack()
+        await app.isIdle()
+        #expect(app.account.moveSaid == "done")
+        try await app.device.hasMoved(from: old)
+    }
+
+    @Test("Another device that upgrades is named, and can be taken over from once it has gone quiet") func elsewhere() async throws {
+        let server = FakeSealedServer()
+        let first = try SealedDevice.toUpgrade(on: server)
+        try await first.stopsHalfway { await first.upgrades() }
+        first.isHonest()
+        let second = try SealedDevice(on: server, as: server.account(like: first.account), joined: false)
+        try second.isLocked(with: Quick.password)
+        let app = try await AccountApp(second)
+        guard case .upgrade(let upgrade) = await app.account.look() else {
+            Issue.record("\(app.account.need)")
+            return
+        }
+        #expect(upgrade.neverSynced && upgrade.begunBy != nil)
+        server.vault(of: first.account) { $0.move?.activeAt = Date() }
+        _ = await app.account.startMove(.upgrade, password: Quick.password)
+        await app.isIdle()
+        #expect(app.account.moveSaid.hasPrefix("elsewhere: ") && !app.account.moveSaid.contains("can take over"))
+        server.change { $0.now = Date() }
+        server.vault(of: first.account) { $0.move?.activeAt = Date(timeIntervalSinceNow: -16 * 60) }
+        _ = await app.account.startMove(.upgrade, password: Quick.password)
+        await app.isIdle()
+        #expect(app.account.moveSaid.hasSuffix("can take over"))
+        _ = await app.account.startMove(.upgrade, password: Quick.password, takeOver: true)
+        await app.isIdle()
+        #expect(app.account.moveSaid.hasPrefix("done"))
+    }
+
+    @Test("The account's other password is asked for, and a wrong one is called wrong") func anotherPassword() async throws {
+        let device = try SealedDevice.toUpgrade()
+        try device.isLocked(with: Quick.nextPassword)
+        let app = try await AccountApp(device)
+        _ = await app.account.startMove(.upgrade, password: Quick.nextPassword)
+        await app.isIdle()
+        #expect(app.account.moveSaid == "password: account")
+        _ = await app.account.answer(password: Quick.thirdPassword)
+        await app.isIdle()
+        #expect(app.account.moveSaid == "password: account, wrong")
+        _ = await app.account.answer(password: Quick.password)
+        await app.isIdle()
+        #expect(app.account.moveSaid.hasPrefix("done"))
+    }
+
+    @Test("Giving up leaves the account as it was, and says so") func givingUp() async throws {
+        let app = try await upgrading()
+        try await app.device.stopsHalfway { await app.device.upgrades() }
+        await app.account.look()
+        app.account.giveUp()
+        await app.isIdle()
+        #expect(app.account.moveSaid == "gave up" && app.account.topCard?.title == AccountWords(.moveGaveUp))
+        #expect(try app.device.moveRows() == 0)
+        guard case .upgrade = app.account.need else {
+            Issue.record("\(app.account.need)")
+            return
+        }
+        app.account.act(.dismissMove)
+        #expect(app.account.move == nil)
+    }
+
+    @Test("Giving up that doesn't reach the server isn't told as done") func givingUpOffline() async throws {
+        let app = try await upgrading()
+        try await app.device.stopsHalfway { await app.device.upgrades() }
+        await app.account.look()
+        app.device.server.change { $0.before = { _ in .failure(.notConnectedToInternet) } }
+        app.account.giveUp()
+        await app.isIdle()
+        #expect(app.account.moveSaid == "stopped: offline, isKept, giving up")
+        #expect(app.account.need == .unfinished(.upgrade, mayBeDone: false))
+    }
+
+    // MARK: - Another key
+
+    @Test("A replaced key goes with a new password, which the account and this device then both have") func replacing() async throws {
+        let app = try await AccountApp(.toReplace())
+        await app.account.look()
+        let before = app.device.server.vault(of: app.device.account).keyId
+        await #expect(throws: AppStateError.self) { try await app.account.replaceKey(password: Quick.thirdPassword, newPassword: Quick.nextPassword) }
+        #expect(app.account.move == nil)
+        try await app.account.replaceKey(password: Quick.password, newPassword: Quick.nextPassword)
+        await app.isIdle()
+        #expect(app.account.moveSaid == "done")
+        #expect(app.device.server.vault(of: app.device.account).keyId != before)
+        _ = try await app.device.opened(with: Quick.nextPassword)
+        #expect(await app.state.verifyVaultPassword(Quick.nextPassword))
+    }
+
+    @Test("If the key couldn't be replaced, the person still hears that the password has changed") func theNewPasswordStays() async throws {
+        let app = try await AccountApp(.toReplace())
+        await app.account.look()
+        app.device.server.change { $0.before = { _ in .failure(.notConnectedToInternet) } }
+        try await app.account.replaceKey(password: Quick.password, newPassword: Quick.nextPassword)
+        await app.isIdle()
+        #expect(app.account.moveSaid == "stopped: offline, nothing, password changed")
+        #expect(app.account.topCard?.body == [AccountWords(.movePasswordChanged)])
+    }
+
+    @Test("A locked app keeps no password of a move, and shows nothing of it") func locked() async throws {
+        let app = try await upgrading { try $0.plantBad() }
+        _ = await app.account.startMove(.upgrade, password: Quick.password)
+        await app.isIdle()
+        let current = try #require(app.account.current)
+        app.state.lock()
+        #expect(current.password.isEmpty && app.account.move == nil && app.account.current == nil && app.account.topCard == nil)
+    }
+}

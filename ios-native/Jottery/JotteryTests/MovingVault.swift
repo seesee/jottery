@@ -373,7 +373,7 @@ extension SealedDevice {
     }
 
     /// Stopped just before the commit, with everything sent and remembered.
-    func stopsHalfway(_ go: () async -> MoveOutcome, at location: SourceLocation = #_sourceLocation) async throws {
+    func stopsHalfway(isolation: isolated (any Actor)? = #isolation, _ go: () async -> MoveOutcome, at location: SourceLocation = #_sourceLocation) async throws {
         once(before: \.isCommit) { FakeSealedServer.refuse(403) }
         #expect(await go().said == "stopped: disabled", sourceLocation: location)
         #expect(try moveRows() > 2, sourceLocation: location)
@@ -387,7 +387,7 @@ extension SealedDevice {
     func isHonest() { server.change { ($0.before, $0.after) = ({ _ in nil }, { _, _ in nil }) } }
 
     /// The commit goes through, and this device doesn't hear of it, nor of anything else.
-    func losesTheReply(_ go: () async -> MoveOutcome, at location: SourceLocation = #_sourceLocation) async {
+    func losesTheReply(isolation: isolated (any Actor)? = #isolation, _ go: () async -> MoveOutcome, at location: SourceLocation = #_sourceLocation) async {
         let isCut = OSAllocatedUnfairLock(initialState: false)
         server.change {
             $0.before = { _ in isCut.withLock { $0 } ? .failure(.notConnectedToInternet) : nil }

@@ -38,6 +38,9 @@ final class AppState {
     var syncEnabled: Bool = false
     var syncStatusMessage: String?
 
+    /// What the synced account needs from the person.
+    @ObservationIgnored private(set) lazy var account = SyncedAccount(app: self)
+
     /// Set when a Face ID unlock finds that the account has no wrapped key on
     /// the server. `MainView` then asks for the notes password once, so the key
     /// can be published (see `checkAccountKeyAfterBiometricUnlock()`).
@@ -750,18 +753,33 @@ final class AppState {
         // Background envelope setup (non-fatal). Legacy vaults are migrated;
         // envelope vaults have the server key published if it is missing, which
         // repairs accounts whose first device never uploaded one.
-        if settings.syncEnabled {
-            Task {
-                await EnvelopeService.tryEnvelopeSetup(
-                    appState: self,
-                    password: password,
-                    masterKey: key,
-                    vault: metadata
-                )
-            }
+        seeToAccount(password: password) { app in
+            _ = await EnvelopeService.tryEnvelopeSetup(
+                appState: app,
+                password: password,
+                masterKey: key,
+                vault: metadata
+            )
         }
 
         return true
+    }
+
+    /// After an unlock, by Face ID if there's no `password`: find out what the account needs, before the first sync of a
+    /// device that hasn't joined a sealed one. Then `keepKey`, which is version 1's upkeep of the account's key, unless
+    /// that has nothing to do with the account any more.
+    func seeToAccount(password: String?, _ keepKey: @escaping @MainActor (AppState) async -> Void) {
+        guard settings.syncEnabled else { return }
+        account.begin { [weak self] in
+            guard let self, await !account.followUp(password: password), !isLocked else { return }
+            Task { await keepKey(self) }
+        }
+    }
+
+    /// Everything that a joining or a move can have stored. An open editor keeps its text, and takes the rest from the list.
+    func readAgain() async {
+        do { try await loadNotes() } catch { Log.debug("[Sync] could not read the vault again: \(error)") }
+        if let syncService { await showWaitingConflicts(of: syncService) }
     }
 
     /// Clean up what older builds left in the vault. Runs on every unlock, and
@@ -1093,6 +1111,7 @@ final class AppState {
         pendingAccountKeyMerge = nil
         accountKeyNotice = nil
         forgetSealedKeySending()
+        account.forget()
     }
 
     /// Clear the account a device has left from the database, the key of a sealed
@@ -2260,7 +2279,11 @@ final class AppState {
         guard syncService === service else { return }
         if changes.hasNewConflicts { await showWaitingConflicts(of: service) }
         guard syncService === service else { return }
-        if !changes.isFromFailedSync { lastSyncAt = Date() }
+        if !changes.isFromFailedSync {
+            lastSyncAt = Date()
+            if let outcome = await service.sealedOutcome, syncService === service { account.hasSynced(outcome) }
+            account.syncSucceeded()
+        }
         if changes.removesManyNotes {
             notesRemovedByServer = Array(Set(notesRemovedByServer).union(changes.removedByServerIds))
         }
@@ -2318,6 +2341,7 @@ final class AppState {
         Task { [weak self, service] in
             await self?.showWaitingConflicts(of: service)
             await self?.follow(service)
+            await self?.account.waitUntilSeen()
             await service.startSSE()
             await self?.triggerSync()
         }
@@ -2334,6 +2358,10 @@ final class AppState {
         }
         await service.setUnsavedTextHandler { [weak self] in
             _ = await self?.flushPendingEditorNote()
+        }
+        await service.setFailureHandler { [weak self, weak service] error in
+            guard let self, let service, await syncService === service else { return }
+            await account.syncFailed(error)
         }
     }
 
@@ -2370,6 +2398,8 @@ final class AppState {
             Log.debug("[Sync] triggerSync: sync already in progress — skipping")
             return
         }
+        // It would only be turned away. What was written goes up once that is over
+        guard !account.isWorking else { return }
         Log.debug("[Sync] triggerSync: starting sync cycle")
         isSyncing = true
         syncError = nil
@@ -2444,10 +2474,11 @@ final class AppState {
                 try? await loadNotes()
                 return abandonSync()
             }
-            syncError = [SyncEndpoint.describeSyncFailure(error), tooLarge?.attachmentsMessage]
+            syncError = [account.describe(error), tooLarge?.attachmentsMessage]
                 .compactMap { $0 }.joined(separator: "\n")
             syncStatusMessage = nil
             isSyncing = false
+            await account.syncFailed(error)
             if let delay = SyncRetry.delay(after: error, attempt: syncRetryAttempts) {
                 syncRetryAttempts += 1
                 scheduleAutoSync(after: .seconds(delay))
@@ -2501,10 +2532,11 @@ final class AppState {
                 try? await loadNotes()
                 return abandonSync()
             }
-            syncError = [SyncEndpoint.describeSyncFailure(error), tooLarge?.attachmentsMessage]
+            syncError = [account.describe(error), tooLarge?.attachmentsMessage]
                 .compactMap { $0 }.joined(separator: "\n")
             syncStatusMessage = nil
             isSyncing = false
+            await account.syncFailed(error)
         }
     }
 
@@ -2609,6 +2641,7 @@ final class AppState {
             let wasBackgrounded = backgroundedAt != nil
             backgroundedAt = nil
             keyManager.recordActivity()
+            account.cameBack()
             importSharedInboxItems()
             reportWhatWaited()
             // Only restart SSE and sync when returning from genuine background
@@ -2874,6 +2907,7 @@ final class AppState {
                 }
                 guard sealedKeySendings == self.sealedKeySendings else { return }
                 sealedKeySending = result
+                if result == .passwordChangedElsewhere { account.passwordWasChangedElsewhere() } else { account.showPassword() }
             } catch SealedSyncStop.left {
                 // Nothing is owed to an account that was left
             } catch {

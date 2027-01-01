@@ -116,7 +116,9 @@ enum AccountText: String, CaseIterable, Sendable {
 }
 
 extension L {
-    static func account(_ text: AccountText, _ arguments: any CVarArg...) -> String {
+    static func account(_ text: AccountText, _ arguments: any CVarArg...) -> String { account(text, arguments: arguments) }
+
+    static func account(_ text: AccountText, arguments: [any CVarArg]) -> String {
         let found = Bundle.main.localizedString(forKey: text.key, value: nil, table: nil)
         return arguments.isEmpty ? found : String(format: found, locale: .current, arguments: arguments)
     }
