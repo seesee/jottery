@@ -115,7 +115,9 @@ fn read_chain(json: Option<&str>) -> Option<Vec<String>> {
 ///
 /// Every state of a note has a hash, and a push names those it was made from, so the
 /// hashes say whether it has seen this copy. Times can't: a note put in the bin on a
-/// device that is behind is later than the edit it knows nothing of.
+/// device that is behind is later than the edit it knows nothing of. They only choose
+/// between two copies of one first text, where no text is at stake: the newer flags win,
+/// and a file that iOS before 1.6.0 added without a new hash stays.
 fn goes_over(
     note: &SyncNote,
     hash: &str,
@@ -124,9 +126,13 @@ fn goes_over(
     server_chain: &[String],
     server_modified_at: &str,
 ) -> bool {
+    let is_first_state = note.parent_hash.is_none();
+    if server_hash == hash {
+        return !is_first_state || is_not_older(&note.modified_at, server_modified_at);
+    }
+
     let chain = note.hash_chain.as_deref().unwrap_or_default();
-    if server_hash == hash
-        || note.parent_hash.as_deref() == Some(server_hash)
+    if note.parent_hash.as_deref() == Some(server_hash)
         || chain.iter().any(|known| known == server_hash)
     {
         return true;
@@ -135,7 +141,6 @@ fn goes_over(
     // Two notes that no chain links can still be one save with two hashes: an export
     // imported over its own note gets a new one, and so does a note from before hashes
     // on each device. A client that does this leaves the time as it was.
-    let is_first_state = note.parent_hash.is_none();
     let is_superseded = server_parent == Some(hash) || server_chain.iter().any(|known| known == hash);
     is_first_state && !is_superseded && is_same_time(&note.modified_at, server_modified_at)
 }
@@ -462,7 +467,7 @@ pub async fn push(
         .fetch_optional(&mut *tx)
         .await?;
 
-        // Times decide only while one side has no hash: a note from before there were
+        // Without a hash on both sides the times decide: a note from before there were
         // hashes, or a client that doesn't send them
         let hashes = existing
             .as_ref()
@@ -663,7 +668,7 @@ pub async fn push(
             }
 
             // Determine rejection reason based on conflict type
-            let rejection_reason = if hashes.is_some() {
+            let rejection_reason = if hashes.is_some_and(|(hash, server_hash)| hash != server_hash) {
                 "Conflict: diverged from common ancestor".to_string()
             } else {
                 "Server has newer version".to_string()

@@ -116,25 +116,63 @@ async fn an_edit_of_the_first_text_conflicts_with_an_edit_it_has_not_seen() {
 }
 
 #[tokio::test]
-async fn a_flag_on_the_text_the_server_has_is_taken_whatever_the_times() {
-    for states in [vec!["first"], vec!["edit", "first"]] {
-        for flag in flags() {
-            for time in [EARLIER, TIME, LATER] {
-                let (_db, app, here, there) = setup().await;
-                let id = new_id();
-                push(&app, &there, json!({ "notes": [with_history(&id, &states, TIME)] })).await;
+async fn a_flag_on_an_edit_that_the_server_has_is_taken_whatever_the_times() {
+    for flag in flags() {
+        for time in [EARLIER, TIME, LATER] {
+            let (_db, app, here, there) = setup().await;
+            let id = new_id();
+            push(&app, &there, json!({ "notes": [with_history(&id, &["edit", "first"], TIME)] })).await;
 
-                let flagged = with(with_history(&id, &states, time), flag.clone());
-                let response = push(&app, &here, json!({ "notes": [flagged] })).await;
+            let flagged = with(with_history(&id, &["edit", "first"], time), flag.clone());
+            let response = push(&app, &here, json!({ "notes": [flagged] })).await;
 
-                assert_eq!(ids(&response["accepted"]), vec![id.clone()], "{states:?} {flag} {time}");
-                let kept = stored(&app, &there, &id).await;
-                for (name, value) in flag.as_object().unwrap() {
-                    assert_eq!(&kept[name], value, "{states:?} {flag} {time}");
-                }
+            assert_eq!(ids(&response["accepted"]), vec![id.clone()], "{flag} {time}");
+            let kept = stored(&app, &there, &id).await;
+            for (name, value) in flag.as_object().unwrap() {
+                assert_eq!(&kept[name], value, "{flag} {time}");
             }
         }
     }
+}
+
+#[tokio::test]
+async fn the_newer_flags_of_a_first_text_win_whichever_arrives_first() {
+    for flag in flags() {
+        for (time, is_taken) in [(EARLIER, false), (TIME_ELSEWHERE, true), (LATER, true)] {
+            let (_db, app, here, there) = setup().await;
+            let id = new_id();
+            push(&app, &there, json!({ "notes": [with_history(&id, &["first"], TIME)] })).await;
+            let before = stored(&app, &there, &id).await;
+
+            let flagged = with(with_history(&id, &["first"], time), flag.clone());
+            let response = push(&app, &here, json!({ "notes": [flagged] })).await;
+
+            assert_eq!(!ids(&response["accepted"]).is_empty(), is_taken, "{flag} {time}");
+            let kept = stored(&app, &there, &id).await;
+            for (name, value) in flag.as_object().unwrap() {
+                assert_eq!(&kept[name], if is_taken { value } else { &before[name] }, "{flag} {time}");
+            }
+            if !is_taken {
+                assert_eq!(response["rejected"][0]["reason"], "Server has newer version");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_older_flag_on_a_first_text_drops_no_file_added_since() {
+    // iOS before 1.6.0 added a file without giving the note a new hash
+    let (_db, app, here, there) = setup().await;
+    let (id, file) = (new_id(), new_id());
+    push(&app, &there, json!({ "notes": [with_history(&id, &["first"], EARLIER)] })).await;
+    let with_file = with(with_history(&id, &["first"], LATER), json!({ "attachments": [attachment_ref(&file)] }));
+    push(&app, &there, json!({ "notes": [with_file], "attachmentsAuthoritative": true })).await;
+
+    let pinned = with(with_history(&id, &["first"], TIME), json!({ "pinned": true }));
+    let response = push(&app, &here, json!({ "notes": [pinned], "attachmentsAuthoritative": true })).await;
+
+    assert_eq!(ids(&response["rejected"]), vec![id.clone()]);
+    assert_eq!(ids(&stored(&app, &here, &id).await["attachments"]), vec![file]);
 }
 
 #[tokio::test]
