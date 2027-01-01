@@ -260,6 +260,53 @@ struct AccountScreenTests {
         #expect(app.account.topCard == nil && app.account.dialogue == nil)
     }
 
+    /// How a joining that began by itself, as the phone was unlocked, ends while somebody watches it.
+    enum End: CaseIterable { case done, offline, anotherKey, emptied, firstKey }
+
+    @Test("The card of a joining that the unlock began shows how far it is, and doesn't ask for the password again unless it's needed", arguments: End.allCases)
+    func joiningByItself(_ end: End) async throws {
+        let device = end == .firstKey ? try SealedDevice.before(vaultsPassword: Quick.password) : try .outside()
+        if end == .firstKey { device.server.vault(of: device.account) { $0.empty(at: 0) } }
+        try device.old("mine")
+        // There is a page left to ask for, so that what becomes of the server meanwhile is met
+        for number in 2...3 where end != .firstKey { try device.plant(ID(number), "another", chain: [SealedDevice.hash("one")]) }
+        device.server.change { $0.pageLimit = 1 }
+        let app = try await AccountApp(device)
+        let gate = AsyncGate()
+        await device.service.setUnsavedTextHandler { await gate.wait() }
+        let unlocking = Task { await app.account.followUp(password: Quick.password) }
+        await waitUntil { await gate.waitingCount > 0 && app.account.topCard != nil }
+        #expect(app.account.topCard?.title == AccountWords(.joinGettingTitle) && app.account.topCard?.buttons.map(\.deed) == [.open(.password)])
+        let screen = try open(.password, app)
+        defer { screen.close() }
+        await screen.shows(.joinGettingTitle, .moveKeepOpen)
+        #expect(screen.buttons == [L.account(.moveBackground)])
+
+        switch end {
+        case .done, .firstKey: break
+        case .offline: device.server.change { $0.before = { _ in .failure(.notConnectedToInternet) } }
+        case .anotherKey: try device.accountMoves(opensWith: Quick.nextPassword)
+        case .emptied: device.server.vault(of: device.account) { $0.empty(at: 2) }
+        }
+        await gate.open()
+        _ = await unlocking.value
+        switch end {
+        case .done, .firstKey: await screen.shows(.joinDone)
+        case .offline: await screen.shows(.joinGoesOn)
+        case .emptied:
+            // It says why, and what the password is for
+            await screen.shows(.joinTitle, .joinUpgraded, StopReason.emptied.title)
+        case .anotherKey:
+            await screen.shows(.joinTitle, .joinAlmost)
+            try screen.type(Quick.nextPassword)
+            try await screen.presses(.carryOn)
+            await screen.shows(.joinDoneDiffers)
+        }
+        try await screen.presses(end == .emptied ? .later : .close)
+        #expect(app.account.dialogue == nil && app.account.joining == nil && app.account.joiningNow == nil)
+        #expect((app.account.topCard != nil) == (end == .emptied))
+    }
+
     @Test("Where this device has the account's key too, it can give the account its own password") func useOwn() async throws {
         let app = try await AccountApp(.inside(account: Quick.nextPassword))
         await app.account.look(password: Quick.password)

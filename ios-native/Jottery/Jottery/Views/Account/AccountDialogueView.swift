@@ -223,7 +223,8 @@ struct AccountPasswordView: View {
     /// Only to give the account this device's password, as it syncs already.
     let isIn: Bool
 
-    /// As it was when this opened: an answer changes what is needed while it is still being read.
+    /// As it was when this opened: an answer changes what is needed while it is still being read. Opened on a joining that
+    /// needed nothing yet, it is what that came to need.
     @State private var asked: AccountNeed.Asked?
     @State private var usesOwn: Bool
     @State private var password = ""
@@ -240,7 +241,7 @@ struct AccountPasswordView: View {
 
     /// The password was right, and the rest needs nobody, so this can be hidden.
     private var running: (progress: JoinView.Progress?, hasPaused: Bool)? {
-        if isBusy, case .running(let progress, let hasPaused) = account.joining { (progress, hasPaused) } else { nil }
+        if case .running(let progress, let hasPaused) = account.joining { (progress, hasPaused) } else { nil }
     }
 
     private var hasOwnKey: Bool { if case .password(let asked) = account.need { asked.hasOwnKey } else { false } }
@@ -270,8 +271,11 @@ struct AccountPasswordView: View {
             }
         }
         .task {
-            // It was shown again while it runs
+            // It was shown again while it runs, or began with the unlock
             if let going = account.joiningNow { await follow(going) }
+        }
+        .onChange(of: account.need) { _, need in
+            if asked == nil, case .password(let now) = need { asked = now }
         }
     }
 

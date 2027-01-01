@@ -454,13 +454,23 @@ final class SyncedAccount {
         if answer.isInNow { return .nothing }
         var asked = AccountNeed.Asked(why: why, isIn: answer.isIn, hasOwnKey: answer.hasOwnKey ?? (why == .own))
         if case .stopped(let stop, _, _) = answer { asked.trouble = StopReason(stop) }
+        if case .needsPassword = answer { asked.isAnother = true }
         return .password(asked)
     }
 
     private enum JoinStep: Sendable { case entered, pulled(Int, Int) }
 
-    /// Once the password was right, `joining` says how far it is.
+    /// Once the password was right, `joining` says how far it is. Its dialogue follows it, whoever began it.
     private func joinWatched(_ ask: @escaping @Sendable (SyncService, JoinWatch) async -> SealedJoinAnswer) async -> SealedJoinAnswer {
+        guard joiningNow == nil else { return await joinShown(ask) }
+        let running = Task { await joinShown(ask) }
+        let said = Task { Self.said(await running.value) }
+        joiningNow = said
+        defer { if joiningNow == said { joiningNow = nil } }
+        return await running.value
+    }
+
+    private func joinShown(_ ask: @escaping @Sendable (SyncService, JoinWatch) async -> SealedJoinAnswer) async -> SealedJoinAnswer {
         let begun = session
         var hasPaused = false
         let (steps, feed) = AsyncStream.makeStream(of: JoinStep.self)
