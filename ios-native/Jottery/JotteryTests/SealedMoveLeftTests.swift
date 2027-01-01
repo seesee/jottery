@@ -158,6 +158,32 @@ struct SealedMoveLeftTests {
         #expect(moved.history(id).contains("text \(ID(63)) at 1") && moved.items["note \(ID(63))"] == nil)
     }
 
+    /// The ids were worked out by the web client's `legacySource`, from these very contents.
+    @Test("A web client and this one make one copy of a note, not two") func aCopyHasTheIdThatWebGivesIt() async throws {
+        let device = try SealedDevice.toUpgrade { old in
+            let text = "# \"Kept\"\n\ttab \\ / é 🎉 \u{2028} \u{1} <b> ![f](attachment:my-file)"
+            let file = AttachmentRef(id: "my-file", filename: try ChangeVault.sealed("fi/le \"1\".txt"), mimeType: "text/plain", size: 6, data: "my-file")
+            let chain = [String(repeating: "a", count: 64)]
+            try old.plantNote(
+                "my-note", text, tags: ["wörk", "b\"c"], files: [file], created: "2026-03-01T09:00:00.000Z", modified: "2026-03-02T09:00:00+01:00", chain: chain,
+                { note in
+                    (note.syntaxLanguage, note.wordWrap, note.color) = ("markdown", true, "red")
+                }, pinned: true
+            )
+            try old.plantNote("bare", "", created: "2026-03-01T09:00:00Z", modified: "2026-03-01T09:00:00Z") { ($0.contentHash, $0.hashChain) = (nil, nil) }
+            try old.plantVersion(of: "my-note", 1, text, files: [file])
+            try old.plantVersion(of: "my-note", 1, text, key: "odd", files: [file])
+            old.plantFile("my-file", try OldAccount.blob("mine"))
+        }
+        let (outcome, _, copied) = await device.agreeing { await device.upgrades(agreed: $0, copying: true) }
+        let (kept, bare) = ("fdcab813-01a6-4abb-a5af-f74751d60e2d", "cfe54bef-6291-4e31-8775-ee4ae2ca8232")
+        #expect(outcome.said.hasPrefix("done: joined"), "\(outcome.said)")
+        #expect(copied == [kept, bare])
+        let account = try await device.opened()
+        #expect(account.items["note \(kept)"]?.blobs == ["39f571c7-b8bd-4b79-b903-08f10c7f27a8"])
+        #expect(account.items["version \(kept):1"] != nil && account.items["version f94e0937-fb70-4441-ac12-8bc9693cf0f6"] != nil)
+    }
+
     /// A move that got as far as making the copy.
     private static func halfway() async throws -> (device: SealedDevice, agreed: Set<MoveAgreement>, copy: String) {
         let device = try make()

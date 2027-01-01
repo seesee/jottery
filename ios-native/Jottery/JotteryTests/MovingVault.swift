@@ -219,10 +219,10 @@ extension MoveOutcome {
 extension ScriptedServer.Reply {
     /// The same, with some of what it says changed. Nil if it's a refusal.
     func saying(_ change: (inout [String: Any]) -> Void) -> Self? {
-        guard FakeSealedServer.isSuccess(self), case .status(let status, let text, let headers) = self,
-              var body = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return nil }
+        guard FakeSealedServer.isSuccess(self), case .parts(let status, let parts, let headers) = self,
+              var body = try? JSONSerialization.jsonObject(with: Data(parts.joined())) as? [String: Any] else { return nil }
         change(&body)
-        return (try? JSONSerialization.data(withJSONObject: body)).map { .status(status, String(decoding: $0, as: UTF8.self), headers: headers) }
+        return (try? JSONSerialization.data(withJSONObject: body)).map { .parts(status, [$0], headers: headers) }
     }
 }
 

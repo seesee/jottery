@@ -570,4 +570,28 @@ struct SealedJoinItemsTests {
         #expect(try other == nil || other?.text(Self.id) == "my text")
         #expect(try device.text(still) == nil && device.textOnServer(still) == "deleted")
     }
+
+    /// The unlock that empties the bin can come just as the joining is stored, and has then seen nothing of it.
+    @Test func emptyingTheBinWaitsForAJoiningThatBeginsJustThen() throws {
+        let device = try SealedDevice.before()
+        try device.old("my text", id: Self.id, SealedDevice.bins())
+        let (notes, purged) = (device.notes, OSAllocatedUnfairLock(initialState: Int?.none))
+        let (isUnderWay, isOver) = (DispatchSemaphore(value: 0), DispatchSemaphore(value: 0))
+        try device.write { db in
+            Thread.detachNewThread {
+                isUnderWay.signal()
+                purged.withLock { $0 = nil }
+                let count = try? notes.purgeOldDeletedNotes(olderThan: 0, key: SealedDevice.key)
+                purged.withLock { $0 = count }
+                isOver.signal()
+            }
+            isUnderWay.wait()
+            // A look before its transaction would be over by now. Without this the test would only notice less often
+            for _ in 0..<20_000 { sched_yield() }
+            try db.execute(sql: "INSERT INTO sealed_sync (id, sync_key, generation, key_id, joining) VALUES (1, '', 1, '', '{}')")
+        }
+        isOver.wait()
+        #expect(purged.withLock { $0 } == 0)
+        #expect(try device.deletion(Self.id) == nil)
+    }
 }

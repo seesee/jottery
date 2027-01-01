@@ -595,4 +595,62 @@ struct SealedMoveLineTests {
         _ = try await device.opened(with: Quick.nextPassword)
         #expect(try device.lockState() == "the same")
     }
+
+    enum Event: CaseIterable, Sendable { case none, lostReply, ownChange, ownChangeAndLostReply }
+
+    /// An upgrade with the password that another device gave the account, and a replacement with one that was chosen.
+    /// This vault's own is another, and that must never go over it, whatever this device has to send itself.
+    @Test("The account keeps the password that was named for it, whatever becomes of this vault's own", arguments: [true, false], Event.allCases)
+    func aNamedPasswordStaysTheAccounts(isUpgrade: Bool, _ event: Event) async throws {
+        let device = try isUpgrade ? SealedDevice.toUpgrade() : .toReplace()
+        device.changeOld { $0.lose("file \(ID(44))") }
+        if isUpgrade { try device.changeOld { $0.write(try device.oldKey(with: Quick.nextPassword)) } }
+        func runs() async -> MoveOutcome {
+            await isUpgrade ? device.upgrades(Quick.nextPassword) : device.replaces(with: Quick.nextPassword)
+        }
+        var own = Quick.password
+        if event == .ownChange || event == .ownChangeAndLostReply {
+            own = Quick.thirdPassword
+            device.once(before: \.isItems) { try device.changesPassword(to: Quick.thirdPassword); return nil }
+        }
+        if event == .lostReply || event == .ownChangeAndLostReply {
+            let isOver = OSAllocatedUnfairLock(initialState: false)
+            device.server.change {
+                let before = $0.before
+                $0.before = { isOver.withLock { $0 } ? .failure(.notConnectedToInternet) : before($0) }
+                $0.after = { request, reply in
+                    guard request.isCommit, Fake.isSuccess(reply) else { return nil }
+                    isOver.withLock { $0 = true }
+                    return .failure(.networkConnectionLost)
+                }
+            }
+            #expect(await runs().said == "stopped: offline, may be done")
+            device.isHonest()
+        }
+        #expect(await runs().said == "done: joined, password differs")
+        #expect(try device.lockState() == "changedElsewhere")
+
+        // Neither an unlock nor a sync sends this vault's over it
+        let vault = try await device.service.sealedVault()
+        let there = try #require(try await vault.readSituation().vault)
+        await #expect(throws: SealedDataError.wrongPassword) { _ = try await vault.openSyncKey(of: there, password: own) }
+        try await device.synced()
+        _ = try await device.opened(with: Quick.nextPassword)
+        #expect(try device.lockState() == "changedElsewhere")
+        #expect(device.count { $0.method == "PUT" && $0.step == "PUT v2/vault/key" } == 0)
+    }
+
+    /// The joined account has a later password of another device, and a replacement is under way.
+    @Test("What this device sent for one key isn't taken for what it sent for the other") func eachWrappingIsOfItsKey() async throws {
+        let device = try SealedDevice.toReplace()
+        try await device.stopsHalfway { await device.replaces() }
+        try device.changesPassword(to: Quick.nextPassword)
+        let (joined, pending) = (try device.read { try SyncRepository.owedKey(in: $0) }, try device.read { try SyncRepository.owedPendingKey(in: $0) })
+        let (ofJoined, ofPending) = (try #require(joined?.wrapped), try #require(pending?.wrapped))
+        let made = try device.read { try SyncRepository.madeKeys(in: $0) }
+        #expect(made.contains(ofJoined) && !made.contains(ofPending))
+        #expect(pending?.made.contains(ofPending) == true && pending?.made.contains(ofJoined) == false)
+        #expect(await device.replaces(Quick.nextPassword).said == "done: joined")
+        #expect(try device.lockState() == "the same")
+    }
 }
