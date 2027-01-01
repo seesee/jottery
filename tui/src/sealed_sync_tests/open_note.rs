@@ -6,7 +6,8 @@ use crossterm::event::{KeyCode, KeyEvent};
 use rust_i18n::t;
 use zeroize::Zeroizing;
 
-use super::device::{id, Account, Device};
+use super::device::{id, long_ago, Account, Device};
+use crate::change_tests::vault::token;
 use super::entries::connect;
 use crate::test_support::database_password;
 use crate::db::Database;
@@ -141,6 +142,31 @@ fn a_note_that_another_device_locks_or_archives_while_it_is_open_stays_as_it_arr
             assert_eq!(account.note(&id(1)).unwrap().content_hash, arrived.content_hash);
             assert_eq!(account.note(&new[0].id).unwrap().content, "Typed for an hour");
         }
+    }
+}
+
+/// The server has the same note with other dates and another chain, as version 1 leaves them. They're
+/// stored under the open note, and what is typed goes on from there.
+#[test]
+fn what_is_typed_goes_on_from_the_dates_and_chain_that_came_while_the_note_was_open() {
+    for typed in [None, Some("Typed for an hour")] {
+        let mut there = None;
+        let (account, device, _) = open_while(typed, |account| {
+            let mut body = account.note(&id(1)).unwrap();
+            (body.modified_at, body.created_at) = (long_ago(), long_ago());
+            body.hash_chain.push(token("other"));
+            account.put_note(body.clone());
+            there = Some(body);
+        });
+        let there = there.unwrap();
+        assert!(device.conflict(&id(1)).is_none());
+        press(&mut device.vault.borrow_mut().app, KeyCode::Char('q'));
+        device.sync();
+        assert!(device.conflict(&id(1)).is_none() && !device.is_unsent(&id(1)) && new_notes(&device).is_empty());
+        let now = account.note(&id(1)).unwrap();
+        assert_eq!((now.content.as_str(), now.created_at), (typed.unwrap_or("One"), there.created_at));
+        assert!(now.hash_chain.ends_with(&there.hash_chain), "{typed:?}");
+        assert_eq!((now.modified_at == there.modified_at, now.attachments.len()), (typed.is_none(), 1), "{typed:?}");
     }
 }
 
