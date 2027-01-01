@@ -402,10 +402,25 @@ impl Household {
         gone.allow_files(lost, FileGone::DeletedForGood);
     }
 
+    /// What a device has, but for the other side of a conflict from before it joins that the account's copy was
+    /// built on: that goes as it joins. Whoever built on it has it, in version 1 in a history that isn't sent
+    fn texts_to_stay(&self, home: &Home) -> BTreeSet<u32> {
+        if self.is_in_version_1() || home.has_joined() {
+            return home.texts();
+        }
+        let mut texts: BTreeSet<u32> = home.in_histories().into_iter().map(|(_, text)| text).collect();
+        for id in home.note_ids() {
+            let side = home.device.conflict(&id).and_then(|conflict| conflict.server_content_hash);
+            let is_built_on = side.is_some_and(|side| self.account().note(&id).is_some_and(|there| there.hash_chain.contains(&side)));
+            texts.extend(if is_built_on { numbers_in(&home.device.text(&id)) } else { home.texts_shown(&id) });
+        }
+        texts
+    }
+
     /// A device is lost, with what only it had. Another takes its place: with a backup of it, or
     /// of another, or with nothing.
     pub fn lose(self: &Rc<Self>, home: &Rc<Home>) {
-        let elsewhere = self.elsewhere(home, self.texts_there(), Home::texts);
+        let elsewhere = self.elsewhere(home, self.texts_there(), |other| self.texts_to_stay(other));
         let files_elsewhere = self.elsewhere(home, self.files_there(), Home::files);
         let histories_elsewhere = self.elsewhere(home, self.in_histories_there(), Home::in_histories);
         {
