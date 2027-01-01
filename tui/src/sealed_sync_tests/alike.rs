@@ -823,19 +823,28 @@ fn what_was_chosen_is_not_kept_if_it_is_there_anyway_or_was_known() {
 #[test]
 fn a_version_of_this_side_does_not_stand_for_the_other() {
     for by in [By::File, By::Text] {
-        for is_chosen in [true, false] {
+        for choice in [Some(Choice::Mine), Some(Choice::Servers), None] {
             let (old, token) = one_hash(by, true);
             old.device.versions().create_version(&old.device.note(&id(1)), long_ago(), VersionReason::Sync, &old.device.key).unwrap();
             old.device.conn().execute("UPDATE note_versions SET content_hash = ?1", [&token]).unwrap();
             old.device.edit(&id(1), "text 1, longer");
-            let world = joined(old, by, token);
-            if is_chosen {
-                world.device.settle(&id(1), Choice::Mine);
-            } else {
-                world.account.delete_there(&id(1));
+            let mut world = joined(old, by, token);
+            world.mine.attachments.clear();
+            let (is_theirs, about) = (matches!(choice, Some(Choice::Servers)), format!("{by:?}, {}", choice.is_some()));
+            match choice {
+                Some(choice) => world.device.settle(&id(1), choice),
+                None => drop(world.account.delete_there(&id(1))),
             }
             world.device.sync();
-            assert_eq!(world.kept_by(&world.device), 1, "{by:?}, {is_chosen}");
+            if is_theirs {
+                assert_eq!(world.kept_by(&world.device), 0, "{about}: it's the note itself");
+                world.goes_on_from_this_side(&world.account, "by another device");
+                world.device.sync();
+                world.is_mine("mine, by another device");
+            }
+            assert_eq!(world.kept_by(&world.device), 1, "{about}");
+            let texts = world.device.history_texts(&id(1));
+            assert!(texts.contains("text 1") && (!is_theirs || texts.contains("text 1, longer")), "{about}: {texts:?}");
         }
     }
 }
