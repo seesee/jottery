@@ -4,6 +4,7 @@
  * in a sealed one.
  */
 import { IDBFactory } from 'fake-indexeddb';
+import { addMessages, locale } from 'svelte-i18n';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeSealedServer } from '../../test/fakeSealedServer';
 import type { TestAccount } from '../../test/sealedAcceptance';
@@ -90,6 +91,8 @@ describe.each([
     for (const level of ['log', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation(() => {});
     vi.useFakeTimers({ toFake: ['Date'], now: START });
     key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+    addMessages('en-GB', {});
+    await locale.set('en-GB');
     settings.set({ ...DEFAULT_SETTINGS, syncEnabled: true });
     today = new FakeServer();
     const sealed = new FakeSealedServer();

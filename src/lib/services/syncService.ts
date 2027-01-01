@@ -573,7 +573,8 @@ class SyncService {
     const { stopped, retryAfterSeconds, hasPulled } = outcome;
     // All that there are, so one that is no longer missing goes
     if (outcome.lackingFiles) serverMissingAttachments.set(outcome.lackingFiles);
-    sealedProblems.set({ unverified: outcome.unverified, heldBack: outcome.heldBack, more: outcome.unverifiedMore + outcome.nameless });
+    const more = outcome.unverifiedMore + outcome.nameless;
+    sealedProblems.set({ unverified: outcome.unverified, heldBack: outcome.heldBack, ...(more > 0 && { more }) });
     reportLostNotes(outcome.lostByServer);
     if (outcome.heldDeletions > 0) {
       toast.error(get(_)('sync.massDeletionHeld', { values: { count: String(outcome.heldDeletions) } }));

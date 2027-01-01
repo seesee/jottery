@@ -196,14 +196,18 @@ describe('fetching one again', () => {
 });
 
 describe('vault health', () => {
-  it('shows what can\'t be verified among what the server sent and wasn\'t saved', async () => {
+  it('shows what can\'t be verified, and fetches it again from there', async () => {
     await spoiled();
     const panel = mount(VaultHealthPanel, { target: document.body });
     try {
       await vi.waitFor(() => {
         flushSync();
-        expect(document.querySelector('[data-testid="vault-health-rejected"]')?.textContent).toContain('sealed');
+        expect(document.querySelector('[data-testid="vault-health-unverified"]')).not.toBeNull();
       });
+      vault.server.requests = [];
+      document.querySelector<HTMLButtonElement>('[data-testid="vault-health-unverified"] li div button')!.click();
+      await vi.waitFor(() => expect(vault.server.requests).not.toEqual([]));
+      await vi.waitFor(() => { flushSync(); expect(document.querySelector('[role="status"]')?.textContent).not.toBe(''); });
     } finally {
       await unmount(panel);
     }
