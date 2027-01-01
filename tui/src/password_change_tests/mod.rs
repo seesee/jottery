@@ -502,7 +502,7 @@ fn an_error_of_the_disk_is_put_down_to_its_being_full_if_it_is() {
 #[test]
 fn the_free_space_of_a_large_disk_is_read_in_full() {
     let home = tempfile::tempdir().unwrap();
-    let said = std::process::Command::new("/bin/df").args(["-k", home.path().to_str().unwrap()]).output().unwrap();
+    let said = crate::child::command("/bin/df").args(["-k", home.path().to_str().unwrap()]).output().unwrap();
     let said = String::from_utf8(said.stdout).unwrap();
     let said: u64 = said.lines().nth(1).unwrap().split_whitespace().nth(3).unwrap().parse().unwrap();
     let read = crate::db::free_space(&home.path().join("test.db")).unwrap_or(0).max(crate::db::free_space(home.path()).unwrap()) / 1024;

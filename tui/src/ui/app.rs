@@ -782,7 +782,8 @@ impl App {
             self.note_lock = None;
         } else if let (None, Some(db)) = (&self.note_lock, &self.db) {
             let conn = db.connection();
-            if SealedSyncRepository::new(conn).user_id().is_ok_and(|user_id| user_id.is_some()) {
+            let sealed = SealedSyncRepository::new(conn);
+            if sealed.is_joined().unwrap_or(false) || sealed.user_id().is_ok_and(|user_id| user_id.is_some()) {
                 self.note_lock = while_a_note_is_open(conn);
             }
         }
