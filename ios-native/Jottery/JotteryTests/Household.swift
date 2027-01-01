@@ -120,12 +120,19 @@ final class Household: @unchecked Sendable {
 
     /// Whether somebody is at something: the life itself, or a hook while that waits.
     private struct Turn {
-        var isTaken = true
+        enum Holder { case life, hook(String) }
+
+        /// Nil while the life waits and no hook acts.
+        var holder: Holder? = .life
+        /// The person has stopped the move that runs. A server isn't done with a request by then that nobody waits for.
+        var hasStopped = false
         var overlaps: [String] = []
     }
-    private let turn = OSAllocatedUnfairLock(initialState: Turn())
+    private var turn = Turn()
+    /// Guards `turn`, and says when it's given away.
+    private let turns = NSCondition()
     /// What was about to happen while something else did. It makes a life worthless, whatever its end looks like.
-    var overlaps: [String] { turn.withLock { $0.overlaps } }
+    var overlaps: [String] { turns.withLock { turn.overlaps } }
 
     var server: FakeSealedServer { members[0].device.server }
     private var key: SymmetricKey { Self.key }
@@ -698,15 +705,28 @@ final class Household: @unchecked Sendable {
 
     // MARK: - One after another
 
-    private func takesTurn(_ what: String) -> Bool {
-        turn.withLock { turn in
-            if turn.isTaken { turn.overlaps.append(what) }
-            defer { turn.isTaken = true }
-            return !turn.isTaken
+    /// After a stop the move goes on to its end while the server still answers what it had asked, so their hooks wait for
+    /// each other. And a request can still start that was cancelled: once the life goes on, that one's hooks do nothing.
+    private func takesTurn(_ holder: Turn.Holder, isRequest: Bool = false) -> Bool {
+        turns.withLock {
+            while turn.hasStopped, case .hook = holder, case .hook? = turn.holder { turns.wait() }
+            guard let other = turn.holder else {
+                turn.holder = holder
+                return true
+            }
+            if isRequest, turn.hasStopped { return false }
+            turn.overlaps.append("\(holder), during \(other)")
+            return false
         }
     }
 
-    private func endsTurn() { turn.withLock { $0.isTaken = false } }
+    private func endsTurn(byStop: Bool = false) {
+        turns.withLock {
+            turn.holder = nil
+            turn.hasStopped = turn.hasStopped || byStop
+            turns.broadcast()
+        }
+    }
 
     /// Wait for something in which hooks act.
     private func lending<Outcome>(_ what: String, _ run: () async throws -> Outcome) async throws -> Outcome {
@@ -714,18 +734,18 @@ final class Household: @unchecked Sendable {
         let outcome: Result<Outcome, any Error>
         do { outcome = .success(try await run()) } catch { outcome = .failure(error) }
         await server.hasAnswered()
-        guard takesTurn("the life goes on after \(what)") else { throw Trouble("a hook still acts after \(what)") }
+        guard takesTurn(.life) else { throw Trouble("a hook still acts after \(what)") }
         return try outcome.get()
     }
 
     /// A hook, which does nothing if it isn't its turn. A stop of the move comes after everything else: what waits for
     /// this goes on then.
-    private func acting<Outcome>(_ what: String, _ act: () -> Outcome) -> Outcome? {
-        guard takesTurn(what) else { return nil }
+    private func acting<Outcome>(_ what: String, isRequest: Bool = false, _ act: () -> Outcome) -> Outcome? {
+        guard takesTurn(.hook(what), isRequest: isRequest) else { return nil }
         let outcome = act()
         let stopping = isToStop ? moving : nil
         isToStop = false
-        endsTurn()
+        endsTurn(byStop: stopping != nil)
         stopping?.cancel()
         return outcome
     }
@@ -768,7 +788,7 @@ final class Household: @unchecked Sendable {
 
     /// The sync has whoever types save, and is about to store something.
     private func saveUnsaved(_ member: Member) async {
-        guard takesTurn("text is saved") else { return }
+        guard takesTurn(.hook("text is saved")) else { return }
         defer { endsTurn() }
         guard !isActing else { return }
         isActing = true
@@ -811,13 +831,13 @@ final class Household: @unchecked Sendable {
     private func hooked<Outcome>(_ member: Member, _ run: () async throws -> Outcome) async throws -> Outcome {
         server.change { state in
             state.before = { [unowned self] request in
-                acting("before \(request.name)") {
+                acting("before \(request.name)", isRequest: true) {
                     if request.isCommit, !hasMoved { leavesVersionOne() }
                     return dropped(member)
                 } ?? nil
             }
             state.after = { [unowned self] request, reply in
-                acting("after \(request.name)") {
+                acting("after \(request.name)", isRequest: true) {
                     if request.isCommit, FakeSealedServer.isSuccess(reply) { isCommitted() }
                     return dropped(member)
                 } ?? nil
@@ -828,6 +848,7 @@ final class Household: @unchecked Sendable {
             state.typing = { [unowned self] in await saveUnsaved(member) }
         }
         removing = []
+        turns.withLock { turn.hasStopped = false }
         let outcome = try await run()
         server.change { ($0.before, $0.after) = ({ _ in nil }, { _, _ in nil }) }
         member.device.around.state.withLock { $0 = SealedDevice.Around.State() }
