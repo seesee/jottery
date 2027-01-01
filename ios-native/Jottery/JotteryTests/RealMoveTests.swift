@@ -6,7 +6,7 @@ import Testing
 @testable import Jottery
 
 /// The accounts of real servers that a script has made, in the file that the environment names
-/// (task-I4-real.check.ts of the plan). Each is used once.
+/// (task-I4-real.check.ts and task-I4-old.py of the plan). Each is used once.
 private actor RealAccounts {
     struct Account: Decodable, Sendable {
         let userId, clientId, apiKey, email, endpoint: String
@@ -17,8 +17,10 @@ private actor RealAccounts {
         let accountPassword: String
         let on, off, full: Server
         var pairs: [String: [[Account]]]
-        /// Those that the released web client has used, by the test that they are for, with three devices each.
+        /// Those that a released client has used, by what they are for, with two devices each.
         let used: [String: [Account]]
+        /// A file with what that client has of `phone`.
+        let had: String?
     }
 
     static let path = ProcessInfo.processInfo.environment["SEALED_MOVES"]
@@ -113,7 +115,7 @@ private struct RealMoveLab: MoveLab {
     }
 }
 
-/// The same cases as of the fake server, and whole moves of accounts that the released web client has made and used.
+/// The same cases as of the fake server, and whole moves of accounts that the released clients have made and used.
 @Suite(.enabled(if: RealAccounts.path != nil), .lettingGo, .serialized)
 struct RealMoveTests {
     /// Were a real server to answer otherwise than the fake one, the other tests of the move would prove nothing.
@@ -122,9 +124,9 @@ struct RealMoveTests {
     }
 
     /// All that a person has, and the history.
-    private struct Everything: Equatable {
+    private struct Everything: Equatable, Decodable {
         let notes, versions, searches: [String: String]
-        let files: [String: String]
+        let files: [String: String]?
     }
 
     private func everything(_ device: SealedDevice) async throws -> Everything {
@@ -159,13 +161,24 @@ struct RealMoveTests {
         }
     }
 
-    @Test("An account that the released app has used is moved with all it has, and then gets another key")
-    func aUsedAccountIsMovedWhole() async throws {
-        let all = try await devices("moved")
+    @Test("An account that the released app has used is moved with all it has, and then gets another key", arguments: ["moved", "phone"])
+    func aUsedAccountIsMovedWhole(_ use: String) async throws {
+        // Two scripts make them, one by the web client and one by the iPhone's
+        guard try await RealAccounts.shared.all().used[use] != nil else { return }
+        let all = try await devices(use)
         let (one, two) = (all[0], all[1])
         _ = try await one.service.sync()
         let before = try await everything(one)
-        #expect(before.notes.count == 134 && before.versions.count > 1 && before.searches.count == 1)
+        #expect(before.notes.count > 120 && before.versions.count > 1 && before.searches.count == 1 && before.files?.isEmpty == false)
+        if let had = try await RealAccounts.shared.all().had {
+            let theirs = try JSONDecoder().decode(Everything.self, from: Data(contentsOf: URL(fileURLWithPath: had)))
+            #expect(before.notes == theirs.notes && before.searches == theirs.searches)
+            // It keeps the present state of a note in the history too, which the server doesn't have
+            let isSame = theirs.versions.allSatisfy { key, text in
+                before.versions[key].map { $0 == text } ?? (theirs.notes[String(key.prefix(36))]?.hasPrefix(text) == true)
+            }
+            #expect(isSame && Set(before.versions.keys).isSubset(of: theirs.versions.keys))
+        }
         let mine = try one.note("from the iPhone", files: [one.file("its file")])
         #expect(await one.moves(MoveOptions(purpose: .upgrade, password: MadeUp.password)).said == "done: joined")
         let after = try await everything(one)

@@ -140,8 +140,9 @@ extension SealedMove {
         var version = version
         version.sent = false
         guard let held = try NoteVersionRecord.fetchOne(db, key: version.versionKey) else { return try version.insert(db) }
-        guard version.contentHash == nil || held.contentHash != version.contentHash, Date(iso8601: held.createdAt) != Date(iso8601: version.createdAt), let otherKey,
-              try !NoteVersionRecord.exists(db, key: otherKey) else { return }
+        let isSame = version.contentHash != nil && held.contentHash == version.contentHash
+            || Date(iso8601: held.createdAt) == Date(iso8601: version.createdAt)
+        guard !isSame, let otherKey, try !NoteVersionRecord.exists(db, key: otherKey) else { return }
         version.versionKey = otherKey
         try version.insert(db)
     }
