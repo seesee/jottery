@@ -784,7 +784,7 @@ final class Household: @unchecked Sendable {
         guard takesTurn(.hook(what), isRequest: isRequest) else { return nil }
         watch { try copiesAreKept(during: what) }
         let outcome = act()
-        watch { try lookAtCopies() }
+        watch { if let mover { try lookAtCopies(of: mover) } }
         let stopping = isToStop ? moving : nil
         isToStop = false
         endsTurn(byStop: stopping != nil)
@@ -838,7 +838,7 @@ final class Household: @unchecked Sendable {
         isActing = true
         defer { isActing = false }
         watch { try copiesAreKept(during: "text is saved") }
-        defer { watch { try lookAtCopies() } }
+        defer { watch { if let mover { try lookAtCopies(of: mover) } } }
         do {
             if try !save(member) { try await saveInNewNote(member) }
             guard line == .busy else { return }
@@ -1034,8 +1034,8 @@ final class Household: @unchecked Sendable {
             let purpose: MoveOptions.Purpose = life == .upgraded ? .upgrade : .replaceKey(newPassword: nil)
             let (password, device) = (password, member.device)
             (mover, copied) = (member, 0)
-            // Between two moves somebody can have typed in one
-            try lookAtCopies()
+            // Between two moves somebody can have typed in one, on any device
+            if !odds.isEmpty { try members.forEach(lookAtCopies) }
             let task = Task {
                 await device.agreeing { agreed in
                     await service.runMove(MoveOptions(purpose: purpose, password: password, takeOver: true, agreed: agreed, copyNotes: true))
@@ -1169,11 +1169,10 @@ final class Household: @unchecked Sendable {
     }
 
     /// Once somebody has done something, or nothing.
-    private func lookAtCopies() throws {
-        guard let mover else { return }
-        let now = try inCopies(of: mover)
-        for (id, had) in inCopies[mover.name] ?? [:] { givenUpStates.formUnion(had.states.subtracting(now[id]?.states ?? [])) }
-        inCopies[mover.name] = now
+    private func lookAtCopies(of member: Member) throws {
+        let now = try inCopies(of: member)
+        for (id, had) in inCopies[member.name] ?? [:] { givenUpStates.formUnion(had.states.subtracting(now[id]?.states ?? [])) }
+        inCopies[member.name] = now
     }
 
     /// As the account moves: whoever moves it has the last state of each in a copy, with its file if the server had that. It all
