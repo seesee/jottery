@@ -555,7 +555,7 @@ impl<'a> Source<'a> {
         let mut version = self.open_version(entry).ok()?;
         let other_key = id_from(key, "version", &format!("{to}\n{}", item.name.id));
         let number = item.name.id.strip_prefix(&format!("{}:", version.note_id))
-            .filter(|number| (1..=15).contains(&number.len()) && number.bytes().all(|byte| byte.is_ascii_digit()));
+            .filter(|number| (1..=15).contains(&number.len()) && number.chars().all(|digit| digit.is_ascii_digit()));
         version.version_key = number.map_or_else(|| other_key.clone(), |number| format!("{to}:{number}"));
         version.note_id = to.to_string();
         let files = self.copy_files(key, &mut version.content, &mut version.attachments);

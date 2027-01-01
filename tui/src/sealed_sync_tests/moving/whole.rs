@@ -329,6 +329,6 @@ pub fn measured(on_server: &TestAccount, notes: u32, files: u32) {
 /// What this program has now, in KiB
 fn memory() -> u64 {
     let pid = std::process::id().to_string();
-    let said = std::process::Command::new("ps").args(["-o", "rss=", "-p", &pid]).output().unwrap();
+    let said = crate::child::command("ps").args(["-o", "rss=", "-p", &pid]).output().unwrap();
     String::from_utf8(said.stdout).unwrap().trim().parse().unwrap()
 }
