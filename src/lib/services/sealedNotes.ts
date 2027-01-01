@@ -136,9 +136,13 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
     if (local.state === 'live' && note && local.token === remote.token) {
       if (remote.state === 'gone') return undefined;
       if (isWaiting) {
-        // The server took this side, so the other one is over.
+        // The server took this side, so the other one is over. But if that has the same token, it proves
+        // nothing: version 1 changed no hash for the bin, a pin, a lock or the archive
+        const isOneToken = conflict?.serverContentHash === local.token;
+        const mine = isOneToken ? await ownBody(run, note) : undefined;
+        if (isOneToken && !(mine && body.type === 'note' && isSameNote(mine, body))) return undefined;
         // With both sides the same, the editor holds text that it is about to save over this one
-        const replaced = conflict?.serverContentHash === local.token
+        const replaced = isOneToken
           ? await serverCopyForHistory(note, conflict, requireMasterKey(), true)
           : await lostSide(held, remote.chain);
         return {
