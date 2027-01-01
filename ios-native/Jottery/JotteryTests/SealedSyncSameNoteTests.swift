@@ -168,6 +168,14 @@ import Testing
     }
 
     /// The exception through the store: each case is held, met by the server's, and looked at.
+    @Test("A conflict ends, or goes on, otherwise than on the other clients", arguments: PullRulesFixture.openConflict)
+    func endsAConflictAsTheFixtureDoes(_ item: PullRulesFixture.OpenConflict) throws {
+        let (own, theirs) = try item.bodies()
+        let server = try #require(item.remote.token)
+        #expect(item.local.token == server)
+        #expect(PullRules.isConflictOver(otherSide: item.otherSide, server: server, isSameNote: PullRules.isSameNote(own, theirs)) == item.isOver)
+    }
+
     @Test("The same note is judged otherwise than on the other clients", arguments: PullRulesFixture.sameNote)
     func asTheFixtureHasIt(_ item: PullRulesFixture.SameNote) async throws {
         let (own, theirs) = try item.bodies()

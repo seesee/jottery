@@ -8,9 +8,10 @@ import Testing
 enum PullRulesFixture {
     struct File: Decodable {
         let cases, casesWhileJoining: [Case]
-        /// What both sides of `casesOfSameNote` are, but for what each says.
+        /// What both sides of `casesOfSameNote` and `casesOfOpenConflict` are, but for what each says.
         let sameNote: [String: JSONValue]
         let casesOfSameNote: [SameNote]
+        let casesOfOpenConflict: [OpenConflict]
     }
 
     struct Case: Decodable, Sendable, CustomTestStringConvertible {
@@ -21,34 +22,25 @@ enum PullRulesFixture {
         var testDescription: String { name }
     }
 
+    /// What becomes of a conflict as the server's item comes under the token that this device's side has.
+    struct OpenConflict: Decodable, Sendable, CustomTestStringConvertible, TwoNotes {
+        let name: String
+        let local: LocalItem
+        let otherSide: String
+        let remote: RemoteItem
+        let differs: [String: [JSONValue]]
+        let isOver: Bool
+        var testDescription: String { name }
+    }
+
     /// The one exception to row 19.
-    struct SameNote: Decodable, Sendable, CustomTestStringConvertible {
+    struct SameNote: Decodable, Sendable, CustomTestStringConvertible, TwoNotes {
         let name: String
         let local: LocalItem
         let remote: RemoteItem
-        /// Each with what this device has, and then what the server has. Null is none.
         let differs: [String: [JSONValue]]
         let action: PullAction
         var testDescription: String { name }
-
-        /// Both as this client reads them.
-        func bodies() throws -> (own: NoteBody, theirs: NoteBody) {
-            let (note, keys) = (try load().sameNote, ChangeVault.syncKeys)
-            func body(_ side: Int, _ chain: [String]) throws -> NoteBody {
-                let tokens = chain.map(SealedDevice.hash)
-                var fields = note.merging(differs.mapValues { $0[side] }) { $1 }
-                fields["contentHash"] = .string(tokens[0])
-                fields["parentHash"] = tokens.dropFirst().first.map(JSONValue.string) ?? .null
-                fields["hashChain"] = .array(tokens.map(JSONValue.string))
-                guard case .string(let id)? = note["id"] else { throw CocoaError(.coderInvalidValue) }
-                let item = BodyItem(kind: .note, id: id, rev: try keys.revisionId(.note, id: id, token: tokens[0]))
-                guard case .note(let body) = try SealedBody.read(item, JSONEncoder().encode(JSONValue.object(fields)), keys: keys) else {
-                    throw CocoaError(.coderInvalidValue)
-                }
-                return body
-            }
-            return (try body(0, local.chain), try body(1, remote.chain))
-        }
     }
 
     /// Throws if the fixture can't be read, or holds a state or action unknown
@@ -67,6 +59,36 @@ enum PullRulesFixture {
     static let cases: [Case] = (try? load())?.cases ?? []
     static let whileJoining: [Case] = (try? load())?.casesWhileJoining ?? []
     static let sameNote: [SameNote] = (try? load())?.casesOfSameNote ?? []
+    static let openConflict: [OpenConflict] = (try? load())?.casesOfOpenConflict ?? []
+}
+
+/// A case with a note on either side.
+protocol TwoNotes {
+    var local: LocalItem { get }
+    var remote: RemoteItem { get }
+    /// Each with what this device has, and then what the server has. Null is none.
+    var differs: [String: [JSONValue]] { get }
+}
+
+extension TwoNotes {
+    /// Both as this client reads them.
+    func bodies() throws -> (own: NoteBody, theirs: NoteBody) {
+        let (note, keys) = (try PullRulesFixture.load().sameNote, ChangeVault.syncKeys)
+        func body(_ side: Int, _ chain: [String]) throws -> NoteBody {
+            let tokens = chain.map(SealedDevice.hash)
+            var fields = note.merging(differs.mapValues { $0[side] }) { $1 }
+            fields["contentHash"] = .string(tokens[0])
+            fields["parentHash"] = tokens.dropFirst().first.map(JSONValue.string) ?? .null
+            fields["hashChain"] = .array(tokens.map(JSONValue.string))
+            guard case .string(let id)? = note["id"] else { throw CocoaError(.coderInvalidValue) }
+            let item = BodyItem(kind: .note, id: id, rev: try keys.revisionId(.note, id: id, token: tokens[0]))
+            guard case .note(let body) = try SealedBody.read(item, JSONEncoder().encode(JSONValue.object(fields)), keys: keys) else {
+                throw CocoaError(.coderInvalidValue)
+            }
+            return body
+        }
+        return (try body(0, local.chain), try body(1, remote.chain))
+    }
 }
 
 @Suite struct PullRulesFixtureTests {
@@ -91,6 +113,7 @@ enum PullRulesFixture {
     @Test func theFixtureLoads() throws {
         let file = try PullRulesFixture.load()
         #expect(!file.casesWhileJoining.isEmpty)
+        #expect(Set(file.casesOfOpenConflict.map(\.isOver)) == [true, false])
         #expect(Set(file.casesOfSameNote.map(\.action)) == [.take, .conflict])
     }
 

@@ -1,5 +1,5 @@
 {
-  "description": "What a client does with one pulled item, given what the device holds. Run by the web client (src/lib/services/pullRules.test.ts), the TUI (tui/src/pull_rules.rs) and iOS (JotteryTests/PullRulesFixtureTests.swift). Edited by hand. No released client uses these rules yet. local is what the device holds: state 'none' (no such item), 'live' (held, the bin included) or 'deleted' (this device deleted it for good). remote is the pulled item: 'live', 'gone' (a deletion), 'unverified' (it did not open or validate) or 'absent' (a complete pull, made when joining, did not bring it). token names a revision, and chain lists revisions newest first and starts with the item's own token. The values here are short stand-ins, not real hashes. A live item from before tokens has a token of null and an empty chain: null never equals, and is never in, anything. A deleted item always has a token: a deletion waiting from before the upgrade has none, so joining settles it by date and never passes it here. unsent: the device has something of this item that no server has accepted. That includes an item never accepted at all, and the local side of a conflict that is not settled yet, whatever the client's own 'needs sync' flag says. Restoring a backup does not by itself make anything unsent, but a note the backup records as unsent stays so. onlyBinned: the note is in the bin, and putting it there is the only unsent change. False for a note never accepted or in conflict, and for one taken out of the bin, which is an edit. An 'unsent edit' is unsent and not onlyBinned. deletedElsewhere: this device carried out another device's deletion but still holds the note, in the bin. Its token and chain are then the deletion's. It stays when the user restores or edits the note, as the server still has the deletion, and is cleared once a server has accepted that change, or a live revision is taken. Such a note is never pushed without an unsent edit. Two cases, in rows 8 and 15, have only a binning unsent on one. They are defensive: carrying out the deletion cleared the flags, and to bin the note again the user must first restore it. When joining, every unsent note has been given a new token on top of its chain before it is compared, so an equal token with something unsent means a push whose reply was lost. action is one of: 'ignore', nothing to do; 'report', keep the local copy and tell the user; 'take', store the server's copy; 'push', keep the local copy and mark it unsent (one without a token is first given the legacy token of the design, made from its id and date, so that two devices holding the same old note agree); 'conflict', the two have diverged and the conflict is settled as the client settles one; 'delete', carry out the deletion by the client's own rules (this leaves nothing unsent on a note that is still held: unsent and onlyBinned become false, deletedElsewhere becomes true, and its token and chain become the deletion's); 'rebase', put the unsent edit on top of the deletion, so the note stays, then push it; 'resendDeletion', keep the item deleted and send this device's deletion again. Row 10 applies at any time, not only when joining. One token is one state, so later it normally changes nothing. If the contents differ all the same, the server's are stored, and a note's own text goes into its history under a new token. The rules are tried in order and the first matching row wins; each case is named after its row. 'L in R' means the local token is in the remote chain, 'R in L' that the remote token is in the local chain. The cases in casesWhileJoining have the same form, and are of a device that joins: only there does row 15 differ. ROW 19 HAS ONE EXCEPTION, for notes: if the two sides differ in nothing but dates and chain, the server's is taken and nobody is asked. Two devices can have made the same of a note, as with the copies that each makes of one in a move. The cases in casesOfSameNote have local and remote as the others, all of row 19, and the two notes beside them: both are the body in sameNote, as sealed-body-fixture.json reads it, but for the fields in differs, each with what this device has and then what the server has, where null is none. Compared are all the fields of a body, those a client doesn't know included, except createdAt, modifiedAt, archivedAt, lockedAt, deletedAt, version (how often it was changed), contentHash, parentHash and hashChain. A note that no body can hold is like no other. The note then counts as synced, but what only this device has still goes up: the steps of its history, and the note's files, also one that the server was known to have, as it removes a file that nothing named for seven days and names a missing one only to whoever pushes the note. None of its files is removed here before. A client that doesn't run one of these lists yet passes it over.",
+  "description": "What a client does with one pulled item, given what the device holds. Run by the web client (src/lib/services/pullRules.test.ts), the TUI (tui/src/pull_rules.rs) and iOS (JotteryTests/PullRulesFixtureTests.swift). Edited by hand. No released client uses these rules yet. local is what the device holds: state 'none' (no such item), 'live' (held, the bin included) or 'deleted' (this device deleted it for good). remote is the pulled item: 'live', 'gone' (a deletion), 'unverified' (it did not open or validate) or 'absent' (a complete pull, made when joining, did not bring it). token names a revision, and chain lists revisions newest first and starts with the item's own token. The values here are short stand-ins, not real hashes. A live item from before tokens has a token of null and an empty chain: null never equals, and is never in, anything. A deleted item always has a token: a deletion waiting from before the upgrade has none, so joining settles it by date and never passes it here. unsent: the device has something of this item that no server has accepted. That includes an item never accepted at all, and the local side of a conflict that is not settled yet, whatever the client's own 'needs sync' flag says. Restoring a backup does not by itself make anything unsent, but a note the backup records as unsent stays so. onlyBinned: the note is in the bin, and putting it there is the only unsent change. False for a note never accepted or in conflict, and for one taken out of the bin, which is an edit. An 'unsent edit' is unsent and not onlyBinned. deletedElsewhere: this device carried out another device's deletion but still holds the note, in the bin. Its token and chain are then the deletion's. It stays when the user restores or edits the note, as the server still has the deletion, and is cleared once a server has accepted that change, or a live revision is taken. Such a note is never pushed without an unsent edit. Two cases, in rows 8 and 15, have only a binning unsent on one. They are defensive: carrying out the deletion cleared the flags, and to bin the note again the user must first restore it. When joining, every unsent note has been given a new token on top of its chain before it is compared, so an equal token with something unsent means a push whose reply was lost. action is one of: 'ignore', nothing to do; 'report', keep the local copy and tell the user; 'take', store the server's copy; 'push', keep the local copy and mark it unsent (one without a token is first given the legacy token of the design, made from its id and date, so that two devices holding the same old note agree); 'conflict', the two have diverged and the conflict is settled as the client settles one; 'delete', carry out the deletion by the client's own rules (this leaves nothing unsent on a note that is still held: unsent and onlyBinned become false, deletedElsewhere becomes true, and its token and chain become the deletion's); 'rebase', put the unsent edit on top of the deletion, so the note stays, then push it; 'resendDeletion', keep the item deleted and send this device's deletion again. Row 10 applies at any time, not only when joining. One token is one state, so later it normally changes nothing. If the contents differ all the same, the server's are stored, and a note's own text goes into its history under a new token. The rules are tried in order and the first matching row wins; each case is named after its row. 'L in R' means the local token is in the remote chain, 'R in L' that the remote token is in the local chain. The cases in casesWhileJoining have the same form, and are of a device that joins: only there does row 15 differ. ROW 19 HAS ONE EXCEPTION, for notes: if the two sides differ in nothing but dates and chain, the server's is taken and nobody is asked. Two devices can have made the same of a note, as with the copies that each makes of one in a move. The cases in casesOfSameNote have local and remote as the others, all of row 19, and the two notes beside them: both are the body in sameNote, as sealed-body-fixture.json reads it, but for the fields in differs, each with what this device has and then what the server has, where null is none. Compared are all the fields of a body, those a client doesn't know included, except createdAt, modifiedAt, archivedAt, lockedAt, deletedAt, version (how often it was changed), contentHash, parentHash and hashChain. A note that no body can hold is like no other. The note then counts as synced, but what only this device has still goes up: the steps of its history, and the note's files, also one that the server was known to have, as it removes a file that nothing named for seven days and names a missing one only to whoever pushes the note. None of its files is removed here before. A CONFLICT THAT WAITS for the person can meet the server's item again under the token that this device's own side has, after a complete pull or if the app was closed between two steps. That is row 11, and the cases in casesOfOpenConflict say what becomes of the conflict: isOver true, it ends, or false, it goes on waiting and nobody's side is changed. local and remote are as in the others, otherSide is the token of the conflict's other side, and the two notes are made from sameNote and differs as in casesOfSameNote: first this device's, then the server's. The conflict's other side is the server's note if it has that token. If it has another token, the server took this device's side, and the conflict is over. If it has this very token, the token proves nothing, as version 1 changed no hash for the bin, a pin, a lock or the archive: the conflict is over only if the two are the same note by the comparison of casesOfSameNote. A client that doesn't run one of these lists yet passes it over.",
   "rules": [
     "1: remote unverified: report.",
     "2: local none, remote absent or gone: ignore.",
@@ -733,6 +733,72 @@
       "remote": { "state": "live", "token": "t3", "chain": ["t3", "t1"] },
       "differs": { "reminder": ["2027-01-01", null] },
       "action": "conflict"
+    }
+  ],
+  "casesOfOpenConflict": [
+    {
+      "name": "the server has it in the bin, under the token that both sides have",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "otherSide": "t2",
+      "remote": { "state": "live", "token": "t2", "chain": ["t2", "t1"] },
+      "differs": { "deleted": [false, true], "deletedAt": [null, "2026-12-19T10:00:00.000Z"] },
+      "isOver": false
+    },
+    {
+      "name": "only this device has it in the bin",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "otherSide": "t2",
+      "remote": { "state": "live", "token": "t2", "chain": ["t2", "t1"] },
+      "differs": { "deleted": [true, false], "deletedAt": ["2026-12-19T10:00:00.000Z", null] },
+      "isOver": false
+    },
+    {
+      "name": "the server has it pinned",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "otherSide": "t2",
+      "remote": { "state": "live", "token": "t2", "chain": ["t2", "t1"] },
+      "differs": { "pinned": [false, true] },
+      "isOver": false
+    },
+    {
+      "name": "the server has it locked",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "otherSide": "t2",
+      "remote": { "state": "live", "token": "t2", "chain": ["t2", "t1"] },
+      "differs": { "locked": [false, true], "lockedAt": [null, "2026-12-19T10:00:00.000Z"] },
+      "isOver": false
+    },
+    {
+      "name": "the server has it archived",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "otherSide": "t2",
+      "remote": { "state": "live", "token": "t2", "chain": ["t2", "t1"] },
+      "differs": { "archived": [false, true], "archivedAt": [null, "2026-12-19T10:00:00.000Z"] },
+      "isOver": false
+    },
+    {
+      "name": "the two sides don't differ",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "otherSide": "t2",
+      "remote": { "state": "live", "token": "t2", "chain": ["t2", "t1"] },
+      "differs": {},
+      "isOver": true
+    },
+    {
+      "name": "the two sides differ only in dates",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "otherSide": "t2",
+      "remote": { "state": "live", "token": "t2", "chain": ["t2", "t1"] },
+      "differs": { "modifiedAt": ["2026-12-20T10:00:00.000Z", "2026-12-21T10:00:00.000Z"] },
+      "isOver": true
+    },
+    {
+      "name": "the other side has another token, so the server took this device's",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "otherSide": "t3",
+      "remote": { "state": "live", "token": "t2", "chain": ["t2", "t1"] },
+      "differs": {},
+      "isOver": true
     }
   ]
 }

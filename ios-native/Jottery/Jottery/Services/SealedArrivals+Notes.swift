@@ -16,14 +16,13 @@ extension SealedArrivals {
             note, isUnsent: note != nil && NoteRepository.isUnsent(id: id, in: db), isWaiting: isWaiting, deletion: deletion
         )
 
-        // The server has taken this side of a conflict, so the other one is over. Not if the other one has the very same token,
-        // as version 1 gave a note no new one for the bin, a pin, a lock or the archive: then it was only sent again
+        // The server has taken this side of a conflict, or only sends the other one again
         var isSameAgain = false
         if isWaiting, let note, local.token == remote.token, case .live = remote {
             let other = try ConflictRepository.shown(noteId: id, key: key, in: db)?.serverContentHash
-            guard other == remote.token else { return try end(conflict, over: note, local, remote) }
-            guard isSameNote(note, body) else { return }
-            isSameAgain = true
+            isSameAgain = other == remote.token && isSameNote(note, body)
+            guard PullRules.isConflictOver(otherSide: other, server: remote.token, isSameNote: isSameAgain) else { return }
+            if !isSameAgain { return try end(conflict, over: note, local, remote) }
         }
 
         let decided = PullRules.decide(local: local, remote: remote, isJoining: isJoining)
