@@ -43,6 +43,13 @@ npx playwright test --headed
 
 The suite starts the web client's dev server on 5173 and the dashboard's on 5174 itself (move them with `E2E_WEB_PORT` and `E2E_ADMIN_PORT`). It needs no sync server: the specs that sync mock the server's responses. CI runs Chromium only, split over six jobs (`--shard`); set `FULL_MATRIX=1` locally to add Firefox and WebKit.
 
+`e2e/sealed-sync.spec.ts` is the exception: it upgrades an account, joins it from a second browser, replaces its key and empties it against a real sync server, which it starts itself on a free port with a database of its own. It is skipped unless `E2E_SYNC_SERVER` names the server's binary, so CI doesn't run it yet:
+
+```bash
+(cd server && SQLX_OFFLINE=true cargo build)
+E2E_SYNC_SERVER=server/target/debug/jottery-server npx playwright test e2e/sealed-sync.spec.ts
+```
+
 `drawing.spec.ts` draws with the mouse and checks what is stored (ids, strokes, history), not pixels.
 
 **Known limitation.** fake-indexeddb can't query an index on a boolean, so one test in `noteRepository.test.ts` (`getNotesNeedingSync()`) is skipped. Real IndexedDB works.
