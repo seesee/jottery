@@ -318,6 +318,8 @@ it('a second tap on the button of a notice doesn\'t close what it opened', async
   expect(dialog()).not.toBeNull();
   tapBeside();
   await isClosed();
+  // That is the answer "Later", which is stored behind the closed dialogue
+  await vi.waitFor(() => expect(get(syncAccount.accountNeed)).toMatchObject({ kind: 'upgrade', isNew: false }));
 });
 
 it.each([

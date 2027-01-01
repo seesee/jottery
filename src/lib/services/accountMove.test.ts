@@ -502,4 +502,5 @@ it('the first sync of a device of version 1 waits until the account was looked a
   const answer = hold(joined, ({ path }) => path === '/api/v2/vault');
   await seeToAccount();
   answer.go();
+  await lookAtAccount(); // in line behind the look that nobody waited for
 });
