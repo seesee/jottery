@@ -62,6 +62,7 @@ struct Prepared {
     hash_chain: Option<String>,
     accepted_token: Option<String>,
     is_unsent: bool,
+    twofold_token: Option<String>,
 }
 
 fn real(token: Option<&str>) -> Option<&str> {
@@ -95,6 +96,7 @@ impl OldRow {
                 // The pull says which the server has
                 accepted_token: None,
                 is_unsent: false,
+                twofold_token: None,
             });
         }
         // Nobody has one under a token that can't be made, so that is as unsent as any other
@@ -116,6 +118,7 @@ impl OldRow {
                 hash_chain: Some(serde_json::to_string(&revision.hash_chain)?),
                 accepted_token: None,
                 is_unsent: true,
+                twofold_token: self.other_side.as_ref().and_then(|theirs| theirs.first().cloned()),
             });
         }
         Ok(Prepared {
@@ -124,6 +127,7 @@ impl OldRow {
             hash_chain: Some(serde_json::to_string(&revision.hash_chain)?),
             accepted_token: real(self.accepted_token.as_deref()).map(str::to_string),
             is_unsent: true,
+            twofold_token: None,
         })
     }
 }
@@ -177,8 +181,8 @@ impl SealedSyncRepository<'_> {
         ))?;
         let mut update = self.conn.prepare(
             "UPDATE notes SET content_hash = ?1, parent_hash = ?2, hash_chain = ?3, accepted_token = ?4,
-                needs_sync = ?5, only_binned = ?6, lost_hash = NULL
-             WHERE id = ?7",
+                needs_sync = ?5, only_binned = ?6, lost_hash = NULL, twofold_token = COALESCE(?7, twofold_token)
+             WHERE id = ?8",
         )?;
         let conflicts = SyncRepository::new(self.conn);
         let in_conflict: HashSet<String> = conflicts.get_conflict_note_ids()?.into_iter().collect();
@@ -189,7 +193,7 @@ impl SealedSyncRepository<'_> {
             let prepared = row.prepared(ItemKind::Note, keys)?;
             update.execute(params![
                 prepared.content_hash, prepared.parent_hash, prepared.hash_chain, prepared.accepted_token,
-                prepared.is_unsent, row.is_only_binned, row.id,
+                prepared.is_unsent, row.is_only_binned, prepared.twofold_token, row.id,
             ])?;
         }
         Ok(())

@@ -217,14 +217,16 @@ impl Meeting<'_, '_> {
 
     /// The other side of a conflict that is about to be replaced, or to end without anybody being
     /// asked, goes into the note's history. It needn't if the server's copy was built on it:
-    /// another device then knew it. With the very token of that copy it is the same state, or one that version 1
-    /// gave the same token: what `body`, the copy, says tells which.
+    /// another device then knew it. But if its token stood for two states, that device can have known the
+    /// other one. Such a side is kept unless the note, `body` (the server's copy) or the history has its contents.
     fn keep_lost_side(&mut self, body: Option<&NoteBody>) -> Result<()> {
         let Some(conflict) = &self.held.conflict else {
             return Ok(());
         };
-        let has_its_token = conflict.server_content_hash.as_ref() == Some(&self.token);
-        if !has_its_token && conflict.server_content_hash.as_ref().is_some_and(|hash| self.chain.contains(hash)) {
+        let token = conflict.server_content_hash.as_ref().filter(|token| !token.is_empty());
+        // With the copy's own token it's the same state, or this is the second one
+        let is_twofold = token.is_some_and(|token| *token == self.token || self.held.twofold_token.as_ref() == Some(token));
+        if !is_twofold && token.is_some_and(|token| self.chain.contains(token)) {
             return Ok(());
         }
         let side = match servers_side(&self.run.crypto, self.run.key, conflict) {
@@ -240,16 +242,17 @@ impl Meeting<'_, '_> {
             }
         };
         let mut state = state_of_servers_side(conflict, side);
-        if has_its_token {
-            let is_same = body.is_some_and(|body| {
-                let mut copy = note_from(body, None, self.run.now());
-                copy.set_syntax_name(body.syntax_language.as_deref().unwrap_or("markdown")); // As a conflict's side is read
-                repository::has_same_contents(&state, &copy)
-            });
-            if is_same {
+        if is_twofold {
+            let says_the_same = |note: &Note| {
+                let mut note = note.clone();
+                note.set_syntax_name(&note.syntax_name()); // As a conflict's side is read
+                repository::has_same_contents(&state, &note)
+            };
+            let copy = body.map(|body| note_from(body, None, self.run.now()));
+            if self.held.note.iter().chain(&copy).any(says_the_same) {
                 return Ok(());
             }
-            // Who looks for that token is to find the copy
+            // Who looks for that token is to find the one that the server has
             (state.content_hash, state.parent_hash) = (Some(new_token()), None);
         }
         let is_kept = self.run.versions().keep_state(&state, self.run.now(), self.run.key)?;
@@ -369,7 +372,7 @@ impl Meeting<'_, '_> {
         let Some(revision) = beside(&self.held.chain, &self.chain, &new_token()) else {
             return Ok(());
         };
-        self.run.notes().put_beside(self.id, &revision)?;
+        self.run.notes().put_beside(self.id, &revision, &self.token)?;
         (self.held.token, self.held.chain, self.held.accepted) = (revision.content_hash, revision.hash_chain, None);
         Ok(())
     }

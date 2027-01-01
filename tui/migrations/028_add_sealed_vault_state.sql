@@ -42,6 +42,11 @@ ALTER TABLE saved_searches ADD COLUMN missing_hash TEXT;
 -- the note before it's there again, its user is told that the server lost it.
 ALTER TABLE notes ADD COLUMN lost_hash TEXT;
 
+-- twofold_token: the other side's token of a conflict, if this side got a new one because of it. Version 1
+-- had given two states that one, so a server whose chain has it needn't know the other side's. It stays
+-- with the note, as joining ends such a conflict and raises it again.
+ALTER TABLE notes ADD COLUMN twofold_token TEXT;
+
 -- What is known of each account, by its user id, whether or not this device is connected to it
 -- now. It stays when the device leaves, and is in no backup. generation: the highest that this
 -- device ever opened or wrote a key for, so that a server put back to before it is noticed, or 1

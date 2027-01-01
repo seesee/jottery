@@ -58,6 +58,8 @@ pub struct HeldNote {
     pub is_in_conflict: bool,
     /// The conflict's other side, if it can be read
     pub conflict: Option<ConflictData>,
+    /// The token that two states had, for which this note once got a new one
+    pub twofold_token: Option<String>,
     /// Only without a row: one that is left over from before the note came back means nothing
     pub deletion: Option<StoredDeletion>,
 }
@@ -176,6 +178,7 @@ impl NoteRepository<'_> {
             waiting_deletion: self.waiting_deletion(id)?,
             is_in_conflict: conflict.is_some(),
             conflict: conflict.flatten().and_then(|json| serde_json::from_str(&json).ok()),
+            twofold_token: self.twofold_token(id)?,
             row: Some(row),
             deletion: None,
         })
@@ -327,12 +330,17 @@ impl NoteRepository<'_> {
         Ok(true)
     }
 
+    fn twofold_token(&self, id: &str) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT twofold_token FROM notes WHERE id = ?1", params![id], |row| row.get(0)).optional()?.flatten())
+    }
+
     /// Give a note that is about to be in conflict the place that `beside` gives it. What a server accepted
-    /// under the token that both sides have may have been either.
-    pub fn put_beside(&self, id: &str, revision: &Revision) -> Result<()> {
+    /// under `theirs`, the token that both sides have, may have been either.
+    pub fn put_beside(&self, id: &str, revision: &Revision, theirs: &str) -> Result<()> {
         self.conn.execute(
-            "UPDATE notes SET content_hash = ?1, parent_hash = ?2, hash_chain = ?3, accepted_token = NULL, needs_sync = 1 WHERE id = ?4",
-            params![revision.content_hash, revision.parent_hash, serde_json::to_string(&revision.hash_chain)?, id],
+            "UPDATE notes SET content_hash = ?1, parent_hash = ?2, hash_chain = ?3, accepted_token = NULL, needs_sync = 1, twofold_token = ?4
+             WHERE id = ?5",
+            params![revision.content_hash, revision.parent_hash, serde_json::to_string(&revision.hash_chain)?, theirs, id],
         )?;
         Ok(())
     }
@@ -508,8 +516,12 @@ impl NoteVersionRepository<'_> {
     }
 
     /// Put a state of a note that isn't its row's into its history, with its own token, unless
-    /// that has it already. Says whether it did.
+    /// that has it already. Says whether it did. If its token stood for two states, a version that has it
+    /// can be the other one, so it goes by the contents, and gets a new one.
     pub fn keep_state(&self, note: &Note, now: DateTime<Utc>, key: &[u8; 32]) -> Result<bool> {
+        let is_twofold = note.content_hash.is_some() && note.content_hash == NoteRepository::new(self.conn).twofold_token(&note.id)?;
+        let renamed = is_twofold.then(|| Note { content_hash: Some(new_token()), parent_hash: None, ..note.clone() });
+        let note = renamed.as_ref().unwrap_or(note);
         if self.has_state(note, note.content_hash.as_deref(), key)? {
             return Ok(false);
         }

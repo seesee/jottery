@@ -286,6 +286,7 @@ fn a_conflict_is_over_as_the_server_has_this_side_s_token_and_the_other_side_ano
 enum By {
     Bin,
     File,
+    Text,
 }
 
 /// A device whose note waits in a conflict with what the server has under the very same token
@@ -322,6 +323,7 @@ impl OneToken {
         match by {
             By::Bin => (theirs.deleted, theirs.deleted_at) = (true, Some(long_ago())),
             By::File => theirs.attachments.push(account.put_file("theirs.txt")),
+            By::Text => theirs.content = "theirs".to_string(),
         }
         account.put_note(theirs);
         // It's open here, so nothing is taken over it
@@ -337,7 +339,11 @@ impl OneToken {
     fn waits(&self, text: &str) {
         let side = self.device.conflict(&id(1)).unwrap_or_else(|| panic!("{:?}: nobody has chosen", self.by));
         assert_eq!(side.server_content_hash.as_ref(), Some(&self.token));
-        assert!(if self.by == By::Bin { side.server_in_bin == Some(true) } else { side.server_attachments.len() == 1 }, "{:?}", self.by);
+        assert!(match self.by {
+            By::Bin => side.server_in_bin == Some(true),
+            By::File => side.server_attachments.len() == 1,
+            By::Text => self.device.conflict_text(&id(1)).as_deref() == Some("theirs"),
+        }, "{:?}", self.by);
         self.is_mine(text);
         assert!(self.device.is_unsent(&id(1)));
         assert_apart(&self.device, &format!("{:?}", self.by));
@@ -515,6 +521,10 @@ fn one_hash(by: By, has_hash: bool) -> (Old, String) {
             side["serverAttachments"] = json!([{ "id": file.id, "filename": old.encrypted(&file.filename), "mimeType": file.mime_type, "size": file.size, "data": file.id }]);
             theirs.attachments.push(file);
         }
+        By::Text => {
+            side["serverContent"] = json!(old.encrypted("theirs"));
+            theirs.content = "theirs".to_string();
+        }
     }
     old.set_conflict(1, &side);
     old.account.put_note(theirs);
@@ -588,4 +598,137 @@ fn what_was_chosen_in_such_a_conflict_goes_up_without_another_question() {
         join(&old.account, &old.device);
         is_there(&old.device, &old.account, "text 1");
     }
+}
+
+// ------------------------------------------------------------ What becomes of the other side of such a conflict
+
+impl OneToken {
+    /// How often the history of a device has the other side
+    fn kept_by(&self, device: &Device) -> usize {
+        device.history(&id(1)).iter().filter(|version| match self.by {
+            By::Bin => false,
+            By::File => version.attachments.len() == 1,
+            By::Text => version.content == "theirs",
+        }).count()
+    }
+
+    /// Another device goes on from this side's state, which has the same token as the other one
+    fn goes_on_from_this_side(&self, account: &Account, name: &str) {
+        let content = format!("mine, {name}");
+        let chain = [vec![token(&name.replace(' ', "-"))], account.note(&id(1)).unwrap().hash_chain].concat();
+        account.put_note(NoteBody { content, content_hash: chain[0].clone(), parent_hash: chain.get(1).cloned(), hash_chain: chain, ..self.mine.clone() });
+    }
+}
+
+/// The server's chain has the token, and that says nothing of the other state under it
+#[test]
+fn the_other_side_of_such_a_conflict_is_kept_if_somebody_went_on_from_this_side() {
+    for by in [By::Bin, By::File, By::Text] {
+        let world = OneToken::new(by);
+        let before = world.device.history(&id(1)).len();
+        for name in ["by another device", "and once more"] {
+            world.goes_on_from_this_side(&world.account, name);
+            sync_all(&world.device);
+            world.is_mine("mine");
+            assert_eq!(world.device.conflict_text(&id(1)), Some(format!("mine, {name}")), "{by:?}");
+            let kept = usize::from(by != By::Bin);
+            assert_eq!((world.kept_by(&world.device), world.device.history(&id(1)).len()), (kept, before + kept), "{by:?}, {name}: once, and nothing else");
+            let other = world.account.device();
+            other.sync();
+            assert_eq!(world.kept_by(&other), kept, "{by:?}, {name}");
+        }
+        let versions = world.device.history(&id(1));
+        assert!(versions.iter().all(|version| by == By::Bin || version.content_hash.as_ref() != Some(&world.token)), "{by:?}: under a token of its own");
+    }
+}
+
+/// That one token had two states is remembered for as long as the note is here, whoever gave it the fresh one
+#[test]
+fn it_is_kept_too_if_that_is_heard_as_this_device_joins() {
+    for by in [By::Bin, By::File, By::Text] {
+        let kept = usize::from(by != By::Bin);
+        // Again, in another generation
+        let world = OneToken::new(by);
+        let moved = Old::moved(&world.account);
+        world.goes_on_from_this_side(&moved, "by another device");
+        join(&moved, &world.device);
+        assert_eq!((world.kept_by(&world.device), world.device.conflict_text(&id(1)).as_deref()), (kept, Some("mine, by another device")), "{by:?}");
+
+        // For the first time, and the newer one comes in that very pull, or later
+        for is_later in [false, true] {
+            let (old, token) = one_hash(by, true);
+            old.device.edit(&id(1), "text 1, longer");
+            let mine = NoteBody { attachments: vec![], deleted: false, deleted_at: None, content: "text 1".to_string(), ..old.account.note(&id(1)).unwrap() };
+            let world = OneToken { account: old.account, device: old.device, by, mine, token };
+            if !is_later {
+                world.goes_on_from_this_side(&world.account, "by another device");
+            }
+            join(&world.account, &world.device);
+            if is_later {
+                assert_eq!(world.kept_by(&world.device), 0, "it's in the conflict");
+                world.goes_on_from_this_side(&world.account, "by another device");
+                sync_all(&world.device);
+            }
+            assert_eq!((world.kept_by(&world.device), world.device.conflict_text(&id(1)).as_deref()), (kept, Some("mine, by another device")), "{by:?}, {is_later}");
+            assert_eq!(world.device.text(&id(1)), "text 1, longer");
+        }
+    }
+}
+
+/// The history can have this side's state under the token that both had. That one isn't the other
+#[test]
+fn a_version_of_this_side_does_not_stand_for_the_other() {
+    for by in [By::File, By::Text] {
+        for is_chosen in [true, false] {
+            let (old, token) = one_hash(by, true);
+            old.device.versions().create_version(&old.device.note(&id(1)), long_ago(), VersionReason::Sync, &old.device.key).unwrap();
+            old.device.conn().execute("UPDATE note_versions SET content_hash = ?1", [&token]).unwrap();
+            old.device.edit(&id(1), "text 1, longer");
+            let world = joined(old, by, token);
+            if is_chosen {
+                world.device.settle(&id(1), Choice::Mine);
+            } else {
+                world.account.delete_there(&id(1));
+            }
+            world.device.sync();
+            assert_eq!(world.kept_by(&world.device), 1, "{by:?}, {is_chosen}");
+        }
+    }
+}
+
+/// What the new other side still says needn't be kept beside it, nor what the note says
+#[test]
+fn nothing_is_kept_of_the_other_side_that_is_there_anyway() {
+    for by in [By::Bin, By::File, By::Text] {
+        let world = OneToken::new(by);
+        let before = world.device.history(&id(1)).len();
+        world.account.change_there(&id(1), |note| note.pinned = true);
+        sync_all(&world.device);
+        assert!(world.device.conflict(&id(1)).unwrap().server_pinned);
+        assert_eq!(world.device.history(&id(1)).len(), before, "{by:?}");
+    }
+    let world = OneToken::new(By::Text);
+    world.device.edit(&id(1), "theirs");
+    let before = world.kept_by(&world.device);
+    world.goes_on_from_this_side(&world.account, "by another device");
+    sync_all(&world.device);
+    assert_eq!(world.kept_by(&world.device), before);
+}
+
+/// Whoever built on it knew it
+#[test]
+fn of_an_ordinary_conflict_whose_other_side_is_replaced_nothing_more_is_kept() {
+    let account = Account::new();
+    let device = account.device();
+    device.write(&id(1), "before");
+    device.sync();
+    account.change_there(&id(1), |note| note.content = "theirs".to_string());
+    device.edit(&id(1), "mine");
+    device.sync();
+    let before = device.history_texts(&id(1));
+    account.change_there(&id(1), |note| note.content = "theirs, longer".to_string());
+    sync_all(&device);
+    assert_eq!(device.conflict_text(&id(1)).as_deref(), Some("theirs, longer"));
+    assert_eq!(device.history_texts(&id(1)), before);
+    assert!(!before.contains("theirs"));
 }

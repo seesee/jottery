@@ -10,10 +10,12 @@ use super::server::Answer;
 use crate::chain::beside;
 use crate::change_tests::vault::token;
 use crate::crypto::sealed::RevisionKind;
+use crate::crypto::CryptoService;
 use crate::pull_rules::{LocalItem, PullAction, RemoteItem};
 use crate::models::Note;
 use crate::repository::sealed::{ItemKind, StoredDeletion};
 use crate::repository::sync::SyncRepository;
+use crate::repository::VersionReason;
 use crate::sealed_body::{read_body, Body, BodyItem, BodyKind, NoteBody};
 use crate::sealed_items::note_from;
 
@@ -25,6 +27,7 @@ struct Fixture {
     same_note: Map<String, Value>,
     cases_of_same_note: Vec<SameNoteCase>,
     cases_of_open_conflict: Vec<OpenConflictCase>,
+    cases_of_replaced_side: Vec<ReplacedSideCase>,
 }
 
 fn fixture() -> Fixture {
@@ -61,6 +64,18 @@ struct OpenConflictCase {
     #[serde(deserialize_with = "Option::deserialize")]
     becomes: Option<Place>,
     is_over: bool,
+}
+
+/// What becomes of the other side of a conflict as the server's item takes its place
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReplacedSideCase {
+    name: String,
+    other_side: String,
+    stood_for_two: bool,
+    remote: RemoteItem,
+    contents_in: String,
+    is_kept: bool,
 }
 
 #[derive(Deserialize)]
@@ -327,5 +342,51 @@ fn this_side_of_an_open_conflict_gets_the_place_that_the_fixture_gives_it() {
         assert_eq!((chain.first(), &chain[1..]), (note.content_hash.as_ref(), &rest[..]), "{name}");
         assert!(!chain.contains(&theirs.content_hash), "{name}");
         assert_eq!(note.content, own.content, "{name}");
+    }
+}
+
+#[test]
+fn the_other_side_that_is_replaced_goes_into_the_history_as_the_fixture_says() {
+    let cases = fixture().cases_of_replaced_side;
+    assert!(cases.len() >= 7);
+    for ReplacedSideCase { name, other_side, stood_for_two, remote, contents_in, is_kept } in &cases {
+        let account = Account::new();
+        let device = account.device();
+        let chain = ["new", "t1"].map(str::to_string).to_vec();
+        assert!(store(&device, &LocalItem::Live { token: Some("new".to_string()), chain, unsent: true, only_binned: false, deleted_elsewhere: false }));
+        let (side, newer) = match contents_in.as_str() {
+            "note" => ("Local", "Newer"),
+            "remote" => ("The other side", "The other side"),
+            "history" | "nowhere" => ("The other side", "Newer"),
+            other => panic!("{name}: {other}"),
+        };
+        if contents_in == "history" {
+            let version = Note { content: side.to_string(), content_hash: Some(token("v")), ..device.note(&id(1)) };
+            device.versions().create_version(&version, super::device::long_ago(), VersionReason::Sync, &device.key).unwrap();
+        }
+        let encrypted = |text: &str| serde_json::to_string(&CryptoService::new().encrypt_text(text, &device.key).unwrap()).unwrap();
+        // It differs in a mark at least, or there would be no conflict
+        let conflict = json!({
+            "noteId": id(1), "serverContent": encrypted(side), "serverTags": [], "serverModifiedAt": LONG_AGO, "serverVersion": 1, "serverAttachments": [],
+            "serverPinned": true, "serverArchived": false, "serverArchivedAt": null, "serverLocked": false, "serverLockedAt": null,
+            "serverSyntaxLanguage": null, "serverWordWrap": null, "serverColor": null, "detectedAt": LONG_AGO, "serverCreatedAt": LONG_AGO, "serverInBin": false,
+            "serverKeyId": account.keys.key_id(), "serverGeneration": account.server.vault(&account.on_server, |vault| vault.generation),
+            "serverContentHash": token(other_side), "serverParentHash": token("t1"), "serverHashChain": [token(other_side), token("t1")],
+        });
+        SyncRepository::new(device.conn()).set_conflict(&id(1), &serde_json::from_value(conflict).unwrap()).unwrap();
+        if *stood_for_two {
+            device.conn().execute("UPDATE notes SET twofold_token = ?1", [token(other_side)]).unwrap();
+        }
+        let before = device.history(&id(1)).len();
+        plant(&account, remote, newer);
+        device.sync();
+        let RemoteItem::Live { token: theirs, chain } = remote else { panic!("{name}") };
+        assert_eq!(device.conflict(&id(1)).and_then(|conflict| conflict.server_content_hash), Some(token(theirs)), "{name}");
+        let history = device.history(&id(1));
+        assert_eq!(history.len(), before + usize::from(*is_kept), "{name}");
+        if *is_kept {
+            let kept = history.iter().find(|version| version.content == side).unwrap();
+            assert_eq!(kept.content_hash == Some(token(other_side)), !chain.contains(other_side), "{name}");
+        }
     }
 }
