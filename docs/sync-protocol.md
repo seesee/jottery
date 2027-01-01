@@ -314,7 +314,7 @@ The server takes the note back only if its `modifiedAt` is later than the deleti
 
 The web client saves what is being typed before the push, and again before it applies deletions, as its editor otherwise waits for a pause.
 
-**Typed text outlives its note.** If the note has gone by the time what was typed is saved, the text goes into a new note, with the tags, and the files that are still on the device, and the user is told. All three clients do this, the TUI both for a note that is open and for text that comes back from `$EDITOR`. The same happens if a pull locked or archived the note meanwhile: that note stays as it arrived, in no conflict, and the new one is neither locked, archived nor pinned. What had been saved before the lock or the archive arrived is a conflict, as usual. On web and in the TUI the text also goes into a new note if the stored copy can't be read any more, as when a device with another master key had sent it, and that copy stays as it is. In the TUI so does text that a lock of the vault couldn't save, if the note was changed by the time the vault is unlocked.
+**Typed text outlives its note.** If the note has gone by the time what was typed is saved, the text goes into a new note, with the tags, and the files that are still on the device, and the user is told. All three clients do this, the TUI both for a note that is open and for text that comes back from `$EDITOR`. The same happens if a pull locked or archived the note meanwhile: that note stays as it arrived, in no conflict, and the new one is neither locked, archived nor pinned. What had been saved before the lock or the archive arrived is a conflict, as usual. On web and in the TUI the text also goes into a new note if the stored copy can't be read any more, as when it was damaged, and that copy stays as it is. A pulled copy that can't be read [never takes the place](#applying-a-pulled-note) of one that can, so the text then stays in its own note. In the TUI so does text that a lock of the vault couldn't save, if the note was changed by the time the vault is unlocked.
 
 A save that changes nothing doesn't write the note, or mark it as unsent.
 
@@ -520,7 +520,7 @@ To adopt these additions, a client needs to:
 
 ## Version 2, not yet in use
 
-The server also has a second sync protocol, under `/api/v2`. No released client uses it, and everything above still holds for those that are. Web, iOS and the TUI have the code to sync with it, but nothing in them can join a sealed account yet. In version 2 everything synced is a sealed **item**: encrypted data that carries its own identity, so the server can't alter, swap or forge it. An account moves over in one switch, after which clients of version 1 have to be updated.
+The server also has a second sync protocol, under `/api/v2`. No released client uses it, and everything above still holds for those that are. Web, iOS and the TUI have the code to sync with it, and can move an account over or join one, where a server allows it. In version 2 everything synced is a sealed **item**: encrypted data that carries its own identity, so the server can't alter, swap or forge it. An account moves over in one switch, after which clients of version 1 have to be updated.
 
 **A server lets no account in unless its operator has turned that on** (`SEALED_SYNC`, off by default). Until then the state of every account can be read, but a [first key](#the-wrapped-key) and a [move](#moving-an-account) get 403 with `code: "sealed_sync_off"`. An account that already has a sealed vault goes on as before, except that it can't replace its key.
 
@@ -703,6 +703,8 @@ For anything but a version, against the server's copy of that `kind` and `id`:
 
 A deletion is a revision like any other. So one that isn't built on the server's copy is rejected, and an edit built on a deletion brings the item back. When a deleted note is accepted, the server removes the note's versions. No message says so: the other devices learn it from the note's deletion. If the note is brought back, its versions aren't: a device that still has them sends them again.
 
+**Deleting a note for good doesn't settle a conflict that it waits in**: the client builds the deletion on its own side only, so it is rejected, and the note comes back with the other side, which the person hadn't decided about and can delete again.
+
 For a version:
 
 1. The server has one of that `id`: accepted, and nothing changes, **even if its `rev` is another**. A version is never overwritten. The reply has the `rev` that is held: if it isn't the one pushed, this device's own version isn't stored, and needs an id of its own.
@@ -717,6 +719,23 @@ For a version:
 The copies in one reply take at most 16 MiB of counted size, except that the first rejection always has them, however large. From the first that doesn't fit, **the rest come without `head` and without `ancestor`**. A rejection without `head` says only that the item was refused. Push that item again **by itself**, and the reply has both. Don't fetch the item instead: that gives the head without the ancestor, which looks as if there were none.
 
 **`missingBlobs`** covers the accepted items only, including those held already. The list is complete only if it has **fewer than 1,000** ids. Otherwise upload what you hold of those, and if you uploaded any, push the same items again, which changes nothing and gives the next ones. If you hold none of them, the same push would only give the same ids: push fewer of the items at a time to see the others. Always act on the list: it is how a server that has lost a file gets it back.
+
+#### The same note on both sides
+
+A note that this device has changed and that meets a copy not built on it is a conflict, with one exception. **If the two differ in nothing but dates and chain, there is nothing to choose between, and nobody is asked.** It happens when two devices do the same thing to a note, and when each makes its copy of one in [a move](#moving-an-account). The client then:
+
+1. Takes the server's copy, with its dates and chain. The note counts as synced, and isn't pushed.
+2. Sends the steps of the note's history that only this device has, as it does for any note that the server has.
+3. Sends the note's files, **also one that it had sent before**. While a note waits in a conflict nothing on the server may have named its file, which is then deleted after [seven days](#files), and `missingBlobs` would only say so to whoever pushes the note. They are marked as still to be sent **in the same transaction that takes the note**: if the app is closed in between, nothing else would ever send them. A file that the server still has gets 200.
+4. Removes none of those files here before the server has them.
+
+Dates are `createdAt`, `modifiedAt`, `archivedAt`, `lockedAt` and `deletedAt`, and the chain is `contentHash`, `parentHash`, `hashChain` and `version`. Everything else counts, and so do fields that the client doesn't know. A conflict that waits for the person ends in the same way if the server comes to have this device's side of it; the other side goes into the history. `casesOfSameNote` in [sync-rules-fixture.json](sync-rules-fixture.json) has the cases.
+
+**The two sides of an open conflict never have one token, and the other side's is never in this side's chain.** Either would say what nobody knows: that the server took this side, that a newer revision contains it, or that it was built on the other one. Each ends the conflict with nobody asked, and can lose a side without a trace. (There are two exceptions, and both are harmless. A restored backup can put that token back into this side's chain while the conflict waits, and it goes on waiting. And an editor that finds another copy under unsaved text can store the conflict just before it saves: the two sides are the same note until then, and this side gets its fresh token with that save.) So where any other conflict is stored, and where one from version 1 is brought along as a device joins, this side gets a fresh token at once, in the same transaction, if it has the other side's token or has that in its chain. It is placed on this side's chain **without the other side's token**, or, if both have one token, on the other side's chain without it. If the two are the same note by the comparison above, there is no conflict, and no new token. From there the ordinary rules do the rest: the other side coming again, a newer revision on top of it, and joining again all leave the conflict waiting, and what the person chooses goes up on top of the other side. A conflict that has been answered isn't open any more: that side keeps the other one's token in its chain until it is sent, also if the app is closed or the device joins before that. A device that is disconnected while such a conflict is open remembers it, so that it waits again once the device joins, unless a sync by version 1 has settled the note before.
+
+Where this side gets a fresh token for that reason, the device remembers that the other side's token stood for two states, also if it joins again, and if it was disconnected before that. A backup holds neither this nor a conflict that is open, so a vault that is restored from one knows nothing of them. If that other side is then replaced or dropped without the person's choice, as when another device went on from this side's state under that token, or the server comes to have this side, it goes into the note's history under a token of its own **although its token is in the server's chain**, unless its contents are in the note, in the server's copy or in the history already. The device goes on remembering that token after the person has answered with the other side: if another device then goes on from what was this side under it, the state that was chosen here goes into the history in the same way. If another device deletes the note for good after that answer, the chosen state goes with it, as with any synced note. A mark such as the bin, a pin, a lock or the archive is no content. After any other conflict, a side whose token is in the server's chain isn't kept, as before. The cases are in `casesOfReplacedSide`.
+
+One token can stand for two states because version 1 makes no new hash for the bin, in any client, and the iPhone app's makes none for a pin, a lock or the archive. iOS before 1.6.0 added a file without one too. The cases are in `casesOfOpenConflict`, and in row 19 under "an open conflict".
 
 #### Versions that are never sent
 
@@ -917,6 +936,7 @@ Activity is a start, items or a file that the server took, or the beginning of a
 #### 3. Make the new key, or find the pending one
 
 - **The `moveId` is the saved one:** carry on with the pending key, the record and the cursor.
+- **It isn't, and something is saved:** before you discard any of it, read the vault again. A commit that you sent before can have arrived since step 1. If the vault has the saved key id, the move went through: [give up](#giving-up) the one just started, and finish as [after a commit](#6-commit).
 - **It isn't, or nothing is saved, and the list below is empty:** a new move. Discard what was saved for an earlier one. Make a key and save it as pending, with the `moveId`, the generation, an empty cursor and an empty record, before sending anything.
 - **It isn't, or nothing is saved, and the list isn't empty:** the key that this copy was sealed under is lost, and nothing would open what was sent. [Give the move up](#giving-up) and start again.
 

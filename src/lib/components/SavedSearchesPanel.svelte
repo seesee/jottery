@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import { _ } from 'svelte-i18n';
   import { modal, createBackdropHandler } from '../actions';
   import { savedSearchRepository } from '../services/savedSearchRepository';
   import type { SavedSearch } from '../types';
+  import { vaultReloads } from '../stores/storeHelpers';
   import ConfirmModal from './ConfirmModal.svelte';
 
   export let show = false;
@@ -38,11 +38,10 @@
     return {};
   }
 
-  onMount(async () => {
-    await loadSavedSearches();
-  });
+  // Also when a sync or a joining has stored others
+  $: loadSavedSearches($vaultReloads);
 
-  async function loadSavedSearches() {
+  async function loadSavedSearches(_reloads?: number) {
     savedSearches = await savedSearchRepository.getAll();
   }
 

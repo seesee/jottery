@@ -3,6 +3,7 @@ import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { FakeRequest } from '../../test/fakeSealedServer';
+import { LOCAL_KEY, OTHER_PASSWORD, PASSWORD } from '../../test/secrets';
 import {
   closeVault, encrypt, EARLIER, ID, joinedVault, noteBody, NOW, pushes, sealed, sealedDeletion, serverBody, synced, SYNC_KEY, token, type JoinedVault,
 } from '../../test/sealedVault';
@@ -18,6 +19,7 @@ import { alone } from './syncLock';
 import { syncRepository } from './syncRepository';
 import { syncService } from './syncService';
 import { serverMissingAttachments } from './vaultHealthService';
+import { joinAtOnce } from '../../test/joinAtOnce';
 
 vi.mock('svelte-i18n', async importOriginal => ({
   ...await importOriginal<typeof import('svelte-i18n')>(),
@@ -47,8 +49,8 @@ const onV2 = (answer: () => Response) => async ({ path }: FakeRequest) => path.s
 describe('a sealed sync stops, with nothing pushed or pulled,', () => {
   const vaultOf = (over: object) => () => { Object.assign(vault.server.vaultOf(vault.account), over); };
   it.each<[string, () => void | Promise<void>, string]>([
-    ['with an earlier copy of the server', async () => { await syncRepository.join(SYNC_KEY, 4, vault.account.keyId); }, 'lowerGeneration'],
-    ['with an earlier copy that is empty', async () => { await syncRepository.join(SYNC_KEY, 4, vault.account.keyId); vaultOf({ state: 'empty' })(); }, 'lowerGeneration'],
+    ['with an earlier copy of the server', async () => { await joinAtOnce(SYNC_KEY, 4, vault.account.keyId); }, 'lowerGeneration'],
+    ['with an earlier copy that is empty', async () => { await joinAtOnce(SYNC_KEY, 4, vault.account.keyId); vaultOf({ state: 'empty' })(); }, 'lowerGeneration'],
     ['when the key was changed', vaultOf({ keyId: 'AAAAAAAAAAAAAAAAAAAAAA' }), 'needsKey'],
     ['when the account was moved', vaultOf({ generation: 2 }), 'needsKey'],
     ['with notes from before only', vaultOf({ state: 'legacy' }), 'needsUpgrade'],
@@ -84,7 +86,7 @@ describe('an account that changes during a sync', () => {
     ['that was put back to a copy from before stops as that', { generation: 3 }, 'lowerGeneration'],
     ['that only refused once is tried again later', {}, 'moving'],
   ])('%s', async (_what, over, reason) => {
-    await syncRepository.join(SYNC_KEY, 4, vault.account.keyId);
+    await joinAtOnce(SYNC_KEY, 4, vault.account.keyId);
     vault.server.vaultOf(vault.account).generation = 4;
     await noteService.createNote('mine');
     vault.server.before = async ({ path }) => {
@@ -110,7 +112,7 @@ describe('an account that changes during a sync', () => {
   it('stores nothing of a page that came after joining another', async () => {
     vault.server.plant(vault.account, await sealed(vault.keys, noteBody()));
     vault.server.after = async ({ path }) => {
-      if (path === '/api/v2/sync/pull') await syncRepository.join(SYNC_KEY, 7, vault.account.keyId);
+      if (path === '/api/v2/sync/pull') await joinAtOnce(SYNC_KEY, 7, vault.account.keyId);
       return undefined;
     };
     expect((await syncSealed(vault.account)).stopped).toBe('left');
@@ -202,6 +204,77 @@ describe('rounds', () => {
     vault.server.before = undefined;
     await synced(vault);
     expect(await serverBody(vault, 'note', note.id)).toMatchObject({ type: 'note', content: 'mine' });
+  });
+});
+
+describe('what another device sends while a sync runs', () => {
+  let tell: () => void;
+  const pulls = () => paths().filter(path => path.endsWith('/sync/pull')).length;
+  /** Just after the sync has read what there is. The server tells of it once */
+  const comesAfterThePull = (andThen = () => {}) => {
+    vault.server.after = async ({ path }) => {
+      if (path !== '/api/v2/sync/pull') return undefined;
+      vault.server.after = undefined;
+      vault.server.plant(vault.account, await sealed(vault.keys, noteBody()));
+      tell();
+      andThen();
+      return undefined;
+    };
+  };
+
+  beforeEach(async () => {
+    vi.stubGlobal('EventSource', class {
+      static OPEN = 1;
+      readyState = 1;
+      addEventListener(_name: string, listener: () => void) { tell = listener; }
+      close() {}
+    });
+    vault.server.before = async ({ path }) => path === '/api/v1/sync/events/token' ? json({ token: 'token' }) : undefined;
+    await syncService.connectToSyncEvents();
+  });
+  afterEach(() => syncService.disconnectFromSyncEvents());
+
+  it('is fetched by the same call, and doesn\'t wait for whatever syncs next', async () => {
+    comesAfterThePull();
+    expect(await syncService.syncNow()).toEqual({ success: true });
+    expect(get(notes).map(({ content }) => content)).toEqual(['theirs']);
+    expect(pulls()).toBe(2);
+    await syncService.syncNow();
+    expect(pulls()).toBe(3);
+  });
+
+  it('is fetched at once while nothing runs, and doesn\'t wait for whatever syncs next', async () => {
+    vault.server.plant(vault.account, await sealed(vault.keys, noteBody()));
+    tell();
+    await vi.waitFor(() => expect(get(notes).map(({ content }) => content)).toEqual(['theirs']));
+    await vi.waitFor(() => expect(get(isSyncing)).toBe(false));
+    expect(pulls()).toBe(1);
+  });
+
+  /** The first sync ends in one way, and the one that follows it in another */
+  const ends = (...ways: boolean[]) => {
+    vi.spyOn(syncService as unknown as { syncOnce: (full: boolean) => Promise<{ success: boolean; error?: string }> }, 'syncOnce')
+      .mockImplementation(async () => {
+        const isGood = ways.shift()!;
+        if (ways.length > 0) (syncService as unknown as { hasNews: boolean }).hasNews = true;
+        return isGood ? { success: true } : { success: false, error: 'no' };
+      });
+  };
+  it.each([
+    ['a full one that failed isn\'t called good for the ordinary one after it', true, [false, true], false],
+    ['one that went well isn\'t called failed for the one after it', false, [true, false], true],
+    ['nor is a full one', true, [true, false], true],
+    ['an ordinary one that failed is made good by the one after it', false, [false, true], true],
+    ['and isn\'t if that fails too', false, [false, false], false],
+  ])('%s', async (_name, isFull, ways, success) => {
+    ends(...ways);
+    expect((await syncService.syncNow(isFull)).success).toBe(success);
+  });
+
+  it('isn\'t asked for any more by a device that has been locked or disconnected since', async () => {
+    comesAfterThePull(() => syncService.disconnectFromSyncEvents());
+    await syncService.syncNow();
+    expect(pulls()).toBe(1);
   });
 });
 
@@ -339,18 +412,17 @@ describe('syncNow', () => {
 
 describe('the wrapped key of version 1', () => {
   it('is neither read nor written for a joined device', async () => {
-    await ensureServerWrappedKey('password');
-    await tryMigrateToEnvelope('password', new Uint8Array(32).fill(7));
-    await expect(uploadWrappedKeyToServer('password')).rejects.toThrow();
+    await ensureServerWrappedKey(PASSWORD);
+    await tryMigrateToEnvelope(PASSWORD, LOCAL_KEY);
+    await expect(uploadWrappedKeyToServer(PASSWORD)).rejects.toThrow();
     expect(vault.server.requests).toEqual([]);
     expect(await getDB().getAll(STORES.ENCRYPTION)).toMatchObject([{ envelopeVersion: 1 }]);
   });
 
-  it('stays as it is when the password changes, and that is told', async () => {
-    await tryMigrateToEnvelope('password', new Uint8Array(32).fill(7));
-    expect(await changePassword('password', 'another password')).toEqual({ serverKeyUpdated: false });
-    expect(vault.server.requests).toEqual([]);
-    expect(await syncRepository.getMetadata()).toMatchObject({ serverKeyStale: true });
+  it('of version 1 stays as it is when the password changes', async () => {
+    await tryMigrateToEnvelope(PASSWORD, LOCAL_KEY);
+    await changePassword(PASSWORD, OTHER_PASSWORD);
+    expect(vault.server.requests.map(({ path }) => path)).toEqual(['/api/v2/vault/key']); // see sealedVault.test.ts
     expect(pushes(vault)).toEqual([]);
   });
 });

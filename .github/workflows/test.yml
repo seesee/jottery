@@ -38,6 +38,31 @@ jobs:
         # With coverage, so the thresholds in vitest.config.ts are enforced.
         run: npm run test:coverage
 
+  # Of each kind 200 instead of the suite's 5. The faults that it is for show in a few of them
+  random-devices:
+    name: Random Devices
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Run 200 random lives of each kind
+        run: npx vitest run sealedSync.devices
+        env:
+          SEEDS: 200
+
   e2e-tests:
     name: E2E Tests (Chromium, ${{ matrix.shard }} of 6)
     runs-on: ubuntu-latest
@@ -77,6 +102,62 @@ jobs:
         if: failure()
         with:
           name: playwright-report-${{ matrix.shard }}
+          path: playwright-report/
+          retention-days: 7
+
+  # The one spec that needs a real sync server: upgrading an account, joining it, replacing its
+  # key, and the wiring of the settings and the lock, which no unit test reaches
+  e2e-sealed-sync:
+    name: E2E Tests (real sync server)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The server tests' compiled dependencies. Without them the build takes some minutes longer
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: server
+          shared-key: server-debug
+          save-if: false  # See rust-caches.yml
+
+      - name: Build the sync server
+        working-directory: server
+        run: cargo build --locked
+        env:
+          SQLX_OFFLINE: "true"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      # Playwright starts the dashboard's dev server too
+      - name: Install admin dependencies
+        run: npm ci --ignore-scripts
+        working-directory: ./admin
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Run the spec against the server
+        # No second try: what fails here only sometimes is a race between two devices, and would pass as flaky
+        run: npx playwright test e2e/sealed-sync.spec.ts --project=chromium --retries=0
+        env:
+          E2E_SYNC_SERVER: server/target/debug/jottery-server
+
+      - name: Upload Playwright report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: playwright-report-sealed-sync
           path: playwright-report/
           retention-days: 7
 

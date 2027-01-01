@@ -39,6 +39,7 @@ export interface Note {
   needsSync?: boolean; // Local-only flag indicating note needs to be synced (never sent to server)
   deletionHeld?: boolean; // Local-only: in the bin only because another device deleted it for good
   onlyBinned?: boolean; // Local-only: putting it in the bin is its only unsent change
+  lackedToken?: string; // Local-only: the token under which it goes up only because the server lacks it. Nobody changed it. Read it with `isChanged`
   binnedAt?: string; // Local-only: when this device found it in the bin, which starts its 30 days
   extra?: string; // Encrypted JSON: fields of its sealed body that this client doesn't know (encryptExtra)
 }
@@ -306,6 +307,7 @@ export interface SavedSearch {
   parentHash?: string | null;
   hashChain?: string[];
   serverHash?: string;
+  lackedToken?: string;
   extra?: string;
 }
 

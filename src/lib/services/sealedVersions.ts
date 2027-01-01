@@ -42,7 +42,15 @@ export async function applyVersion(run: SealedRun, body: VersionBody): Promise<v
     const action = resolveVersion(own && { id: own.versionKey, contentHash: own.contentHash }, { id: body.versionKey, contentHash: body.contentHash });
     const markSent = (tx: RunTransaction) => tx.objectStore(STORES.SEALED_SYNC).put({ sent: true }, sentKey('version', body.versionKey));
     if (action === 'ignore') {
-      return isSent ? undefined : { write: async tx => { await markSent(tx); } };
+      // One from a backup can have got another number there, and would differ for good
+      const renumbered = version && version.version !== body.version ? { ...version, version: body.version } : undefined;
+      if (isSent && !renumbered) return undefined;
+      return {
+        write: async tx => {
+          if (renumbered) await tx.objectStore(STORES.NOTE_VERSIONS).put(renumbered);
+          await markSent(tx);
+        },
+      };
     }
     const pulled = await versionFrom(body);
     return {

@@ -2,6 +2,7 @@
   import { lockApplication } from '../services/lockService';
   import { onMount, onDestroy } from 'svelte';
   import { searchQuery, settings, isDraftMode, searchResultCount, notes, isSyncing, syncProgress, archiveMode, toggleArchiveMode } from '../stores/appStore';
+  import { isMoving } from '../services/accountMove';
   import { passwordStorageService, settingsRepository, syncRepository } from '../services';
   import { getCurrentNotebook } from '../utils/notebookPath';
   import { _ } from 'svelte-i18n';
@@ -83,7 +84,9 @@
 
   $: wordmarkSyncing = $isSyncing && $settings.syncEnabled;
 
-  $: wordmarkStatusText = wordmarkSyncing
+  $: wordmarkStatusText = $isMoving
+    ? $_('accountSync.move.waits')
+    : wordmarkSyncing
     ? (showSyncPercentage
         ? $_('sync.syncProgress', { values: { percentage: syncPercentage } })
         : $_('sync.syncing'))
@@ -425,7 +428,7 @@
       <span class="sr-only" role="status" aria-live="polite">{wordmarkSyncing ? $_('sync.syncing') : ''}</span>
       {#if showWordmarkTooltip}
         <div
-          class="absolute left-0 top-full mt-1 z-50 whitespace-nowrap rounded-md border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700 px-3 py-2 text-xs text-gray-700 dark:text-gray-200 shadow-lg"
+          class="absolute left-0 top-full mt-1 z-50 w-max max-w-[min(20rem,calc(100vw-2rem))] rounded-md border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700 px-3 py-2 text-xs text-gray-700 dark:text-gray-200 shadow-lg"
           data-testid="wordmark-tooltip"
           role="tooltip"
         >

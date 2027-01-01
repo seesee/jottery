@@ -595,7 +595,8 @@ describe('10,000 deletions', () => {
     const outcome = await syncSealed(vault.account);
     expect(outcome.stopped).toBeUndefined();
     expect(outcome).toMatchObject({ heldDeletions: 0, lostByServer: [] });
-    expect(outcome.unverified).toHaveLength(ids.length);
+    expect(outcome.unverified).toHaveLength(1000);
+    expect(outcome.unverifiedMore).toBe(ids.length - 1000);
     await expectNothingLost(vault);
     await expectLockFree();
     vault.server.after = undefined;

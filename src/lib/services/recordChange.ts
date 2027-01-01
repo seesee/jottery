@@ -18,14 +18,14 @@ import { ApplicationLockedError, NoteUnreadableError } from '../errors';
 import { rewriteAttachmentReferences } from '../utils/attachmentMarkdown';
 import { asTimestampString } from '../utils/timestamps';
 import { attachmentRepository } from './attachmentRepository';
-import { extendChain, placeOn, repairChain, type Revision } from './chain';
+import { apartFrom, extendChain, placeOn, repairChain, type Revision } from './chain';
 import { applyContentHash, cryptoService, decryptJSON, updateHashChain } from './crypto';
 import { getDB, STORES, writeTogether, type JotteryDB } from './db';
 import { keyManager } from './keyManager';
 import { isSameSave, isSameValue, stampChange } from './noteRepository';
 import { legacyDate } from './sealedBody';
 import { deriveSyncKeys, legacyToken, newToken } from './sealedFormat';
-import { acceptedTokenOf, isJoinedIn, isUnsent, syncRepository } from './syncRepository';
+import { acceptedTokenOf, deviceIn, isChanged, isInConflict, isJoinedIn, syncRepository } from './syncRepository';
 import { deleteVersionsIn, isKeyedByNumber, versionRepository } from './versionRepository';
 
 type ChangeStore = 'notes' | 'note_versions' | 'saved_searches' | 'sync_metadata' | 'sealed_sync' | 'deletions';
@@ -355,6 +355,7 @@ export async function readAgain(tx: ChangeTransaction, read: Note, { joined }: P
 
 /**
  * The new state of an item in a joined device: its token and chain, and that it is to be sent.
+ * While a note waits in a conflict, the other side's token stays out of both.
  * @param settled - The conflict that this ends, whose other side it is then built on
  */
 export function revise(
@@ -362,16 +363,18 @@ export function revise(
   { token, ownToken }: PreparedChange,
   syncState?: NoteSyncMetadata,
   settled?: ConflictData
-): Revision & Pick<Note, 'serverHash' | 'needsSync'> {
+): Revision & Pick<Note, 'serverHash' | 'needsSync' | 'lackedToken'> {
   const item = { ...current, contentHash: ownToken };
   const acceptedToken = acceptedTokenOf(item, syncState);
+  const otherSide = isInConflict(syncState) ? syncState?.conflictData : undefined;
   const revision = settled
     ? placeOn({ ...item, acceptedToken }, repairChain({ contentHash: settled.serverContentHash, hashChain: settled.serverHashChain }), token)
-    : extendChain({ ...item, acceptedToken }, token);
+    : otherSide && apartFrom(item, { contentHash: otherSide.serverContentHash, hashChain: otherSide.serverHashChain }, token)
+      || extendChain({ ...item, acceptedToken }, token);
   // Settled, it is built on the server's side, which has to stay in the chain from then on.
   // No server has the other side if that is a copy which this device had stored
   const isOnServers = settled && settled.serverAcceptedHash === undefined;
-  return { ...revision, serverHash: (isOnServers && revision.parentHash) || acceptedToken || undefined, needsSync: true };
+  return { ...revision, serverHash: (isOnServers && revision.parentHash) || acceptedToken || undefined, needsSync: true, lackedToken: undefined };
 }
 
 const syncStateOf = async (tx: ChangeTransaction, id: string) =>
@@ -397,9 +400,8 @@ export async function recordChange(
     clearSealedMarks(updated);
   } else if (prepared.isChange) {
     const syncState = await syncStateOf(tx, current.id);
-    Object.assign(updated, revise(current, prepared, syncState), {
-      onlyBinned: prepared.isBinning && !isUnsent(current, syncState),
-    });
+    Object.assign(updated, revise(current, prepared, syncState), { onlyBinned: false });
+    if (prepared.isBinning && !isChanged(current, syncState)) Object.assign(updated, { onlyBinned: true, lackedToken: current.lackedToken });
     updated.modifiedAt = dated ?? new Date().toISOString();
   } else if (updated.showPreview !== current.showPreview) {
     updated = { ...current, showPreview: updated.showPreview };
@@ -413,10 +415,11 @@ export async function recordChange(
 
 /**
  * Not joined: end what was marked when this device was. With `onlyBinned` a deletion made
- * elsewhere would take a change along, and with `deletionHeld` it would be ignored.
+ * elsewhere would take a change along, as with `lackedToken`, and with `deletionHeld` it would be ignored.
  */
 function clearSealedMarks(note: Note): void {
   if (note.onlyBinned) note.onlyBinned = false;
+  if (note.lackedToken) note.lackedToken = undefined;
   if (note.deletionHeld && !note.deleted) note.deletionHeld = undefined;
 }
 
@@ -546,16 +549,36 @@ function deletionOf(
   kind: 'note' | 'search',
   item: Note | SavedSearch,
   prepared: PreparedChange,
-  syncState?: NoteSyncMetadata
+  syncState?: NoteSyncMetadata,
+  deletedAt = new Date().toISOString()
 ): DeletionRecord {
   const { contentHash, hashChain, serverHash } = revise(item, prepared, syncState);
   return {
-    id: item.id, deletedAt: new Date().toISOString(), synced: false, kind, token: contentHash, chain: hashChain, acceptedToken: serverHash,
+    id: item.id, deletedAt, synced: false, kind, token: contentHash, chain: hashChain, acceptedToken: serverHash,
   };
 }
 
-/** Delete a note for good, with its history and what is known about its sync, and record it */
-export async function recordNoteDeletion(id: string): Promise<void> {
+/**
+ * When a note that is purged was last touched as far as this device knows: as it was put in the bin,
+ * if nothing was changed in it there. The purge runs before the first sync after an unlock, so with the
+ * date of now it would win over another device that has taken the note out of the bin since, and
+ * delete it everywhere. The server of version 1 refuses this one, and the next pull brings the note.
+ * It is a millisecond later, as another client can have written a finer time, which is cut here: dated
+ * before the note's own last change, it would be refused too.
+ */
+function lastTouched({ deletedAt, modifiedAt }: Note): string {
+  const known = [deletedAt, modifiedAt].map(date => Date.parse(asTimestampString(date ?? ''))).filter(time => !Number.isNaN(time));
+  return new Date(known.length ? Math.min(Math.max(...known) + 1, Date.now()) : Date.now()).toISOString();
+}
+
+/**
+ * Delete a note for good, with its history and what is known about its sync, and record it
+ * @param isPurge - Nobody asked for it: the note was in the bin for long enough. It isn't done while
+ * this device joins an account: another can have taken the note out of the bin, which moved no hash
+ * in version 1, and this device only knows that at the end of the joining
+ * @returns Whether it was done
+ */
+export async function recordNoteDeletion(id: string, { isPurge = false } = {}): Promise<boolean> {
   for (;;) {
     const joined = await syncRepository.isJoined();
     const prepared = await prepareAnyway('note', await getDB().get(STORES.NOTES, id), joined);
@@ -563,11 +586,13 @@ export async function recordNoteDeletion(id: string): Promise<void> {
     const isDone = await writeTogether([...NOTE_CHANGE_STORES, STORES.DELETIONS], async tx => {
       if (await isJoinedIn(tx) !== joined) return false;
       const note = await tx.objectStore(STORES.NOTES).get(id);
+      if (isPurge && (!note?.deleted || (await deviceIn(tx))?.joinStage !== undefined)) return 'left';
+      const deletedAt = isPurge && note ? lastTouched(note) : new Date().toISOString();
       if (!joined) {
-        await tx.objectStore(STORES.DELETIONS).put({ id, deletedAt: new Date().toISOString(), synced: false });
+        await tx.objectStore(STORES.DELETIONS).put({ id, deletedAt, synced: false });
       } else if (note) {
         const current = { ...prepared, ownToken: note.contentHash || prepared.ownToken };
-        await tx.objectStore(STORES.DELETIONS).put(deletionOf('note', note, current, await syncStateOf(tx, id)));
+        await tx.objectStore(STORES.DELETIONS).put(deletionOf('note', note, current, await syncStateOf(tx, id), deletedAt));
       }
 
       await deleteVersionsIn(tx, id);
@@ -575,7 +600,7 @@ export async function recordNoteDeletion(id: string): Promise<void> {
       await tx.objectStore(STORES.SYNC_METADATA).delete(`note:${id}`);
       return true;
     });
-    if (isDone) return;
+    if (isDone) return isDone === true;
   }
 }
 
@@ -613,6 +638,7 @@ export async function recordSearchChange(id: string, updates: Partial<SavedSearc
         modifiedAt: new Date().toISOString(),
         version: read.version + 1,
         needsSync: true,
+        ...(read.lackedToken && { lackedToken: undefined }),
         ...(joined && revise(read, prepared)),
       };
       await tx.objectStore(STORES.SAVED_SEARCHES).put(updated);

@@ -4,8 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FakeRequest } from '../../test/fakeSealedServer';
 import type { WireItem } from '../../test/sealedAcceptance';
 import {
-  closeVault, DAY, encrypt, EARLIER, ID, joinedVault, noteBody, NOW, pushes, searchBody, sealed, sealedDeletion, serverBody, synced, token, versionBody,
-  type JoinedVault,
+  closeVault, DAY, encrypt, EARLIER, ID, joinedVault, noteBody, NOW, pushes, saveTwice, searchBody, sealed, sealedDeletion, serverBody, synced, textsOnServer,
+  token, versionBody, type JoinedVault,
 } from '../../test/sealedVault';
 import { getSent } from '../../test/sealedRecords';
 import type { DeletionRecord, Note, NoteVersion, SavedSearch } from '../types';
@@ -357,6 +357,27 @@ describe('a deletion that goes up', () => {
   });
 });
 
+it('a note deleted for good in the middle of a conflict is back with the other side, which nobody had decided about, and can be deleted again', async () => {
+  const note = await sharedNote('base');
+  await changedElsewhere(note.id);
+  await noteService.updateNote(note.id, { content: 'mine' });
+  expect((await synced(vault)).conflictNoteIds).toEqual([note.id]);
+
+  await noteService.permanentlyDeleteNote(note.id);
+  await synced(vault);
+  await synced(vault);
+  expect(vault.server.held(vault.account, 'note', note.id)?.gone).toBe(false);
+  expect(await noteService.getNote(note.id)).toMatchObject({ content: 'theirs', deleted: false });
+  expect(isInConflict(await stateOf(note.id))).toBe(false);
+  expect(await getConflictInfo(note.id)).toBeNull();
+
+  await noteService.permanentlyDeleteNote(note.id);
+  await synced(vault);
+  await synced(vault);
+  expect(vault.server.held(vault.account, 'note', note.id)?.gone).toBe(true);
+  expect(await noteOf(note.id)).toBeUndefined();
+});
+
 describe('a push that is refused for what the server has', () => {
   it('becomes a conflict, with both sides whole and what they were built on', async () => {
     const note = await sharedNote('base', ['Work']);
@@ -481,6 +502,21 @@ describe('a push that is refused for what the server has', () => {
     await synced(vault);
     expect(pushes(vault)[1]).toEqual([`note ${note.id}`]);
     expect(isInConflict(await stateOf(note.id))).toBe(true);
+  });
+
+  it('takes what was saved meanwhile along when it goes again', async () => {
+    const note = await sharedNote();
+    await noteService.updateNote(note.id, { content: 'mine' });
+    let isFirst = true;
+    vault.server.before = async request => {
+      if (!hasNote(request) || !isFirst) return undefined;
+      isFirst = false;
+      await saveTwice(note.id);
+      return refusing(request);
+    };
+    await synced(vault);
+    expect((await serverBody(vault, 'note', note.id))!.content).toBe('newer');
+    expect(await textsOnServer(vault, note.id)).toContain('older');
   });
 
   it('without ever saying for what is left unsent and told, and doesn\'t go round and round', async () => {

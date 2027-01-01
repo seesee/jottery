@@ -8,6 +8,7 @@ import type { Note, NoteVersion } from '../types';
 import { getDB, STORES, writeTogether, type JotteryDB } from './db';
 import { isJoinedIn, sentKey } from './syncRepository';
 import { compareTimestamps } from '../utils/timestamps';
+import { filesIn } from '../utils/storedAttachments';
 
 interface SnapshotMetadata {
   syncedAt: string;
@@ -31,7 +32,7 @@ interface Snapshot {
 function holdsSameContents(version: NoteVersion, note: Note): boolean {
   const same = (held: string[], wanted: string[]) =>
     held.length === wanted.length && held.every((value, index) => value === wanted[index]);
-  const ids = (attachments: Note['attachments'] | undefined) => (attachments ?? []).map(a => a.id);
+  const ids = (attachments: Note['attachments'] | undefined) => filesIn(attachments).map(a => a.id);
 
   // Ciphertexts, which change only when what they hold does. Tags are encrypted again
   // when a version is pulled, so one of those can be kept twice, but nothing is lost.

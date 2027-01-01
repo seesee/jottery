@@ -1,16 +1,18 @@
 /** The shared rules for a pulled item (docs/sync-rules-fixture.json) through the real store: each case is stored, applied, and looked at */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import rules from '../../../docs/sync-rules-fixture.json';
+import { caseBodies, type SameNoteCase } from '../../test/sameNote';
 import { closeVault, EARLIER, encrypt, ID, joinedVault, noteBody, runOf, token, type JoinedVault } from '../../test/sealedVault';
 import type { DeletionRecord, Note } from '../types';
 import { getDB, STORES } from './db';
 import type { LocalItem, PullAction, RemoteItem } from './pullRules';
 import type { DeletionBody } from './sealedBody';
+import { noteFrom } from './sealedItems';
 import { applyNote } from './sealedNotes';
 import { isInConflict, syncRepository } from './syncRepository';
 
 interface Case { name: string; local: LocalItem; remote: RemoteItem; action: PullAction }
-type Stored = Case & { remote: { state: 'live' | 'gone'; token: string; chain: string[] } };
+type Stored = Case & { remote: { state: 'live' | 'gone'; token: string; chain: string[] }; isBinned?: boolean };
 
 let vault: JoinedVault;
 beforeEach(async () => { vault = await joinedVault(); });
@@ -41,8 +43,9 @@ const outcomes: Partial<Record<PullAction, (given: Stored, before: Note | undefi
   async ignore(_given, before) {
     expect(await note()).toEqual(before);
   },
-  async take({ remote }) {
-    expect(await note()).toMatchObject({ contentHash: token(remote.token), needsSync: false, deleted: false });
+  async take({ remote, isBinned = false }) {
+    expect(await note()).toMatchObject({ contentHash: token(remote.token), needsSync: false, deleted: isBinned });
+    expect(await waits()).toBe(false);
     expect(await deletion()).toBeUndefined();
   },
   async push({ local }) {
@@ -70,17 +73,32 @@ const outcomes: Partial<Record<PullAction, (given: Stored, before: Note | undefi
 };
 
 describe('a pulled note goes by the shared rules in the store too', () => {
-  const cases = (rules.cases as Case[]).filter((each): each is Stored => each.remote.state === 'live' || each.remote.state === 'gone');
-  it('of which most can be stored', () => expect(cases).toHaveLength(71));
+  const storable = (cases: unknown) => (cases as Case[]).filter((each): each is Stored => each.remote.state === 'live' || each.remote.state === 'gone');
+  const cases = storable(rules.cases);
+  const whileJoining = storable(rules.casesWhileJoining);
+  it('of which most can be stored', () => expect(cases).toHaveLength(76));
 
-  it.each(cases.map(given => [given.name, given] as const))('%s', async (_name, given) => {
+  it.each([...cases.map(given => [given.name, given, false] as const), ...whileJoining.map(given => [given.name, given, true] as const)])('%s', async (_name, given, isJoining) => {
     await hold(given.local);
     const before = await note();
     const { hashChain, ...theirs } = noteBody({ hashChain: given.remote.chain.map(token) });
     const body = given.remote.state === 'live'
       ? { ...theirs, hashChain }
       : { type: 'deletion', deletedAt: EARLIER, extra: {}, contentHash: hashChain[0], hashChain } as unknown as DeletionBody;
-    await applyNote(await runOf(vault), ID(1), body);
+    await applyNote({ ...await runOf(vault), isJoining }, ID(1), body);
     await outcomes[given.action]!(given, before);
+  });
+
+  it.each((rules.casesOfSameNote as unknown as SameNoteCase[]).map(given => [given.name, given] as const))('%s', async (_name, given) => {
+    const { own, theirs } = await caseBodies(given);
+    await hold(given.local);
+    const held = (await note())!;
+    await getDB().put(STORES.NOTES, { ...held, ...await noteFrom({ ...own, id: ID(1) }), needsSync: true, serverHash: held.serverHash, deletionHeld: held.deletionHeld });
+    const run = await runOf(vault);
+    await applyNote(run, ID(1), { ...theirs, id: ID(1) });
+    await outcomes[given.action]!({ ...given, isBinned: theirs.deleted }, held);
+    expect(run.outcome.conflictNoteIds).toEqual(given.action === 'conflict' ? [ID(1)] : []);
+    // The dates are the server's then
+    if (given.action === 'take') expect(await note()).toMatchObject({ createdAt: theirs.createdAt, modifiedAt: theirs.modifiedAt });
   });
 });

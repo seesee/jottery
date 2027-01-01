@@ -590,8 +590,7 @@
         "button": "Change Password",
         "success": "Password changed successfully",
         "error": "Failed to change password: {error}",
-        "serverKeyFailed": "Your password was changed on this device, but the server couldn't be updated. It will try again the next time you unlock. Until then, a new device would need your old password.",
-        "keyStaysTheSame": "Your encryption key stays the same, so old backups still open with your old password. Keep them safe."
+        "serverKeyFailed": "Your password was changed on this device, but the server couldn't be updated. It will try again the next time you unlock. Until then, a new device would need your old password."
       },
       "connectionDetails": {
         "title": "Connection Details",
@@ -1644,5 +1643,358 @@
     "noteDetails": "Note details",
     "fullWindow": "Full window",
     "unsavedLost": "What you drew last couldn't be saved, and will be lost."
+  },
+  "accountSync": {
+    "safe": "Your notes are safe on this device.",
+    "notesPassword": "Notes password",
+    "carryOn": "Carry on",
+    "later": "Later",
+    "openSettings": "Open sync settings",
+    "upgrade": {
+      "title": "Upgrade your synced notes",
+      "body": "This version protects them better, and your other devices need updating before they can sync again. It may take a few minutes. Keep Jottery open.",
+      "oldVersion": "Afterwards, don't open an older version of Jottery on this device.",
+      "amount": "Notes on the server: {count}",
+      "start": "Upgrade",
+      "neverSynced": "These notes haven't been upgraded yet. If another of your devices has already upgraded them, stop: something is wrong with this server.",
+      "stopHere": "Don't upgrade",
+      "goAhead": "Go ahead",
+      "refused": "The server no longer syncs without it. Your notes are safe on this device.",
+      "begunOn": "{device} has already begun to upgrade them. If it's still at it, let it finish there.",
+      "begun": "Another device has already begun to upgrade them. If it's still at it, let it finish there."
+    },
+    "join": {
+      "title": "Your notes password is needed",
+      "upgraded": "Your synced notes were upgraded on another device. Enter your notes password to carry on syncing.",
+      "replaced": "Your encryption key was replaced. Enter your notes password to carry on syncing.",
+      "own": "This device gave your account its encryption key. Enter your notes password to finish.",
+      "newPassword": "If you chose a new notes password there, enter that one.",
+      "gettingTitle": "Getting your synced notes",
+      "working": "Getting your synced notes. Keep Jottery open.",
+      "wrong": "That password doesn't open your account's encryption key. Nothing has changed.",
+      "wrongHere": "That isn't the password that unlocks this device. Nothing has changed.",
+      "almost": "One thing is left: the account has another encryption key by now. Enter your notes password once more.",
+      "goesOn": "This device has the key, so you don't need the password again. The next sync does the rest.",
+      "done": "Your notes are syncing again.",
+      "doneDiffers": "Your notes are syncing again. This device still unlocks with its own password.",
+      "unknown": "Don't know the account's password?",
+      "useOwnHint": "This device can give the account its own password instead. Devices that you add, or that have to sign in again, will ask for this password.",
+      "devicePassword": "The password that unlocks this device",
+      "useOwn": "Use this device's password",
+      "enter": "Enter password",
+      "givingOwn": "Giving your account this device's password…"
+    },
+    "password": {
+      "differsTitle": "Your account has another notes password",
+      "differs": "It isn't the one that unlocks this device. Your notes still sync, but a device that you add asks for the account's password.",
+      "cannotOpenTitle": "This device's password doesn't open your account's key",
+      "cannotOpen": "The encryption key on the server couldn't be opened with it. Your notes still sync, but you may not be able to add a device with this password.",
+      "damagedTitle": "Your account's key on the server can't be read",
+      "damaged": "No password opens it as it is. Your notes still sync, but you can't add a device until this one gives the server the key again.",
+      "fixHint": "To have one password for both, give the account this device's. Devices that you add, or that have to sign in again, will ask for this password.",
+      "fixed": "Your account now has this device's password.",
+      "owed": "The server's copy of your encryption key still opens with your old password. That changes the next time you unlock Jottery online. Until then, adding a device needs the old one.",
+      "takesOver": "Your account has another notes password now. The new one replaces that too. Devices that you add, or that have to sign in again, will ask for this password.",
+      "limits": "Old backups, and anyone who already has your encryption key, aren't affected.",
+      "limitsReplace": "Old backups, and anyone who already has your encryption key, aren't affected. If you think your password has leaked, replace the encryption key instead.",
+      "owedTitle": "Your account still opens with your old password"
+    },
+    "emptied": {
+      "title": "Sync is paused",
+      "body": "The notes on the server were deleted. Upload this device's notes?",
+      "keepPaused": "Keep sync paused",
+      "upload": "Upload",
+      "password": "Enter your notes password to upload this device's notes.",
+      "paused": "The notes on the server were deleted. Nothing is deleted here.",
+      "working": "Uploading this device's notes. Keep Jottery open."
+    },
+    "move": {
+      "upgradeTitle": "Upgrading your synced notes",
+      "replaceTitle": "Replacing your encryption key",
+      "starting": "Getting ready…",
+      "read": "Read: {read}",
+      "readOf": "Read: {read} of {of}",
+      "sent": "Uploaded: {sent}",
+      "files": "Files uploaded: {files}",
+      "keepOpen": "Keep Jottery open. You can go on writing: what you write is uploaded afterwards.",
+      "mayLock": "If Jottery locks itself meanwhile, enter your notes password, and it goes on from there.",
+      "stopHint": "You can stop at any time. Nothing is lost, and you can carry on later.",
+      "waiting": "The server can't go on just now. Trying again in {seconds} seconds.",
+      "retrying": "Trying again…",
+      "background": "Hide",
+      "show": "Show",
+      "stop": "Stop",
+      "stopping": "Stopping…",
+      "waits": "Your changes wait on this device until this is done.",
+      "unfinishedUpgrade": "The upgrade isn't finished",
+      "unfinishedReplace": "The encryption key isn't replaced yet",
+      "unfinished": "Nothing is lost. Enter your notes password to carry on.",
+      "giveUp": "Give up",
+      "giveUpHint": "Giving up drops what was prepared. Your synced notes stay as they are.",
+      "gaveUp": "Your synced notes stay as they were.",
+      "mayBeDone": "It isn't certain yet whether this was finished. Carry on to find out.",
+      "stopped": "Nothing has been switched over. What was prepared is kept, and you can carry on later.",
+      "roomUsed": "The new copy needs room of its own beside the old one. So far it takes {size}.",
+      "upgradeDone": "Your synced notes are upgraded",
+      "upgradeDoneBody": "Update Jottery on your other devices. They'll ask for your notes password.",
+      "replaceDone": "Your encryption key is replaced",
+      "replaceDoneBody": "Your other devices will ask for your notes password. Check that you know every device on your account.",
+      "leftBehind": "Left behind: {count}",
+      "oldCopies": "The server is still removing earlier copies. That can take an hour.",
+      "accountPassword": "Your account has another notes password. Enter that one.",
+      "vaultPassword": "The password was changed meanwhile. Enter the one that unlocks this device now.",
+      "passwordTitle": "Enter your notes password",
+      "progress": "{percent}% read",
+      "switched": "Your account has been switched over already. This device follows with its next sync, and asks for your notes password if it needs it.",
+      "uncertainTitle": "The server's last answer didn't arrive",
+      "uncertain": "It isn't certain yet whether your notes were switched over. Enter your notes password to find out.",
+      "giveUpTitle": "Giving up",
+      "givingUp": "What was prepared is being deleted, here and on the server. You can go on writing.",
+      "notGivenUp": "It isn't given up yet. You can try that again, or carry on instead.",
+      "passwordChanged": "Your notes password has changed already. Use the new one on this device."
+    },
+    "left": {
+      "title": "Some things can't be converted",
+      "intro": "Everything else is ready. These can't go along: {count}",
+      "grown": "The list has changed since you last saw it. What's new is marked.",
+      "new": "New",
+      "here": "This device has a good copy, which goes up afterwards",
+      "copy": "These notes can be kept as copies",
+      "copyHint": "A copy is a note of its own. It goes up afterwards.",
+      "oldOnly": "These stay only in the old copy",
+      "oldOnlyHint": "The server keeps the old copy for 30 days. Only whoever runs it can get at it.",
+      "lost": "These will be gone from the server",
+      "lostHint": "The old copy is deleted as soon as the key is replaced.",
+      "gone": "These were deleted already",
+      "keepCopies": "Keep copies of these notes",
+      "agree": "Leave {count} behind and finish",
+      "agreeCopies": "Keep the copies, leave {count} behind",
+      "notNow": "Not now",
+      "untitled": "No title",
+      "earlier": "with an earlier state",
+      "copied": "A copy is kept",
+      "reason": {
+        "unreadable": "Can't be decrypted",
+        "badId": "Has an internal name that can't be used",
+        "badDate": "Has a date that can't be read",
+        "tooLarge": "Is too large",
+        "refused": "The server doesn't take it"
+      }
+    },
+    "elsewhere": {
+      "title": "Another device is at work",
+      "body": "{device} is preparing your synced notes.",
+      "unnamed": "A device that is no longer on your account was preparing your synced notes.",
+      "wait": "Let it finish there. If it has stopped for good, you can take over once it has done nothing for 15 minutes.",
+      "takeOver": "Take over",
+      "takeOverHint": "This device starts afresh, and the other one stops. Nothing is lost on either.",
+      "lostTitle": "Another device took over",
+      "lost": "{device} is preparing your synced notes now. Nothing is lost here. This device asks for your notes password once that's done.",
+      "lastSeen": "Last heard of: {time}",
+      "password": "Enter your notes password to take over.",
+      "anotherDevice": "Another device"
+    },
+    "replace": {
+      "title": "Replace encryption key",
+      "what": "All your synced notes are uploaded again under a new key. Your other devices will ask for your notes password.",
+      "limits": "Copies that someone already has can still be read, and each device's own storage keeps its key. Jottery can't delete old copies in the backups of whoever runs the server. They can still be read with the old key.",
+      "devices": "Check the list of your devices too, and remove any that you don't know.",
+      "openDevices": "Show my devices",
+      "current": "Current notes password",
+      "check": "Continue",
+      "choose": "Which password should the new key have?",
+      "keep": "Keep my current password",
+      "keepHint": "For when you've just changed it.",
+      "change": "Choose a new password",
+      "changeHint": "It also unlocks this device from now on.",
+      "start": "Replace key",
+      "amount": "Notes on this device: {count}"
+    },
+    "attention": {
+      "title": "Synced, but not everything is in step",
+      "count": "To look at: {count}",
+      "show": "Show in Vault Health"
+    },
+    "note": {
+      "unsent": "The server's copy of this note can't be verified. Your changes stay on this device until you've settled that.",
+      "settle": "Settle it"
+    },
+    "conflict": {
+      "deleted": "This note was deleted on the other side.",
+      "acceptDeletion": "Delete it here too",
+      "changed": "The conflict changed while you were looking at it, so nothing was done. This is how it stands now.",
+      "over": "This conflict is already settled."
+    },
+    "health": {
+      "unverifiedTitle": "Can't be verified",
+      "unverifiedHint": "What the server has under these names isn't what it should be, so it wasn't stored. Your own copies are unchanged, and their changes aren't uploaded until this is settled.",
+      "fetchAgain": "Fetch again",
+      "replace": "Replace with this device's copy",
+      "replaceTitle": "Replace the server's copy?",
+      "replaceMessage": "The next sync puts this device's copy in its place, for all your devices.",
+      "fetched": "It could be read this time, and is stored.",
+      "notOnServer": "The server doesn't have it any more.",
+      "replaced": "This device's copy goes up with the next sync.",
+      "noCopy": "This device has no copy to put in its place, or it's in a conflict.",
+      "heldTitle": "Not uploaded",
+      "heldHint": "These stay safe on this device. They're tried again when they change, or after a day.",
+      "lostTitle": "Notes that the server lost",
+      "lostHint": "The server had these, and then no longer did. This device's text is in the note's history, or the note is in the recycle bin.",
+      "more": "And more that there's no room to list: {count}",
+      "held": {
+        "tooLarge": "Too large for the server",
+        "refused": "The server doesn't take it",
+        "unreadable": "Can't be read on this device",
+        "value": "Has something in it that can't be uploaded"
+      },
+      "unverified": {
+        "unreadable": "Can't be decrypted",
+        "contradiction": "Contradicts itself",
+        "missing": "The server names it, but doesn't give it"
+      },
+      "notFetched": "That didn't help. The server can't be reached, or what it has still can't be verified."
+    },
+    "stop": {
+      "restored": {
+        "title": "The server has older notes than this device",
+        "body": "It may have been restored from an old backup, so sync has stopped. You can delete the notes on the server and then upload this device's."
+      },
+      "needsKey": {
+        "title": "Your notes password is needed",
+        "body": "Your account has another encryption key. Enter your notes password to carry on syncing."
+      },
+      "needsUpgrade": {
+        "title": "Your synced notes need upgrading",
+        "body": "Upgrade them in the sync settings to carry on syncing."
+      },
+      "emptied": {
+        "title": "The notes on the server were deleted",
+        "body": "Sync is paused until you choose whether to upload this device's notes."
+      },
+      "noKeyYet": {
+        "title": "Your account has no encryption key yet",
+        "body": "It gets one the next time you unlock Jottery while the server can be reached."
+      },
+      "oldServer": {
+        "title": "This server needs updating",
+        "body": "This server needs updating before Jottery can sync with it."
+      },
+      "revoked": {
+        "title": "This device isn't connected any more",
+        "body": "It was removed from your account. Connect it again in the sync settings."
+      },
+      "disabled": {
+        "title": "Your account isn't active",
+        "body": "It's deactivated or waiting for approval. Ask whoever runs the server."
+      },
+      "switchedOff": {
+        "title": "This server doesn't allow that yet",
+        "body": "Whoever runs it has to switch it on first."
+      },
+      "updateApp": {
+        "title": "Jottery needs updating",
+        "body": "Your account uses something that this version doesn't know. Update Jottery on this device."
+      },
+      "moving": {
+        "title": "Your account changed meanwhile",
+        "body": "Try again in a moment."
+      },
+      "overQuota": {
+        "title": "Your account is full",
+        "body": "Permanently delete some notes or files, or ask whoever runs the server for more room."
+      },
+      "busy": {
+        "title": "The server is busy",
+        "body": "Try again in a few minutes."
+      },
+      "offline": {
+        "title": "The server can't be reached",
+        "body": "Try again when you're connected."
+      },
+      "timedOut": {
+        "title": "The server took too long",
+        "body": "Try again in a few minutes."
+      },
+      "serverError": {
+        "title": "Something went wrong on the server",
+        "body": "Try again later. If it goes on, tell whoever runs the server."
+      },
+      "unreadableReply": {
+        "title": "The server's answer can't be used",
+        "body": "It wasn't what Jottery expected. If it goes on, tell whoever runs the server."
+      },
+      "replyTooLarge": {
+        "title": "The server's answer is too large",
+        "body": "Jottery didn't read it to the end. If it goes on, tell whoever runs the server."
+      },
+      "locked": {
+        "title": "Jottery was locked",
+        "body": "It carries on once you unlock."
+      },
+      "cancelled": {
+        "title": "Stopped",
+        "body": "You can carry on whenever you like."
+      },
+      "left": {
+        "title": "This device's connection has changed",
+        "body": "Sync was switched off, or the device was connected to another account."
+      },
+      "alreadySyncing": {
+        "title": "A sync is already running",
+        "body": "It may be in another window. Try again once it's done."
+      },
+      "failed": {
+        "title": "Something went wrong on this device",
+        "body": "Try again. If it goes on, restart Jottery."
+      },
+      "unknownUser": {
+        "title": "This device doesn't know its account",
+        "body": "It was connected by an old version of Jottery. Connect it again in the sync settings."
+      },
+      "unreadableKey": {
+        "title": "Your account's key on the server can't be read",
+        "body": "No password opens it as it is. On a device that still syncs, change your notes password: that gives the server the key again."
+      },
+      "alreadyMoved": {
+        "title": "Your synced notes are upgraded already",
+        "body": "There's nothing left to do."
+      },
+      "noKey": {
+        "title": "Your account has no encryption key",
+        "body": "This device has never synced it, so it can't tell whether it can read the notes. Start on a device that has."
+      },
+      "foreignKey": {
+        "title": "This device can't read the notes on the server",
+        "body": "They're encrypted with another key. Start on a device that can show them."
+      },
+      "noGenerationLeft": {
+        "title": "The server can't give this account another key",
+        "body": "Tell whoever runs the server."
+      },
+      "keepsChanging": {
+        "title": "Your synced notes keep changing",
+        "body": "Another device is uploading, so this doesn't get finished. Close Jottery there, then carry on here."
+      },
+      "copyIncomplete": {
+        "title": "The server doesn't keep what it's sent",
+        "body": "It says that something is missing, however often it's uploaded. Tell whoever runs the server."
+      },
+      "tooMuchLeft": {
+        "title": "Too much can't be converted",
+        "body": "The list is too long for the server. Start on a device that can show your notes."
+      },
+      "notCommitted": {
+        "title": "The server didn't finish",
+        "body": "It said that it was done, and then that it wasn't. Try again later."
+      },
+      "restoredBefore": "It may have been restored from a backup that is older than the upgrade, so sync has stopped. Ask whoever runs the server for a newer backup."
+    },
+    "close": "Close",
+    "kind": {
+      "note": "Note",
+      "version": "Earlier version",
+      "search": "Saved search",
+      "file": "File"
+    }
   }
 }

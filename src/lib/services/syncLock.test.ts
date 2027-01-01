@@ -3,6 +3,7 @@ import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { closeVault, ID, joinedVault, NOW, SYNC_KEY, type JoinedVault } from '../../test/sealedVault';
+import { OTHER_SERVER } from '../../test/secrets';
 import { isSyncing, notes, settings, syncProgress } from '../stores/appStore';
 import { arrayBufferToBase64 } from '../utils/base64';
 import { cryptoService } from './crypto';
@@ -13,6 +14,7 @@ import { alone } from './syncLock';
 import { syncRepository } from './syncRepository';
 import { syncService } from './syncService';
 import { repairAttachment } from './vaultHealthService';
+import { joinAtOnce } from '../../test/joinAtOnce';
 
 let vault: JoinedVault;
 let tabs: FakeLocks | undefined;
@@ -40,7 +42,7 @@ class FakeLocks {
 }
 
 const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200 });
-const join = () => syncRepository.join(SYNC_KEY, vault.account.generation, vault.account.keyId);
+const join = () => joinAtOnce(SYNC_KEY, vault.account.generation, vault.account.keyId);
 const paths = () => vault.server.requests.map(({ path }) => path);
 const inProgress = { success: false, error: 'Sync already in progress' };
 
@@ -150,7 +152,7 @@ describe.each(['with Web Locks', 'without them'])('%s, joining an account', brow
 
 describe('with a second tab,', () => {
   let locks: FakeLocks;
-  const NAME = 'jottery-sealed-sync';
+  const NAME = 'jottery-sealed-sync:jottery';
   beforeEach(() => {
     locks = new FakeLocks();
     vi.stubGlobal('navigator', { onLine: true, locks });
@@ -173,6 +175,17 @@ describe('with a second tab,', () => {
     expect(get(isSyncing)).toBe(false);
     expect(await repairAttachment(ID(50))).toBe('failed');
     expect(paths()).toEqual([]);
+  });
+
+  it('another notebook of the same site, which is a vault of its own, holds up nothing', async () => {
+    locks.held = [{ name: 'jottery-sealed-sync:jottery-recipes', mode: 'exclusive' }];
+    serveToday();
+    expect(await syncService.syncNow()).toEqual({ success: true });
+    await alone(join);
+    expect(await syncRepository.isJoined()).toBe(true);
+
+    vi.stubGlobal('location', { pathname: '/recipes' });
+    expect(await alone(async () => 'ran')).toBe('taken');
   });
 
   it('a sync goes the new way if an account was joined just before its turn', async () => {
@@ -206,13 +219,13 @@ describe('a sync that this device disconnects in the middle of', () => {
   };
   /** Another server, by the same steps as in the app */
   const connect = async () => syncRepository.updateMetadata({
-    syncEnabled: true, syncEndpoint: 'https://other.example.org', userId: ID(910), clientId: ID(911),
+    syncEnabled: true, syncEndpoint: OTHER_SERVER, userId: ID(910), clientId: ID(911),
     apiKey: JSON.stringify(await cryptoService.encryptText('another key', requireMasterKey())),
   });
 
   describe.each([
     ['and that is all', async () => {}, () => null],
-    ['and connects again', async () => { await connect(); }, () => expect.objectContaining({ syncEndpoint: 'https://other.example.org' })],
+    ['and connects again', async () => { await connect(); }, () => expect.objectContaining({ syncEndpoint: OTHER_SERVER })],
   ])('%s', (_what, then, left) => {
     const expectNothingOfIt = async () => {
       const stored = await metadata();

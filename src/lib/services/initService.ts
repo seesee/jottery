@@ -22,11 +22,14 @@ import { CRYPTO_PBKDF2_ITERATIONS, CRYPTO_WRAPPING_ITERATIONS, CRYPTO_WRAPPING_K
 import type { EncryptionResult } from '../types/crypto';
 import { restoreFromBackup as restoreBackupData, verifyBackupContents, verifyBackupPassword } from './backupService';
 import { backupSchedulerService } from './backupSchedulerService';
-import { clearAllStores, deleteDB, initDB } from './db';
+import { clearAllStores, deleteDB, initDB, STORES, writeTogether } from './db';
+import { hashOf, ownConnection, sendOwedKey, sendPendingKey, wrapAllForServer, type KeyStanding } from './sealedVault';
 import { syncService } from './syncService';
+import { passwordUnlocksVault } from './vaultPassword';
 import { pendingSyncSetup, restrictConnections, serverToAllow } from './cspService';
 import { searchService } from './searchService';
-import { AccountKeyExistsError, AccountKeyUnreadableError, LocalNotesOrphanedError, ValidationError } from '../errors';
+import { followUnlock } from './unlockFollowUp';
+import { AccountKeyExistsError, AccountKeyUnreadableError, ApplicationLockedError, LocalNotesOrphanedError, ValidationError } from '../errors';
 import { isNotesPasswordLongEnough, MIN_NOTES_PASSWORD_LENGTH } from '../utils/passwordRules';
 import { toast } from '../utils/toast.svelte';
 import { get } from 'svelte/store';
@@ -205,7 +208,7 @@ export async function unlock(password: string): Promise<void> {
 
   // Make sure other devices can onboard: the server needs a copy of the key.
   // Runs in the background so a slow or offline server never delays unlock.
-  void ensureServerWrappedKey(password);
+  void followUnlock(password).then(isSeenTo => isSeenTo ? undefined : ensureServerWrappedKey(password));
 
   noteService.purgeOldDeletedNotes().catch(error => {
     console.warn('[Unlock] Could not empty old notes from the recycle bin:', error);
@@ -403,12 +406,16 @@ export async function applyConnectionPolicy(): Promise<void> {
  * Change the password (enabled by envelope encryption — no re-encryption needed)
  *
  * The local change always stands. `serverKeyUpdated` is false if the server's copy
- * couldn't be updated, in which case the upload is retried at the next unlock.
+ * couldn't be updated, in which case the upload is retried at the next unlock, or for a sealed
+ * account with the next sync. `passwordChangedElsewhere` says that this won't happen, as
+ * another device has given the server's copy another password meanwhile.
+ * @param onChanged - Called as soon as the new password unlocks the vault. What fails after that doesn't take it back
  */
 export async function changePassword(
   currentPassword: string,
-  newPassword: string
-): Promise<{ serverKeyUpdated: boolean }> {
+  newPassword: string,
+  onChanged?: () => void
+): Promise<{ serverKeyUpdated: boolean; passwordChangedElsewhere?: true }> {
   if (!isNotesPasswordLongEnough(newPassword)) {
     throw new ValidationError(`Password must be at least ${MIN_NOTES_PASSWORD_LENGTH} characters`, 'newPassword');
   }
@@ -448,26 +455,44 @@ export async function changePassword(
   });
   const newLocalWrapped = await cryptoService.wrapMasterKey(newDeviceKey, currentMasterKey.keyBytes);
 
-  // Update local encryption metadata
-  await encryptionRepository.setMetadata({
-    ...metadata,
-    envelopeVersion: 1,
-    deviceSalt: arrayBufferToBase64(newDeviceSalt),
-    localWrappedMaster: JSON.stringify(newLocalWrapped),
-    wrappingKdfVersion: CRYPTO_WRAPPING_KDF_VERSION,
-    // Clear legacy fields
-    salt: undefined,
-    iterations: undefined,
-  });
+  // Update local encryption metadata. The server of a sealed account is owed its key under the
+  // new password from the same moment, so that nothing between the two can lose that
+  for (let isStored = false; !isStored;) {
+    const oweServer = await wrapAllForServer(newPassword);
+    isStored = await writeTogether([STORES.ENCRYPTION, STORES.SEALED_SYNC, STORES.SEALED_MOVE], async tx => {
+      if (!await oweServer(tx)) return false; // it has left or joined since
+      await encryptionRepository.setMetadataIn(tx, {
+        ...metadata,
+        envelopeVersion: 1,
+        deviceSalt: arrayBufferToBase64(newDeviceSalt),
+        localWrappedMaster: JSON.stringify(newLocalWrapped),
+        wrappingKdfVersion: CRYPTO_WRAPPING_KDF_VERSION,
+        // Clear legacy fields
+        salt: undefined,
+        iterations: undefined,
+      });
+      return true;
+    });
+  }
+
+  onChanged?.();
 
   // Re-wrap master key for server (if sync configured)
   let serverKeyUpdated = true;
   const syncMetadata = await syncRepository.getMetadata();
+  const told = (standing: KeyStanding | 'owed') =>
+    ({ serverKeyUpdated: standing === 'inStep', ...(standing === 'changedElsewhere' && { passwordChangedElsewhere: true } as const) });
+  const later = (error: unknown) => { console.warn('[ChangePassword] The server\'s key is to be updated later:', error); };
   if (await syncRepository.isJoined()) {
-    // A sealed account keeps another key, which nothing re-wraps yet. A new device needs the old password
-    serverKeyUpdated = false;
-    await syncRepository.updateMetadata({ serverKeyStale: true });
-  } else if (syncMetadata?.syncEnabled && syncMetadata.userId && syncMetadata.apiKey && syncMetadata.syncEndpoint) {
+    // What can't be sent now goes with the next sync, or as this device joins with the key that it made
+    return told(await sendOwedKey(undefined, newPassword).catch(later) ?? 'owed');
+  }
+  if ((await syncRepository.getMove())?.owedWrappedKey) {
+    // It made the account's key, and hasn't joined with it yet
+    const standing = await ownConnection().then(asker => sendPendingKey(asker, newPassword)).catch(later);
+    if (standing) return told(standing);
+  }
+  if (syncMetadata?.syncEnabled && syncMetadata.userId && syncMetadata.apiKey && syncMetadata.syncEndpoint) {
     try {
       await uploadWrappedKey(newPassword, currentMasterKey.keyBytes, { replace: true });
       console.log('[ChangePassword] ✓ Server wrapped key updated');
@@ -477,55 +502,13 @@ export async function changePassword(
       // need that one. Without this, unlock would read the mismatch as a change
       // made somewhere else, and never repair it.
       serverKeyUpdated = false;
-      await syncRepository.updateMetadata({ serverKeyStale: true });
+      // Only for this account: at the next one, unlock would overwrite a password given elsewhere
+      await syncRepository.updateMetadata({ serverKeyStale: true }, { apiKey: syncMetadata.apiKey });
     }
   }
 
   console.log('[ChangePassword] ✓ Password changed successfully (no re-encryption needed)');
   return { serverKeyUpdated };
-}
-
-/**
- * Check whether a password unlocks the vault held in memory.
- *
- * The password is checked against the local encryption metadata rather than
- * against whatever the caller happens to know, so a mistyped or wrong password
- * (for example the server password) is caught before it is used to wrap
- * anything.
- */
-async function passwordUnlocksVault(
-  password: string,
-  metadata: EncryptionMetadata,
-  masterKeyBytes: Uint8Array
-): Promise<boolean> {
-  try {
-    let candidate: Uint8Array;
-
-    if (metadata.envelopeVersion) {
-      const deviceKey = await cryptoService.deriveKey({
-        password,
-        salt: base64ToUint8Array(metadata.deviceSalt!),
-        iterations: CRYPTO_PBKDF2_ITERATIONS,
-        extractable: false,
-      });
-      candidate = await cryptoService.unwrapMasterKey(deviceKey, JSON.parse(metadata.localWrappedMaster!));
-    } else if (metadata.salt) {
-      const legacyKey = await cryptoService.deriveKey({
-        password,
-        salt: base64ToUint8Array(metadata.salt),
-        iterations: metadata.iterations!,
-        algorithm: 'PBKDF2',
-        extractable: true,
-      });
-      candidate = new Uint8Array(await crypto.subtle.exportKey('raw', legacyKey));
-    } else {
-      return false;
-    }
-
-    return candidate.length === masterKeyBytes.length && candidate.every((byte, i) => byte === masterKeyBytes[i]);
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -554,13 +537,21 @@ async function uploadWrappedKey(password: string, masterKeyBytes: Uint8Array, wr
   const encryptedApiKey = JSON.parse(syncMetadata.apiKey);
   const plaintextApiKey = await cryptoService.decryptText(encryptedApiKey, currentMasterKey.key);
 
+  const blob = JSON.stringify(serverWrapped);
   await authService.putWrappedKey(syncMetadata.syncEndpoint, plaintextApiKey, {
-    blob: JSON.stringify(serverWrapped),
+    blob,
     kdfVersion: CRYPTO_WRAPPING_KDF_VERSION,
     kdfIterations: CRYPTO_WRAPPING_ITERATIONS,
   }, write);
 
-  await syncRepository.updateMetadata({ serverKeyVerified: true, serverKeyStale: false });
+  await syncRepository.updateMetadata({ serverKeyVerified: true, serverKeyStale: false, serverKeySeen: await hashOf(blob) }, { apiKey: syncMetadata.apiKey });
+}
+
+/** Give the server its key under this vault's password, in place of the one that it was read to have */
+export async function finishPasswordChange(password: string, existing: WrappedKeyResponse): Promise<void> {
+  const masterKey = keyManager.getMasterKey();
+  if (!masterKey) throw new ApplicationLockedError();
+  await uploadWrappedKey(password, masterKey.keyBytes, overwriteOf(existing));
 }
 
 /** The key changed between reading it and writing, so the write was refused. */
@@ -729,8 +720,9 @@ export async function ensureServerWrappedKey(notesPassword: string): Promise<voi
     }
 
     if (await unwrapServerBlob(existing, notesPassword, syncMetadata.userId)) {
-      if (!syncMetadata.serverKeyVerified || syncMetadata.serverKeyStale) {
-        await syncRepository.updateMetadata({ serverKeyVerified: true, serverKeyStale: false });
+      const serverKeySeen = await hashOf(existing.blob);
+      if (!syncMetadata.serverKeyVerified || syncMetadata.serverKeyStale || syncMetadata.serverKeySeen !== serverKeySeen) {
+        await syncRepository.updateMetadata({ serverKeyVerified: true, serverKeyStale: false, serverKeySeen }, { apiKey: syncMetadata.apiKey });
       }
       return;
     }
@@ -759,8 +751,8 @@ export async function ensureServerWrappedKey(notesPassword: string): Promise<voi
       // isn't old-format, and this device mustn't repair it at a later unlock either.
       // Its own password change stays marked instead, and is retried.
       if (!finishingPasswordChange) {
-        await syncRepository.updateMetadata({ serverKeyVerified: true });
-        toast.info(get(_)('unlock.passwordChangedElsewhere'));
+        const isMarked = await syncRepository.updateMetadata({ serverKeyVerified: true }, { apiKey: syncMetadata.apiKey });
+        if (isMarked) toast.info(get(_)('unlock.passwordChangedElsewhere'));
       }
     }
   } catch (error) {
@@ -822,7 +814,7 @@ export async function tryMigrateToEnvelope(password: string, masterKeyBytes: Uin
  * This must only ever be given the notes password. The server receives the account
  * password in plaintext, so it could wrap a key of its own choosing under that one.
  */
-async function unwrapServerBlob(wrapped: WrappedKeyResponse, password: string, userId: string): Promise<Uint8Array | null> {
+export async function unwrapServerBlob(wrapped: WrappedKeyResponse, password: string, userId: string): Promise<Uint8Array | null> {
   const iterations = serverWrappingIterations(wrapped);
   if (iterations === null) {
     return null;
@@ -843,7 +835,7 @@ async function unwrapServerBlob(wrapped: WrappedKeyResponse, password: string, u
  * server's word, though, so an unknown scheme is refused, and so is anything below
  * what clients use or high enough to hang the app. Wrapping never uses this value.
  */
-function serverWrappingIterations({ kdfVersion, kdfIterations }: WrappedKeyResponse): number | null {
+export function serverWrappingIterations({ kdfVersion, kdfIterations }: WrappedKeyResponse): number | null {
   if (kdfVersion !== CRYPTO_WRAPPING_KDF_VERSION || !Number.isInteger(kdfIterations)) {
     return null;
   }
@@ -949,7 +941,7 @@ export async function onboardFromServer(
   keyManager.setMasterKey(masterKey);
 
   // Written with the account it belongs to, because the proof is only about that one
-  await syncRepository.updateMetadata({ syncEndpoint: endpoint, userId, serverKeyVerified: true, serverKeyStale: false });
+  await syncRepository.updateMetadata({ syncEndpoint: endpoint, userId, serverKeyVerified: true, serverKeyStale: false, serverKeySeen: await hashOf(wrappedKeyResponse.blob) });
 
   console.log('[Onboard] ✓ Device onboarded via envelope encryption');
 }
@@ -1006,10 +998,13 @@ export async function restoreFromBackup(
     // Using deleteDB instead of clearAllStores because IndexedDB doesn't
     // immediately reclaim space after clear() - only after deleteDatabase()
     console.log('[RestoreFromBackup] Deleting existing database to free space...');
+    // Not in any backup, and needed all the more now that the server may be ahead of this vault
+    const seenAccounts = await syncRepository.getSeenAccounts().catch(() => []);
     try {
       await deleteDB();
       console.log('[RestoreFromBackup] Database deleted, recreating...');
       await initDB();
+      await syncRepository.putSeenAccounts(seenAccounts);
       console.log('[RestoreFromBackup] Database recreated');
     } catch (error) {
       console.warn('[RestoreFromBackup] Failed to delete/recreate database:', error);

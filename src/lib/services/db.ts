@@ -5,11 +5,11 @@
 import { openDB, type IDBPDatabase, type IDBPTransaction, type StoreNames } from 'idb';
 import type {
   Note, UserSettings, EncryptionMetadata, NoteVersion, SavedSearch, SyncMetadata, NoteSyncMetadata,
-  DeletionRecord, SealedSyncRecord,
+  DeletionRecord, SealedSyncRecord, SeenAccount, MoveRecord, MoveItem,
 } from '../types';
 
 let DB_NAME = 'jottery'; // Default, can be changed before initialization
-const DB_VERSION = 10;
+const DB_VERSION = 11;
 
 // Track if database was terminated unexpectedly
 let dbTerminated = false;
@@ -26,6 +26,8 @@ export const STORES = {
   SAVED_SEARCHES: 'saved_searches',
   DELETIONS: 'deletions',
   SEALED_SYNC: 'sealed_sync',
+  SEEN_ACCOUNTS: 'seen_accounts',
+  SEALED_MOVE: 'sealed_move',
 } as const;
 
 export interface JotteryDB {
@@ -89,8 +91,18 @@ export interface JotteryDB {
   };
   /** What belongs to the sealed account this device has joined. Never in a backup, and emptied on leaving */
   sealed_sync: {
-    key: string; // 'device', 'unverified:<kind>:<id>', 'held:<kind>:<id>' or 'sent:<kind>:<id>'
+    key: string; // 'device', or a name and an item: 'unverified:<kind>:<id>', 'held:', 'lost:', 'sent:' or 'brought:'
     value: SealedSyncRecord;
+  };
+  /** What a server could go back on. Never in a backup, and not even emptied when a backup takes the vault's place */
+  seen_accounts: {
+    key: string; // the account's user id
+    value: SeenAccount;
+  };
+  /** A key that this device made for its account, and how far moving it there has got. Never in a backup, and emptied on leaving */
+  sealed_move: {
+    key: string; // 'move' or 'item:<kind>:<id>'
+    value: MoveRecord | MoveItem;
   };
 }
 
@@ -306,6 +318,15 @@ async function upgradeSchema(
     console.log('[DB] v10 schema updates complete');
   }
 
+  // Version 11: Room for joining a sealed account and for moving one. The step that joining
+  // has got to and the marks of what its pull brought are in the store of version 10
+  if (oldVersion < 11) {
+    console.log('[DB] Applying v11 schema updates (joining and moving a sealed account)...');
+    db.createObjectStore(STORES.SEEN_ACCOUNTS);
+    db.createObjectStore(STORES.SEALED_MOVE);
+    console.log('[DB] v11 schema updates complete');
+  }
+
   console.log('[DB] Upgrade complete');
 }
 
@@ -479,10 +500,13 @@ export function closeDB(): void {
 /**
  * Clear all data from all stores (for restore operations)
  * This is faster than deleting and recreating the database
+ *
+ * What was seen of an account stays: a server put back from a backup mustn't pass as up to
+ * date because the vault was as well.
  */
 export async function clearAllStores(): Promise<void> {
   const db = getDB();
-  const storeNames = Object.values(STORES);
+  const storeNames = Object.values(STORES).filter(store => store !== STORES.SEEN_ACCOUNTS);
 
   console.log('[DB] Clearing all stores:', storeNames);
 

@@ -234,7 +234,7 @@ A device that finds a higher generation than its own:
 1. Asks for the notes password, unless it was just typed to unlock and it opens the new wrapped key.
 2. Unwraps and stores the sync key, clears its cursor and pulls everything.
 3. Before comparing, gives every unsent note a new token on top of its chain, because a bin, pin or archive from before the upgrade may not have moved its hash.
-4. Compares by `contentHash`, which conversion doesn't change. If the hashes are equal and nothing is unsent, the server's copy is taken, because a bin, pin or flag from before the upgrade may differ under the same hash. An unsent edit is pushed on top, or becomes an ordinary conflict. A note without a hash is taken from the server if nothing in it is unsent, and is otherwise a conflict.
+4. Compares by `contentHash`, which conversion doesn't change. If the hashes are equal and nothing is unsent, the server's copy is taken, because a bin, pin or flag from before the upgrade may differ under the same hash. An unsent edit is pushed on top, or becomes an ordinary conflict. (Since stage 4: not if the two sides differ in nothing but dates and chain. The server's copy is then taken, see [the protocol](../../sync-protocol.md#the-same-note-on-both-sides).) A note without a hash is taken from the server if nothing in it is unsent, and is otherwise a conflict.
 5. For a deletion waiting from before the upgrade: if the note's `modifiedAt` isn't later than the deletion, it is sent on top of the server's copy; otherwise the note stays.
 6. Keeps files it already holds.
 7. **Uploads what the server lacks**: any note, saved search, version or file it holds that the full pull didn't bring, unless the server has a deletion for it, or this device holds it only because it was deleted elsewhere. The server may have lost it, or the move left it behind. This can bring back a note whose deletion was never recorded, which is better than losing one silently. An item without a hash is first given the token that conversion would give it, so that two devices holding the same old note agree.
@@ -258,7 +258,7 @@ Today the devices aren't told, their notes stay marked as synced, and only later
 
 It shows progress in items and files. "Later" leaves sync paused and everything else working.
 
-**Another device**: "Your synced notes were upgraded on *Chris's iPhone*. Enter your notes password to carry on syncing."
+**Another device**: "Your synced notes were upgraded on another device. Enter your notes password to carry on syncing." (It doesn't say which: the server doesn't, and one that was seen at it can have given up before another did it.)
 
 **Change password** gains a line: "Old backups, and anyone who already has your encryption key, aren't affected. If you think your password has leaked, replace the encryption key instead."
 

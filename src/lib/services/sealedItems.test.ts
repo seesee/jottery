@@ -204,7 +204,7 @@ describe('a note', () => {
   it('keeps what only this device has, and nothing else from the one held', async () => {
     const held = await fullNote({
       showPreview: true, binnedAt: '2026-01-01T00:00:00.000Z', serverHash: PARENT, needsSync: true, syncedAt: '2025-01-01T00:00:00.000Z',
-      onlyBinned: true, deletionHeld: true, attachments: [await file({ thumbnailData: FILE_ID, data: 'a0000000-0000-4000-8000-000000000001' })],
+      onlyBinned: true, lackedToken: TOKEN, deletionHeld: true, attachments: [await file({ thumbnailData: FILE_ID, data: 'a0000000-0000-4000-8000-000000000001' })],
     });
     const body = await bodyOfNote(await bareNote({ contentHash: TOKEN, attachments: [await file()] }), keys);
 
@@ -216,7 +216,7 @@ describe('a note', () => {
     for (const field of [
       'archivedAt', 'lockedAt', 'deletedAt', 'binnedAt', 'wordWrap', 'syntaxLanguage', 'color', 'extra',
       // Whether it is sent is for whoever stores it to say
-      'serverHash', 'needsSync', 'syncedAt', 'onlyBinned', 'deletionHeld',
+      'serverHash', 'needsSync', 'syncedAt', 'onlyBinned', 'lackedToken', 'deletionHeld',
     ] as const) {
       expect(taken[field], field).toBeUndefined();
     }
@@ -494,8 +494,8 @@ describe('a deletion', () => {
     for (const token of [TOKEN, undefined]) {
       for (const kind of ['note', 'search'] as const) {
         const wrong = { ...record, kind, id, token };
-        for (const attempt of [sealDeletion(wrong, keys), bodyOfDeletion(wrong, keys)]) {
-          const error = await failure(attempt);
+        for (const attempt of [() => sealDeletion(wrong, keys), () => bodyOfDeletion(wrong, keys)]) {
+          const error = await failure(attempt());
           expect(error).toBeInstanceOf(UnwritableItem);
           expect(error).toMatchObject({ kind, id, field: 'id' });
         }
@@ -664,8 +664,9 @@ describe('a file', () => {
 
   it('of another id doesn\'t open, and nor does one that was altered', async () => {
     const sent = await sealFile(FILE_ID, await store(new Uint8Array([1, 2, 3])), keys);
-    for (const wrong of [fileFrom(NOTE_ID, sent, keys), fileFrom(FILE_ID, sent.map((byte, index) => index === 14 ? byte ^ 1 : byte), keys)]) {
-      expect(await failure(wrong)).toBeInstanceOf(SealedDataError);
+    // Each is asked only as it is expected: one that fails before anybody listens ends the whole run
+    for (const open of [() => fileFrom(NOTE_ID, sent, keys), () => fileFrom(FILE_ID, sent.map((byte, index) => index === 14 ? byte ^ 1 : byte), keys)]) {
+      expect(await failure(open())).toBeInstanceOf(SealedDataError);
     }
   });
 

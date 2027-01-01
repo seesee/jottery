@@ -11,6 +11,8 @@
   import { isNotesPasswordLongEnough, isSamePassword } from '../utils/passwordRules';
   import { onboardingErrorKey } from '../utils/onboardingErrors';
   import { isConnectionRestricted } from '../services/cspService';
+  import { prepareOwnVault, wayIn, type WayIn } from '../services/sealedConnect';
+  import { followUnlock } from '../services/unlockFollowUp';
   import { toast } from '../utils/toast.svelte';
   import { BackupStorageFullError } from '../errors';
   import ConfirmModal from './ConfirmModal.svelte';
@@ -365,8 +367,11 @@
       // Only the NOTES password may open it. It never leaves the client, whereas the
       // server sees the server password and could wrap a key of its own under that.
       connectStep = $_('unlock.connectExisting.steps.onboarding');
+      let way: WayIn;
       try {
-        await onboardFromServer(
+        way = await wayIn(connectEndpoint.trim(), response.apiKey, response.userId, connectNotesPassword);
+        if (way !== 'masterKey') await prepareOwnVault(connectNotesPassword);
+        else await onboardFromServer(
           connectNotesPassword,
           connectEndpoint.trim(),
           response.userId,
@@ -431,6 +436,9 @@
 
       // The vault is open, so limit this page to the server it now uses
       await applyConnectionPolicy();
+
+      // A sealed account is joined with the password, and the first sync waits for that
+      if (way !== 'masterKey') void followUnlock(connectNotesPassword);
 
       // Step 6: Unlock
       isInitializedStore.set(true);

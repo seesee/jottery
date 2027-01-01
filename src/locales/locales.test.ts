@@ -310,3 +310,10 @@ describe('Translation Quality', () => {
     });
   });
 });
+
+// Two things to do, one after the other: with one word for both, nobody knows which is meant
+it.each(getLocaleFiles())('%s has different words for upgrading the notes and updating the app', file => {
+  const { upgrade, stop } = (loadLocale(file) as { accountSync: { upgrade: Record<string, string>; stop: Record<string, Record<string, string>> } }).accountSync;
+  const stem = upgrade.start.toLowerCase().slice(0, 5);
+  for (const text of Object.values(stop.updateApp)) expect(text.toLowerCase()).not.toContain(stem);
+});

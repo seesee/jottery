@@ -8,6 +8,7 @@ vi.mock('uuid', () => ({ v4: () => crypto.randomUUID() }));
 
 import { cleanupTestDB } from '../../test/db-utils';
 import { BEFORE, fillVault, fixRandomness, MAIN, NOW, openVault, readRows, sealedFields } from '../../test/changedVault';
+import { KEY_ID, SYNC_KEY } from '../../test/secrets';
 import { ConflictChangedError } from '../errors';
 import type { ConflictData, Note } from '../types';
 import { backupSchedulerService } from './backupSchedulerService';
@@ -21,6 +22,7 @@ import { noteRepository } from './noteRepository';
 import { noteService } from './noteService';
 import { isUnsent, syncRepository } from './syncRepository';
 import { versionRepository } from './versionRepository';
+import { joinAtOnce } from '../../test/joinAtOnce';
 
 const CHOICES: [string, (id: string, side?: string) => Promise<unknown>][] = [
   ['mine', resolveKeepMine],
@@ -55,7 +57,7 @@ afterEach(async () => {
 
 async function joinedInConflict() {
   await fillVault('in conflict', { drawing: true, sealed: await sealedFields() });
-  await syncRepository.join(new Uint8Array(32).fill(9), 1, 'key-id');
+  await joinAtOnce(SYNC_KEY, 1, KEY_ID);
   vi.setSystemTime(new Date(NOW));
   return stored();
 }
@@ -231,10 +233,54 @@ describe('a side to be kept that can\'t be read whole', () => {
       await refuses(() => choice(MAIN));
     });
 
-  it.each(THERE.slice(0, 2))('%s there doesn\'t stop keeping mine', async (_what, spoil) => {
+  it.each([
+    ...THERE, ['no tags', () => ({ serverTags: undefined }) as unknown as Partial<ConflictData>] as typeof THERE[number],
+  ].flatMap(([what, spoil]) => [true, false].map(joined => ({ what, spoil, joined }))))('$what there doesn\'t stop keeping mine (joined: $joined)', async ({ spoil, joined }) => {
     await joinedInConflict();
+    if (!joined) await syncRepository.leave();
     await change(spoil((await conflictOf())!));
+    expect(await getConflictInfo(MAIN)).not.toBeNull();
     await resolveKeepMine(MAIN);
     expect(await conflictOf()).toBeUndefined();
+  });
+
+  /** Of a server that lies, or from another key, or as an older client stored it */
+  const WHOLE: [string, (conflict: ConflictData) => Partial<ConflictData>][] = [
+    ['its text', () => ({ serverContent: BAD })],
+    ['text that is no JSON', () => ({ serverContent: 'nonsense' })],
+    ['anything of it', ({ serverAttachments: [file] }) => ({
+      serverContent: BAD, serverTags: [BAD], serverExtra: BAD, serverAttachments: [{ ...file, filename: BAD, extra: BAD }],
+      ancestorHash: 'main old', ancestorContent: BAD, ancestorTags: [BAD],
+    })],
+    ['what isn\'t even there', () => ({
+      serverContent: undefined, serverTags: undefined, serverAttachments: undefined, serverModifiedAt: undefined, serverContentHash: undefined, serverHashChain: undefined,
+    }) as unknown as Partial<ConflictData>],
+  ];
+  it.each(WHOLE.flatMap(([what, spoil]) => [true, false].map(joined => ({ what, spoil, joined }))))(
+    'mine can be kept in a conflict that can be opened without $what (joined: $joined)', async ({ spoil, joined }) => {
+      await joinedInConflict();
+      if (!joined) await syncRepository.leave();
+      const note = await stored();
+      await change(spoil((await conflictOf())!));
+
+      const info = (await getConflictInfo(MAIN))!;
+      expect(info).toMatchObject({ serverContent: null, offersBothDrawings: false, isServerDeletion: false });
+      expect(info.serverTags).toEqual(expect.any(Array));
+      await resolveKeepMine(MAIN, info.side);
+
+      expect(await conflictOf()).toBeUndefined();
+      const kept = await stored();
+      expect(kept).toMatchObject({ content: note.content, tags: note.tags, needsSync: true });
+      expect(kept.attachments.slice(0, note.attachments.length)).toEqual(note.attachments);
+      // Nobody can read it there either
+      expect((await versionRepository.getVersionsForNote(MAIN)).filter(({ content }) => content === BAD || content === undefined)).toEqual([]);
+    });
+
+  it('a file there whose name can be read comes along with mine, and another doesn\'t', async () => {
+    const note = await joinedInConflict();
+    const { serverAttachments: [file] } = (await conflictOf())!;
+    await change({ serverContent: BAD, serverAttachments: [{ ...file, id: 'c0000000-0000-4000-8000-000000000001', filename: BAD }, file] });
+    await resolveKeepMine(MAIN);
+    expect((await stored()).attachments.map(({ id }) => id)).toEqual([...note.attachments.map(({ id }) => id), file.id]);
   });
 });

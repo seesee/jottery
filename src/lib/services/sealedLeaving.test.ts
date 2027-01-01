@@ -10,6 +10,7 @@ import { closeVault, synced, SYNC_KEY, type JoinedVault } from '../../test/seale
 import { getDB, STORES } from './db';
 import { syncSealed } from './sealedSync';
 import { syncRepository } from './syncRepository';
+import { joinAtOnce } from '../../test/joinAtOnce';
 
 vi.mock('./db', async importOriginal => (await import('../../test/points')).watched(await importOriginal<typeof import('./db')>()));
 
@@ -25,7 +26,7 @@ describe('an account that is left at any point of a sync', () => {
     ['gets nothing more', () => syncRepository.leave(), false],
     ['and joined as another gets nothing more of the first, and all of the second', async ({ account, server }) => {
       server.vaultOf(account).generation = 2;
-      await syncRepository.join(SYNC_KEY, 2, account.keyId);
+      await joinAtOnce(SYNC_KEY, 2, account.keyId);
     }, true],
   ])('%s', async (_what, act, isJoined) => {
     const { all } = await undisturbed();
@@ -48,7 +49,7 @@ describe('an account that is left at any point of a sync', () => {
       expect(await getDB().getAll(STORES.SEALED_SYNC), label).toEqual(records);
       if (!isJoined) {
         expect(records, label).toEqual([]);
-        await syncRepository.join(SYNC_KEY, 1, vault.account.keyId);
+        await joinAtOnce(SYNC_KEY, 1, vault.account.keyId);
       }
       // Joined again, it comes to an end, with nothing lost that was written here
       await synced(vault);

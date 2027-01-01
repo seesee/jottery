@@ -7,8 +7,8 @@ import { changeAnyway, revise } from './recordChange';
 import { asRead, RefusedBody, type DeletionBody, type SearchBody } from './sealedBody';
 import { bodyOfSearch, deletionFrom, searchFrom, UnwritableItem } from './sealedItems';
 import type { SealedRun } from './sealedRun';
-import { asRemote, asServers, change, putSearch, removeSearch, searchAsLocal, searchIn, type Change } from './sealedState';
-import { acceptedTokenOf } from './syncRepository';
+import { asRemote, asServers, change, hasChainOf, putSearch, removeSearch, searchAsLocal, searchIn, type Change } from './sealedState';
+import { acceptedTokenOf, needsPush } from './syncRepository';
 
 const contentsOf = ({ name, query, order, deleted, extra }: SearchBody) => JSON.stringify([name, query, order, deleted, extra]);
 
@@ -30,9 +30,10 @@ export async function applySearch(run: SealedRun, id: string, body: SearchBody |
     const local = await searchAsLocal(run.keys, held);
     const { search, deletion } = held;
     const action = decidePull(local, remote);
-    // One from before there were tokens can differ under the same one
+    // One from before there were tokens can differ under the same one, and so can its chain.
+    // And one that was lacked there has arrived since, with the answer lost
     if (search && local.state === 'live' && local.token === remote.token
-      && (action !== 'take' || body.type !== 'search' || await isSame(run, search, body))) return undefined;
+      && (action !== 'take' || body.type !== 'search' || (!search.lackedToken && hasChainOf(search, local, remote) && await isSame(run, search, body)))) return undefined;
 
     const take = async (): Promise<Change | undefined> => {
       if (body.type !== 'search') return undefined;
@@ -65,9 +66,11 @@ export async function applySearch(run: SealedRun, id: string, body: SearchBody |
         return take();
       case 'push': {
         if (!search || local.state !== 'live') return undefined;
-        const isKnown = local.unsent && acceptedTokenOf(search) === remote.token;
+        const isKnown = needsPush(search) && acceptedTokenOf(search) === remote.token;
         if (isKnown) return isAnswer ? { write: async () => {}, after: pushAgain } : undefined;
-        const updated: SavedSearch = { ...search, contentHash: local.token ?? undefined, needsSync: true, serverHash: remote.token };
+        const updated: SavedSearch = {
+          ...search, contentHash: local.token ?? undefined, needsSync: true, serverHash: remote.token, lackedToken: local.unsent ? undefined : local.token ?? undefined,
+        };
         return { write: tx => putSearch(tx, updated), after: pushAgain };
       }
       case 'conflict':

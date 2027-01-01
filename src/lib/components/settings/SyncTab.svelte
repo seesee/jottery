@@ -1,6 +1,7 @@
 <script lang="ts">
   import { _ } from 'svelte-i18n';
   import SyncSetupForm from './SyncSetupForm.svelte';
+  import SealedUpgradePanel from './SealedUpgradePanel.svelte';
   import SyncStatusPanel from './SyncStatusPanel.svelte';
   import type { SyncStatus } from '../../types';
 
@@ -134,6 +135,9 @@
         {onReloadForServer}
       />
     {:else}
+      <!-- What the account needs, and why it doesn't sync -->
+      <SealedUpgradePanel />
+
       <!-- Sync Status Panel -->
       <SyncStatusPanel
         bind:syncStatus

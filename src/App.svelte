@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, tick } from 'svelte';
   import { isLocked, isLocking, coveredBy, notes, settings, searchQuery, filteredNotes, selectNote, isContentOnlyUpdate, archiveMode, toggleArchiveMode, isSyncing } from './lib/stores/appStore';
   import { addNoteToStoreAndSearch, clearDecryptedState } from './lib/stores/storeHelpers';
   import { pendingSyncSetup } from './lib/services/cspService';
@@ -7,7 +7,11 @@
   import { startAutoLock, stopAutoLock } from './lib/services/autoLockService';
   import { listenForLockElsewhere } from './lib/services/lockService';
   import { keyManager } from './lib/services/keyManager';
-  import { resetVaultHealth, undecryptableNotes } from './lib/services/vaultHealthService';
+  import { loadSealedProblems, resetVaultHealth, undecryptableNotes } from './lib/services/vaultHealthService';
+  import { followUp, forgetMove, seeToAccount } from './lib/services/accountMove';
+  import { followSync, forgetScreens, isHealthAskedFor, openElsewhere } from './lib/services/accountScreens';
+  import { forgetAccount } from './lib/services/syncAccount';
+  import { forgetUnlock, onUnlocked } from './lib/services/unlockFollowUp';
   import { toast } from './lib/utils/toast.svelte';
   import { get } from 'svelte/store';
   import { sessionStorageService } from './lib/services/sessionStorageService';
@@ -30,6 +34,8 @@
   import UpdateBanner from './lib/components/UpdateBanner.svelte';
   import Toast from './lib/components/Toast.svelte';
   import BulkOperationsToolbar from './lib/components/BulkOperationsToolbar.svelte';
+  import AccountDialogs from './lib/components/account/AccountDialogs.svelte';
+  import AccountNotice from './lib/components/account/AccountNotice.svelte';
   import BackupReminderBanner from './lib/components/BackupReminderBanner.svelte';
   import CommandPalette from './lib/components/CommandPalette.svelte';
   import ResizableSplitter from './lib/components/ResizableSplitter.svelte';
@@ -43,6 +49,7 @@
   const keepInProduction = console.log.bind(console);
   let keyManagerLockUnsubscribe: (() => void) | null = null;
   let lockElsewhereUnsubscribe: (() => void) | null = null;
+  let followSyncUnsubscribe: (() => void) | null = null;
   let showSettings = false;
   let settingsInitialTab: 'general' | 'sync' | 'advanced' | null = null;
   let showRecycleBin = false;
@@ -154,8 +161,26 @@
   }
 
   function handleOpenVaultHealth() {
-    settingsInitialTab = 'advanced';
+    isHealthAskedFor.set(true);
+    openSettingsAt('advanced');
+  }
+
+  /** Also if they are open at another tab, which was opened by hand */
+  async function openSettingsAt(tab: NonNullable<typeof settingsInitialTab>) {
+    settingsInitialTab = null;
+    await tick();
+    settingsInitialTab = tab;
     showSettings = true;
+  }
+
+  // What a card about the account sends to
+  $: if ($openElsewhere) {
+    if ($openElsewhere === 'health') {
+      handleOpenVaultHealth();
+    } else {
+      openSettingsAt('sync');
+    }
+    openElsewhere.set(null);
   }
 
   function handleOpenNoteFromSettings(noteId: string) {
@@ -330,6 +355,8 @@
         isLocked.set(true);
       });
       lockElsewhereUnsubscribe = listenForLockElsewhere();
+      onUnlocked(followUp);
+      followSyncUnsubscribe = followSync();
 
       // Start version checking (only in production)
       appUpdateService.startChecking();
@@ -354,6 +381,8 @@
       clearTimeout(backSpinnerTimeout);
     }
     lockElsewhereUnsubscribe?.();
+    followSyncUnsubscribe?.();
+    onUnlocked(undefined);
     if (keyManagerLockUnsubscribe) {
       keyManagerLockUnsubscribe();
       keyManagerLockUnsubscribe = null;
@@ -412,6 +441,10 @@
     syncService.disableAutoSync();
     syncService.disconnectFromSyncEvents();
     resetVaultHealth();
+    forgetUnlock();
+    forgetMove();
+    forgetAccount();
+    forgetScreens();
     if (wasUnlocked) {
       wasUnlocked = false;
     }
@@ -481,6 +514,8 @@
     try {
       loadingNotes = true;
       resetVaultHealth();
+      // What the last sync left unsettled, which a note's own notice needs too
+      loadSealedProblems().catch(error => console.warn('Could not read what isn\'t in step:', error));
 
       const loadedNoteIds = new Set<string>();
 
@@ -537,7 +572,11 @@
           // new notes. Must NOT use indexNotes() here: it reconciles against the
           // full array and would remove previously indexed batches
           newNotes.forEach(note => searchService.updateNote(note));
-          notes.update(current => [...current, ...newNotes]);
+          // One that was added or read again meanwhile is there already, as it is now
+          notes.update(current => {
+            const shown = new Set(current.map(({ id }) => id));
+            return [...current, ...newNotes.filter(({ id }) => !shown.has(id))];
+          });
           loadingProgress = { current: loadedNoteIds.size, total: totalCount };
         },
         finishLoading
@@ -609,7 +648,8 @@
         syncService.connectToSyncEvents();
 
         // Trigger sync on unlock to get latest changes
-        syncService.syncNow();
+        await seeToAccount();
+        if (!$isLocked) syncService.syncNow();
       }
     } catch (error) {
       console.error('Failed to start auto-sync:', error);
@@ -683,6 +723,7 @@
     <div class="flex h-full flex-col">
       <!-- Out of reach under a drawing that fills the window -->
       <div class="contents" inert={$coveredBy !== null}>
+      <AccountNotice />
       <Header
         onOpenSettings={handleOpenSettings}
         onNewNote={handleNewNote}
@@ -798,6 +839,9 @@
 
     <!-- Bulk Operations Toolbar -->
     <BulkOperationsToolbar />
+
+    <!-- About the synced account. After the settings, which open them too -->
+    <AccountDialogs />
 
     <!-- Toast Notifications -->
     <Toast />
