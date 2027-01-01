@@ -20,6 +20,7 @@ import { noteRepository } from '../services/noteRepository';
 import { syncRepository } from '../services/syncRepository';
 import { toast } from '../utils/toast.svelte';
 import ConflictResolutionModal from './ConflictResolutionModal.svelte';
+import { joinAtOnce } from '../../test/joinAtOnce';
 
 let view: ReturnType<typeof mount> | undefined;
 const onClose = vi.fn();
@@ -37,7 +38,7 @@ beforeEach(async () => {
   vi.spyOn(backupSchedulerService, 'onNoteUpdated').mockResolvedValue();
   await openVault();
   await fillVault('in conflict', { sealed: await sealedFields() });
-  await syncRepository.join(SYNC_KEY, 1, KEY_ID);
+  await joinAtOnce(SYNC_KEY, 1, KEY_ID);
 });
 
 afterEach(async () => {

@@ -14,6 +14,7 @@ import { alone } from './syncLock';
 import { syncRepository } from './syncRepository';
 import { syncService } from './syncService';
 import { repairAttachment } from './vaultHealthService';
+import { joinAtOnce } from '../../test/joinAtOnce';
 
 let vault: JoinedVault;
 let tabs: FakeLocks | undefined;
@@ -41,7 +42,7 @@ class FakeLocks {
 }
 
 const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200 });
-const join = () => syncRepository.join(SYNC_KEY, vault.account.generation, vault.account.keyId);
+const join = () => joinAtOnce(SYNC_KEY, vault.account.generation, vault.account.keyId);
 const paths = () => vault.server.requests.map(({ path }) => path);
 const inProgress = { success: false, error: 'Sync already in progress' };
 

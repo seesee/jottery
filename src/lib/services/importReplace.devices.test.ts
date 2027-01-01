@@ -22,6 +22,7 @@ import { syncSealed } from './sealedSync';
 import { syncRepository } from './syncRepository';
 import { syncService } from './syncService';
 import { versionRepository } from './versionRepository';
+import { joinAtOnce } from '../../test/joinAtOnce';
 
 const NOTE = ID(1);
 const START = Date.parse('2026-12-01T10:00:00.000Z');
@@ -100,7 +101,7 @@ describe.each([
         syncEnabled: true, syncEndpoint: isJoined ? endpoint : today.endpoint, userId: ID(900), clientId: ID(name === 'here' ? 901 : 902),
         apiKey: JSON.stringify(await cryptoService.encryptText(apiKey, key)),
       });
-      if (isJoined) await syncRepository.join(SYNC_KEY, generation, keyId);
+      if (isJoined) await joinAtOnce(SYNC_KEY, generation, keyId);
     }
   });
 

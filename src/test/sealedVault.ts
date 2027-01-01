@@ -18,6 +18,7 @@ import { cleanupTestDB } from './db-utils';
 import { FakeSealedServer } from './fakeSealedServer';
 import type { TestAccount, WireItem } from './sealedAcceptance';
 import { LOCAL_KEY, SYNC_KEY } from './secrets';
+import { joinAtOnce } from './joinAtOnce';
 
 export { SYNC_KEY };
 export const NOW = '2026-12-01T10:00:00.000Z';
@@ -52,7 +53,7 @@ export async function joinAccount(account: TestAccount): Promise<void> {
   await syncRepository.updateMetadata({
     syncEnabled: true, syncEndpoint: account.endpoint, userId: ID(900), clientId: ID(901), apiKey: await encrypt(account.apiKey),
   });
-  await syncRepository.join(SYNC_KEY, account.generation, account.keyId);
+  await joinAtOnce(SYNC_KEY, account.generation, account.keyId);
 }
 
 /** Put a backup of the vault in the place of the vault, and join this account with it */

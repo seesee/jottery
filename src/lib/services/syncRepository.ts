@@ -188,7 +188,7 @@ export async function countUnverifiedIn(tx: SealedTransaction): Promise<void> {
 }
 
 /** Store how far a pull has got. For the caller to know that this device is still joined */
-export async function saveProgressIn(tx: SealedTransaction, progress: Pick<SealedDevice, 'cursor' | 'lastFullPull' | 'isPullingAll' | 'unverifiedMore'>): Promise<void> {
+export async function saveProgressIn(tx: SealedTransaction, progress: Pick<SealedDevice, 'cursor' | 'lastFullPull' | 'isPullingAll' | 'unverifiedMore' | 'joinStage'>): Promise<void> {
   const store = tx.objectStore(STORES.SEALED_SYNC);
   await store.put({ ...await store.get(DEVICE_KEY) as SealedDevice, ...progress }, DEVICE_KEY);
 }
@@ -214,7 +214,6 @@ export async function updateNoteStateIn(
 const ACCOUNT_STORES: Array<'sync_metadata' | 'sealed_sync' | 'sealed_move' | 'deletions' | 'notes'> = [
   STORES.SYNC_METADATA, STORES.SEALED_SYNC, STORES.SEALED_MOVE, STORES.DELETIONS, STORES.NOTES,
 ];
-const JOINING_STORES: Array<typeof ACCOUNT_STORES[number] | 'seen_accounts'> = [...ACCOUNT_STORES, STORES.SEEN_ACCOUNTS];
 
 /**
  * Mark the conflicts that wait as being with no server's copy, as the next account or
@@ -250,6 +249,30 @@ async function leaveIn(tx: IDBPTransaction<JotteryDB, typeof ACCOUNT_STORES, 're
   }
 
   await disownConflictsIn(tx);
+}
+
+/** What `joinIn` needs in its transaction */
+export const JOINING_STORES: Array<typeof ACCOUNT_STORES[number] | 'seen_accounts'> = [...ACCOUNT_STORES, STORES.SEEN_ACCOUNTS];
+
+/**
+ * Hold an account's sync key. Whatever was known about another key or generation goes, the
+ * cursor included, so the next pull is a full one. A conflict that waits was with the server's
+ * copy of that generation, not of this one. Only for `alone` in syncLock.ts to run, as a sync of
+ * version 1 may be under way.
+ * @param device - With the step of joining that comes next, if this vault holds anything
+ */
+export async function joinIn(tx: Pick<IDBPTransaction<JotteryDB, typeof JOINING_STORES, 'readwrite'>, 'objectStore'>, device: SealedDevice): Promise<void> {
+  if (await isJoinedIn(tx)) await disownConflictsIn(tx);
+  const { generation, keyId } = device;
+  const move = await moveIn(tx);
+  // What this device sent of that key is known to be its own from here on too
+  const ownKeys = move?.keyId === keyId ? move.ownKeys : undefined;
+  await tx.objectStore(STORES.SEALED_SYNC).clear();
+  await putDeviceIn(tx, { ...device, ...(ownKeys && { ownKeys }) });
+  // A key that this device had made for this generation is that of the account now, or never will be
+  if (move && move.generation <= generation) await tx.objectStore(STORES.SEALED_MOVE).clear();
+  const metadata = await tx.objectStore(STORES.SYNC_METADATA).get(METADATA_KEY) as SyncMetadata | undefined;
+  await seeIn(tx, metadata?.userId, { generation, hasJoined: true });
 }
 
 /** A sync key as it is stored here: under this vault's own key */
@@ -520,29 +543,6 @@ class IndexedDBSyncRepository {
   /** Whether this device holds a sync key, which it can say while locked */
   async isJoined(): Promise<boolean> {
     return (await getDB().getKey(STORES.SEALED_SYNC, DEVICE_KEY)) !== undefined;
-  }
-
-  /**
-   * Hold an account's sync key, encrypted under this vault's own. Whatever was known about
-   * another key or generation goes, the cursor included, so the next pull is a full one.
-   * A conflict that waits was with the server's copy of that generation, not of this one.
-   * Only for `alone` in syncLock.ts to run, as a sync of version 1 may be under way.
-   * @param keyUpdatedAt - The server's time of the wrapped key that this one came from, or was sent
-   * as. Without it, a change of the password before the first sync replaces whatever is there
-   */
-  async join(syncKey: Uint8Array, generation: number, keyId: string, keyUpdatedAt?: string): Promise<void> {
-    const wrappedSyncKey = await storedKeyOf(syncKey);
-    const device: SealedDevice = { wrappedSyncKey, generation, keyId, ...(keyUpdatedAt !== undefined && { keyUpdatedAt }) };
-    await writeTogether(JOINING_STORES, async tx => {
-      if (await isJoinedIn(tx)) await disownConflictsIn(tx);
-      await tx.objectStore(STORES.SEALED_SYNC).clear();
-      await tx.objectStore(STORES.SEALED_SYNC).put(device, DEVICE_KEY);
-      // A key that this device had made for this generation is that of the account now, or never will be
-      const move = await moveIn(tx);
-      if (move && move.generation <= generation) await tx.objectStore(STORES.SEALED_MOVE).clear();
-      const metadata = await tx.objectStore(STORES.SYNC_METADATA).get(METADATA_KEY) as SyncMetadata | undefined;
-      await seeIn(tx, metadata?.userId, { generation, hasJoined: true });
-    });
   }
 
   /** See `SeenAccount`. Of an account that was never seen, generation 0 */

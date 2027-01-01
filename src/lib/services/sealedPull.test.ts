@@ -20,6 +20,7 @@ import type { JsonObject, NoteBody } from './sealedBody';
 import { syncSealed } from './sealedSync';
 import * as savedSearches from './savedSearchRepository';
 import { isInConflict, syncRepository } from './syncRepository';
+import { joinAtOnce } from '../../test/joinAtOnce';
 
 let vault: JoinedVault;
 beforeEach(async () => { vault = await joinedVault(); });
@@ -461,7 +462,7 @@ describe('a conflict that waits', () => {
     const note = await inConflict();
     const old = await dataOf(note.id);
     vault.server.vaultOf(vault.account).generation = 2;
-    await syncRepository.join((await syncRepository.getSyncKey())!, 2, vault.account.keyId);
+    await joinAtOnce((await syncRepository.getSyncKey())!, 2, vault.account.keyId);
     await synced(vault);
     expect(await dataOf(note.id)).toMatchObject({ serverContentHash: token('first'), serverCreatedAt: EARLIER });
     expect(await dataOf(note.id)).not.toHaveProperty('serverAcceptedHash');
@@ -473,7 +474,7 @@ describe('a conflict that waits', () => {
     await plant(sealedDeletion(vault.keys, note.id, [token('gone'), token('first')]));
     await synced(vault);
     vault.server.vaultOf(vault.account).generation = 2;
-    await syncRepository.join((await syncRepository.getSyncKey())!, 2, vault.account.keyId);
+    await joinAtOnce((await syncRepository.getSyncKey())!, 2, vault.account.keyId);
     vault.account.generation = 2;
     await synced(vault);
     expect(await dataOf(note.id)).toMatchObject({ serverContentHash: token('gone'), serverDeletedAt: NOW });

@@ -22,6 +22,7 @@ import { startRun, SyncStopped } from './sealedRun';
 import { syncSealed } from './sealedSync';
 import { checkServerPassword, checkVault, putFirstKey, readSituation, rewrapSyncKey, seenGeneration, sendOwedKey } from './sealedVault';
 import { syncRepository } from './syncRepository';
+import { joinAtOnce } from '../../test/joinAtOnce';
 
 const USER = ID(900);
 const OTHER_USER = ID(902);
@@ -65,8 +66,8 @@ describe('the situation', () => {
 
   const SITUATIONS: [name: string, arrange: () => unknown, situation: string, stop?: string][] = [
     ['a server without version 2', () => { vault.server.before = noSealed; }, 'oldServer', 'oldServer'],
-    ['a server put back from a backup', () => syncRepository.join(SYNC_KEY, 3, KEY_ID), 'lowerGeneration', 'lowerGeneration'],
-    ['one put back that is empty', async () => { await syncRepository.join(SYNC_KEY, 3, KEY_ID); theirs().state = 'empty'; }, 'lowerGeneration', 'lowerGeneration'],
+    ['a server put back from a backup', () => joinAtOnce(SYNC_KEY, 3, KEY_ID), 'lowerGeneration', 'lowerGeneration'],
+    ['one put back that is empty', async () => { await joinAtOnce(SYNC_KEY, 3, KEY_ID); theirs().state = 'empty'; }, 'lowerGeneration', 'lowerGeneration'],
     ['one put back to before the move', async () => { theirs().state = 'legacy'; theirs().generation = 0; }, 'lowerGeneration', 'lowerGeneration'],
     ['a move that went through unheard', async () => { await pending(OTHER_KEY_ID); anotherKey(); theirs().generation = 2; }, 'committed', 'committed'],
     ['a move that didn\'t', () => pending(OTHER_KEY_ID), 'current'],
@@ -158,13 +159,13 @@ describe('the situation', () => {
 describe('the highest generation seen', () => {
   it('goes up with joining, and never down', async () => {
     expect(await seenGeneration(USER)).toBe(1);
-    await syncRepository.join(SYNC_KEY, 4, KEY_ID);
+    await joinAtOnce(SYNC_KEY, 4, KEY_ID);
     expect(await seenGeneration(USER)).toBe(4);
     theirs().generation = 2;
     expect(await readSituation()).toMatchObject({ situation: 'lowerGeneration', highestGeneration: 4 });
-    await syncRepository.join(SYNC_KEY, 3, KEY_ID);
+    await joinAtOnce(SYNC_KEY, 3, KEY_ID);
     expect(await seenGeneration(USER)).toBe(4);
-    await syncRepository.join(SYNC_KEY, 6, KEY_ID);
+    await joinAtOnce(SYNC_KEY, 6, KEY_ID);
     expect(await seenGeneration(USER)).toBe(6);
   });
 
@@ -198,11 +199,11 @@ describe('the highest generation seen', () => {
   });
 
   it('is kept over leaving the account, for each account by itself', async () => {
-    await syncRepository.join(SYNC_KEY, 5, KEY_ID);
+    await joinAtOnce(SYNC_KEY, 5, KEY_ID);
     await syncRepository.leave();
     expect(await seenGeneration(USER)).toBe(5);
     await syncRepository.updateMetadata({ userId: OTHER_USER, syncEndpoint: OTHER_SERVER });
-    await syncRepository.join(OTHER_SYNC_KEY, 2, OTHER_KEY_ID);
+    await joinAtOnce(OTHER_SYNC_KEY, 2, OTHER_KEY_ID);
     expect([await seenGeneration(USER), await seenGeneration(OTHER_USER), await seenGeneration(ID(903))]).toEqual([5, 2, 0]);
     await syncRepository.clearAll();
     expect([await seenGeneration(USER), await seenGeneration(OTHER_USER)]).toEqual([5, 2]);
@@ -217,7 +218,7 @@ describe('the highest generation seen', () => {
     let backup: BackupData;
     beforeEach(async () => {
       await tryMigrateToEnvelope(PASSWORD, LOCAL_KEY);
-      await syncRepository.join(SYNC_KEY, 5, KEY_ID);
+      await joinAtOnce(SYNC_KEY, 5, KEY_ID);
       await getDB().put(STORES.SEALED_MOVE, { wrappedPendingKey: 'pending key', generation: 6, keyId: OTHER_KEY_ID, purpose: 'replaceKey' }, 'move');
       backup = await createBatchedBackup();
     });
@@ -283,7 +284,7 @@ describe('a first key', () => {
     expect(await syncRepository.isJoined()).toBe(false);
     expect(await readSituation()).toMatchObject({ situation: 'committed' });
     expect(made.keyUpdatedAt).toBe(theirs().keyUpdatedAt);
-    await syncRepository.join(made.syncKey, made.generation, made.keyId, made.keyUpdatedAt);
+    await joinAtOnce(made.syncKey, made.generation, made.keyId, made.keyUpdatedAt);
     expect(await getDB().count(STORES.SEALED_MOVE)).toBe(0);
     expect((await device()).keyUpdatedAt).toBe(theirs().keyUpdatedAt);
     expect(await readSituation()).toMatchObject({ situation: 'current' });
@@ -292,7 +293,7 @@ describe('a first key', () => {
   it('joined with is replaced by a change of the password only as it was, even before the first sync', async () => {
     const made = await putFirstKey(PASSWORD);
     if (!made.isStored) throw new Error('not stored');
-    await syncRepository.join(made.syncKey, made.generation, made.keyId, made.keyUpdatedAt);
+    await joinAtOnce(made.syncKey, made.generation, made.keyId, made.keyUpdatedAt);
     anotherPassword();
     expect(await changePassword(PASSWORD, OTHER_PASSWORD)).toEqual({ serverKeyUpdated: false, passwordChangedElsewhere: true });
     expect(theirs().wrappedKey).toBe('of another');
@@ -353,7 +354,7 @@ describe('a first key', () => {
     expect(made.keyUpdatedAt).toBe(theirs().keyUpdatedAt);
     expect(await opensWith(OTHER_PASSWORD)).toEqual(made.syncKey);
 
-    await syncRepository.join(made.syncKey, made.generation, made.keyId, made.keyUpdatedAt);
+    await joinAtOnce(made.syncKey, made.generation, made.keyId, made.keyUpdatedAt);
     expect((await syncSealed(vault.account)).stopped).toBeUndefined();
     lock();
     await unlock(OTHER_PASSWORD);
@@ -546,7 +547,7 @@ describe('a change of the password, once joined', () => {
   });
 
   it('replaces whatever is there, if the server\'s key was never seen', async () => {
-    await syncRepository.join(SYNC_KEY, 1, KEY_ID);
+    await joinAtOnce(SYNC_KEY, 1, KEY_ID);
     await changePassword(PASSWORD, OTHER_PASSWORD);
     expect(keyPuts()).toMatchObject([{ body: { replace: true } }]);
     expect(keyPuts()[0]).not.toHaveProperty('ifMatch');
@@ -701,7 +702,7 @@ describe('a change of the password, once joined', () => {
 
   it.each<[string, (request: FakeRequest) => boolean, () => Promise<unknown>, string, string]>([
     ['a look at the vault from before it', ({ path }) => path === '/api/v2/vault', () => readSituation(), PASSWORD, OTHER_PASSWORD],
-    ['the first look at the vault', ({ path }) => path === '/api/v2/vault', async () => { await syncRepository.join(SYNC_KEY, 1, KEY_ID); return readSituation(); }, PASSWORD, OTHER_PASSWORD],
+    ['the first look at the vault', ({ path }) => path === '/api/v2/vault', async () => { await joinAtOnce(SYNC_KEY, 1, KEY_ID); return readSituation(); }, PASSWORD, OTHER_PASSWORD],
     ['the one before it', isKeyPut, () => changePassword(PASSWORD, OTHER_PASSWORD), OTHER_PASSWORD, THIRD_PASSWORD],
   ])('isn\'t taken for another device\'s by the next one, if the answer to %s comes late', async (_what, which, ask, from, to) => {
     const { arrived, release } = late(which);
@@ -861,7 +862,7 @@ describe('a change of the password, once joined', () => {
     const open = syncRepository.openDevice.bind(syncRepository);
     vi.spyOn(syncRepository, 'openDevice').mockImplementationOnce(async () => {
       const opened = await open();
-      await syncRepository.join(OTHER_SYNC_KEY, 2, OTHER_KEY_ID);
+      await joinAtOnce(OTHER_SYNC_KEY, 2, OTHER_KEY_ID);
       return opened;
     });
     offline();
@@ -1057,7 +1058,7 @@ it('no password and no key is in anything that is stored, sent, logged or thrown
   const made = await putFirstKey(PASSWORD);
   if (!made.isStored) throw new Error('not stored');
   await joinAccount({ ...vault.account, generation: made.generation, keyId: made.keyId });
-  await syncRepository.join(made.syncKey, made.generation, made.keyId);
+  await joinAtOnce(made.syncKey, made.generation, made.keyId);
   vault.server.before = async () => lost();
   await failing(changePassword(PASSWORD, OTHER_PASSWORD));
   await failing(sendOwedKey());

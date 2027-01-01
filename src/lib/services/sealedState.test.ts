@@ -38,6 +38,7 @@ import { getSent, putSealed, saveProgress } from '../../test/sealedRecords';
 import { KEY_ID, OTHER_PASSWORD, OTHER_SERVER, OTHER_SYNC_KEY as OTHER_KEY, PASSWORD, SERVER, SYNC_KEY } from '../../test/secrets';
 import { ApplicationLockedError, CryptoError } from '../errors';
 import type { ConflictData, Note, NoteSyncMetadata, NoteVersion, SavedSearch, SealedDevice } from '../types';
+import { joinAtOnce } from '../../test/joinAtOnce';
 
 const NOW = '2026-12-01T10:00:00.000Z';
 const EARLIER = '2026-11-01T10:00:00.000Z';
@@ -368,7 +369,7 @@ describe('a device that joins', () => {
 
   /** Joined, with something in every place that belongs to the account */
   async function joinAndSync(): Promise<void> {
-    await syncRepository.join(SYNC_KEY, 3, KEY_ID);
+    await joinAtOnce(SYNC_KEY, 3, KEY_ID);
     await saveProgress({ cursor: 'v2-cursor', lastFullPull: NOW });
     await putSealed({
       [unverifiedKey('note', ID(1))]: { kind: 'note', id: ID(1), rev: 'rev', reason: 'unreadable' },
@@ -392,7 +393,7 @@ describe('a device that joins', () => {
   }
 
   it('gets its sync key back, and has no cursor yet', async () => {
-    await syncRepository.join(SYNC_KEY, 3, KEY_ID);
+    await joinAtOnce(SYNC_KEY, 3, KEY_ID);
 
     expect(await syncRepository.isJoined()).toBe(true);
     expect(await syncRepository.getSealedDevice()).toEqual({ generation: 3, keyId: KEY_ID });
@@ -401,12 +402,12 @@ describe('a device that joins', () => {
 
   it('keeps today\'s sync state', async () => {
     const before = await syncRepository.getMetadata();
-    await syncRepository.join(SYNC_KEY, 3, KEY_ID);
+    await joinAtOnce(SYNC_KEY, 3, KEY_ID);
     expect(await syncRepository.getMetadata()).toEqual(before);
   });
 
   it('is still joined while locked, but the sync key can\'t be read', async () => {
-    await syncRepository.join(SYNC_KEY, 3, KEY_ID);
+    await joinAtOnce(SYNC_KEY, 3, KEY_ID);
     lock();
 
     expect(await syncRepository.isJoined()).toBe(true);
@@ -417,12 +418,12 @@ describe('a device that joins', () => {
 
   it('can\'t join while locked', async () => {
     lock();
-    await expect(syncRepository.join(SYNC_KEY, 3, KEY_ID)).rejects.toBeInstanceOf(ApplicationLockedError);
+    await expect(joinAtOnce(SYNC_KEY, 3, KEY_ID)).rejects.toBeInstanceOf(ApplicationLockedError);
     expect(await syncRepository.isJoined()).toBe(false);
   });
 
   it('stores the sync key only encrypted, and no other key opens it', async () => {
-    await syncRepository.join(SYNC_KEY, 3, KEY_ID);
+    await joinAtOnce(SYNC_KEY, 3, KEY_ID);
 
     const stored = JSON.stringify(await everythingStored());
     for (const form of formsOf(SYNC_KEY)) expect(stored).not.toContain(form);
@@ -436,7 +437,7 @@ describe('a device that joins', () => {
 
   it('still opens the sync key after a change of password', async () => {
     await syncRepository.updateMetadata({ syncEnabled: false });
-    await syncRepository.join(SYNC_KEY, 3, KEY_ID);
+    await joinAtOnce(SYNC_KEY, 3, KEY_ID);
 
     await changePassword(PASSWORD, OTHER_PASSWORD);
     lock();
@@ -447,7 +448,7 @@ describe('a device that joins', () => {
 
   it('starts afresh when it joins a later generation', async () => {
     await joinAndSync();
-    await syncRepository.join(OTHER_KEY, 4, 'another-key-id');
+    await joinAtOnce(OTHER_KEY, 4, 'another-key-id');
 
     expect(await syncRepository.getSealedDevice()).toEqual({ generation: 4, keyId: 'another-key-id' });
     expect(await syncRepository.getSyncKey()).toEqual(OTHER_KEY);
@@ -474,7 +475,7 @@ describe('a device that joins', () => {
   });
 
   it('forgets that a version was sent when the version goes', async () => {
-    await syncRepository.join(SYNC_KEY, 3, KEY_ID);
+    await joinAtOnce(SYNC_KEY, 3, KEY_ID);
     const [kept, permanentlyDeleted, deletedElsewhere] = [10, 11, 12].map(n => createTestNote({ id: ID(n), syncedAt: NOW, needsSync: false }));
     for (const note of [kept, permanentlyDeleted, deletedElsewhere]) {
       await noteRepository.create(note);
@@ -552,7 +553,7 @@ describe('a device that joins', () => {
       await clearAllStores();
       expect(await syncRepository.isJoined()).toBe(false);
 
-      await syncRepository.join(SYNC_KEY, 3, KEY_ID).catch(() => undefined);
+      await joinAtOnce(SYNC_KEY, 3, KEY_ID).catch(() => undefined);
       await deleteAllLocalData();
       await initDB();
       expect(await syncRepository.isJoined()).toBe(false);

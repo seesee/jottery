@@ -33,6 +33,7 @@ import { FakeSealedServer } from './fakeSealedServer';
 import { closeAt, points, reset } from './points';
 import type { TestAccount } from './sealedAcceptance';
 import { DAY, ID, NOW, SYNC_KEY } from './sealedVault';
+import { joinAtOnce } from './joinAtOnce';
 
 /** Numbers from 0 to 1, the same for the same seed */
 function random(seed: number): () => number {
@@ -203,7 +204,7 @@ export class Household {
     }
     const apiKey = JSON.stringify(await cryptoService.encryptText(account.apiKey, requireMasterKey()));
     await syncRepository.updateMetadata({ syncEnabled: true, syncEndpoint: account.endpoint, userId: ID(900), clientId: ID(901), apiKey });
-    await syncRepository.join(SYNC_KEY, account.generation, account.keyId);
+    await joinAtOnce(SYNC_KEY, account.generation, account.keyId);
   }
 
   // -------------------------------------------------------------- Chance

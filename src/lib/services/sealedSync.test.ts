@@ -19,6 +19,7 @@ import { alone } from './syncLock';
 import { syncRepository } from './syncRepository';
 import { syncService } from './syncService';
 import { serverMissingAttachments } from './vaultHealthService';
+import { joinAtOnce } from '../../test/joinAtOnce';
 
 vi.mock('svelte-i18n', async importOriginal => ({
   ...await importOriginal<typeof import('svelte-i18n')>(),
@@ -48,8 +49,8 @@ const onV2 = (answer: () => Response) => async ({ path }: FakeRequest) => path.s
 describe('a sealed sync stops, with nothing pushed or pulled,', () => {
   const vaultOf = (over: object) => () => { Object.assign(vault.server.vaultOf(vault.account), over); };
   it.each<[string, () => void | Promise<void>, string]>([
-    ['with an earlier copy of the server', async () => { await syncRepository.join(SYNC_KEY, 4, vault.account.keyId); }, 'lowerGeneration'],
-    ['with an earlier copy that is empty', async () => { await syncRepository.join(SYNC_KEY, 4, vault.account.keyId); vaultOf({ state: 'empty' })(); }, 'lowerGeneration'],
+    ['with an earlier copy of the server', async () => { await joinAtOnce(SYNC_KEY, 4, vault.account.keyId); }, 'lowerGeneration'],
+    ['with an earlier copy that is empty', async () => { await joinAtOnce(SYNC_KEY, 4, vault.account.keyId); vaultOf({ state: 'empty' })(); }, 'lowerGeneration'],
     ['when the key was changed', vaultOf({ keyId: 'AAAAAAAAAAAAAAAAAAAAAA' }), 'needsKey'],
     ['when the account was moved', vaultOf({ generation: 2 }), 'needsKey'],
     ['with notes from before only', vaultOf({ state: 'legacy' }), 'needsUpgrade'],
@@ -85,7 +86,7 @@ describe('an account that changes during a sync', () => {
     ['that was put back to a copy from before stops as that', { generation: 3 }, 'lowerGeneration'],
     ['that only refused once is tried again later', {}, 'moving'],
   ])('%s', async (_what, over, reason) => {
-    await syncRepository.join(SYNC_KEY, 4, vault.account.keyId);
+    await joinAtOnce(SYNC_KEY, 4, vault.account.keyId);
     vault.server.vaultOf(vault.account).generation = 4;
     await noteService.createNote('mine');
     vault.server.before = async ({ path }) => {
@@ -111,7 +112,7 @@ describe('an account that changes during a sync', () => {
   it('stores nothing of a page that came after joining another', async () => {
     vault.server.plant(vault.account, await sealed(vault.keys, noteBody()));
     vault.server.after = async ({ path }) => {
-      if (path === '/api/v2/sync/pull') await syncRepository.join(SYNC_KEY, 7, vault.account.keyId);
+      if (path === '/api/v2/sync/pull') await joinAtOnce(SYNC_KEY, 7, vault.account.keyId);
       return undefined;
     };
     expect((await syncSealed(vault.account)).stopped).toBe('left');

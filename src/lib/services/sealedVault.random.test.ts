@@ -15,9 +15,9 @@ import { STORES, writeTogether } from './db';
 import { encryptionRepository } from './encryptionRepository';
 import type * as Format from './sealedFormat';
 import { checkServerPassword, readSituation, sendOwedKey, wrapForServer } from './sealedVault';
-import { syncRepository } from './syncRepository';
 import type * as VaultPassword from './vaultPassword';
 import type { EncryptionMetadata } from '../types';
+import { joinAtOnce } from '../../test/joinAtOnce';
 
 interface Wrapped { password: string; n: number }
 
@@ -88,7 +88,7 @@ async function play(seed: number, { isAtOnce, knowsTime }: { isAtOnce: boolean; 
   await encryptionRepository.setMetadata(asMetadata(password));
   Object.assign(theirs(), { state: 'ready', generation: 1, keyId: KEY_ID });
   put(JSON.stringify({ password, n: 0 }), `start ${seed}`);
-  await syncRepository.join(SYNC_KEY, 1, KEY_ID, knowsTime ? theirs().keyUpdatedAt : undefined);
+  await joinAtOnce(SYNC_KEY, 1, KEY_ID, knowsTime ? theirs().keyUpdatedAt : undefined);
 
   const isPut = ({ method }: FakeRequest) => method === 'PUT';
   server.before = async request => {

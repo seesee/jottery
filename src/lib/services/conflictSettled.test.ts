@@ -22,6 +22,7 @@ import { noteRepository } from './noteRepository';
 import { noteService } from './noteService';
 import { isUnsent, syncRepository } from './syncRepository';
 import { versionRepository } from './versionRepository';
+import { joinAtOnce } from '../../test/joinAtOnce';
 
 const CHOICES: [string, (id: string, side?: string) => Promise<unknown>][] = [
   ['mine', resolveKeepMine],
@@ -56,7 +57,7 @@ afterEach(async () => {
 
 async function joinedInConflict() {
   await fillVault('in conflict', { drawing: true, sealed: await sealedFields() });
-  await syncRepository.join(SYNC_KEY, 1, KEY_ID);
+  await joinAtOnce(SYNC_KEY, 1, KEY_ID);
   vi.setSystemTime(new Date(NOW));
   return stored();
 }
