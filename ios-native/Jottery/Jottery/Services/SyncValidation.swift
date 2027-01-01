@@ -94,13 +94,14 @@ enum SyncValidation {
         return value
     }
 
-    static let maxDisplayNameLength = 100
+    static let maxDisplayNameLength = 80
 
-    /// A name from the server, fit to show: no control characters or the
-    /// overrides that reorder text, and of a sensible length. Nil if nothing's left.
+    /// A name from the server, fit to show: one line, no control characters or anything
+    /// else that reorders the text around it, and of a sensible length. Nil if nothing's left.
     static func displayName(_ raw: String) -> String? {
         let kept = raw.unicodeScalars.filter { scalar in
-            scalar.properties.generalCategory != .control
+            ![.control, .lineSeparator, .paragraphSeparator].contains(scalar.properties.generalCategory)
+                && ![0x061C, 0x200E, 0x200F].contains(scalar.value)
                 && !(0x202A...0x202E).contains(scalar.value)
                 && !(0x2066...0x2069).contains(scalar.value)
         }
