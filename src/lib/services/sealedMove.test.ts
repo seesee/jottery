@@ -826,6 +826,20 @@ describe('what is stored of a move', () => {
     await expectMoved(world);
   });
 
+  it('says which files of a page are in the copy, so none of them goes twice', async () => {
+    const person = new AbortController();
+    const files = () => world.server.requests.filter(isFile).map(({ path }) => path.split('/').at(-1));
+    world.server.after = async () => { if (files().length === 2) person.abort(); return undefined; };
+    expect(await upgrade({ signal: person.signal })).toEqual({ state: 'stopped', reason: 'cancelled' });
+    world.server.after = undefined;
+    expect(await upgrade()).toMatchObject(done);
+    expect(new Set(files()).size).toBe(4);
+    // The second's answer came too late to be stored
+    expect(files().length).toBeLessThanOrEqual(5);
+    expect(files().filter(id => id === files()[0])).toHaveLength(1);
+    await expectMoved(world);
+  });
+
   it('goes with the account, and a move of it ends', async () => {
     onceBefore(world, isFile, async () => { await syncRepository.clearAll(); });
     expect(await upgrade()).toEqual({ state: 'stopped', reason: 'left' });
