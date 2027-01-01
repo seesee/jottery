@@ -157,7 +157,7 @@ All workflows are in `.github/workflows/` and can be started by hand.
 | `codeql-swift.yml` | none: started by hand | CodeQL for Swift |
 | `android-tests.yml` | nothing: started by hand only, as Android is parked | unit tests; a minified release build |
 | `webview-bundles.yml` | `webview-bundles/**`, `ink/**`, `.nvmrc` | type check; committed `dist` matches the lock file |
-| `docker-check.yml` | the Dockerfile, Caddyfile, compose file, and the build inputs of the web client, dashboard and server | builds the image for amd64 without pushing, and starts it several ways: plain, with an upgraded data volume, with an admin allow-list, and with a read-only root and dropped capabilities |
+| `docker-check.yml` | the Dockerfile, Caddyfile, compose file, and the build inputs of the web client, dashboard and server | builds the image without pushing. For amd64 it starts it several ways: plain, with an upgraded data volume, with an admin allow-list, and with a read-only root and dropped capabilities. For arm64 and arm/v7 it starts it under emulation and makes a few requests |
 | `dependency-audit.yml` | lock files and `audit.toml` | `cargo audit`, and `npm audit` (high and above) over every lock file. Weekly as well, with a check of the build tools pinned in the Dockerfile and workflows; a failed weekly run opens or updates one issue |
 
 Each workflow has its own `paths` list; the table gives the main entries.
