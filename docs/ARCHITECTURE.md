@@ -89,7 +89,7 @@ Settings (themes, colour names, shortcuts) are not synced.
 
 ### Two ways to sync
 
-What is described above is how every device syncs. The clients also contain a second way, **sealed sync**, in which a note goes to the server with all its fields as one encrypted item, which the server can't alter, swap or forge. [SECURITY.md](../SECURITY.md#sealed-sync-not-switched-on) says what that protects and what it doesn't. **It isn't switched on.** A server lets no account in unless its operator sets `SEALED_SYNC`, and nothing in any client's interface can join an account yet, or move one over. Until that is built, sealed sync runs only in the tests.
+What is described above is how every device syncs. The clients also contain a second way, **sealed sync**, in which a note goes to the server with all its fields as one encrypted item, which the server can't alter, swap or forge. [SECURITY.md](../SECURITY.md#sealed-sync-not-switched-on) says what that protects and what it doesn't. **It isn't switched on.** A server lets no account in unless its operator sets `SEALED_SYNC`, and of the clients only web and iOS can join an account or move one over, where a server allows it.
 
 | | Today's sync | Sealed sync |
 |---|---|---|
@@ -145,7 +145,7 @@ Decided in December 2026 so that the clients agree:
 
 ### Rules of sealed sync
 
-These hold for a device that has joined a sealed account, which none can yet. Where a fixture is named, it has the cases; the rest is tested in each client.
+These hold for a device that has joined a sealed account, which so far only the web and iOS clients can, where a server allows it. Where a fixture is named, it has the cases; the rest is tested in each client.
 
 - **What a pulled item does** goes by [sync-rules-fixture.json](sync-rules-fixture.json). An item that doesn't open, or isn't what it says, is never applied: the copy here stays, the item is recorded, and the sync goes on. Only what is sealed counts, whatever the server says beside it.
 - **Every change makes a new token**, the bin and flags included, but not the preview, which is each device's own. A save that changes nothing makes none. A chain has at most 50 ([sealed-chain-fixture.json](sealed-chain-fixture.json)).

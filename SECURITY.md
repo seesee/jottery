@@ -294,7 +294,7 @@ The clients treat the server as untrusted for the content of notes, but not for 
 
 ### Sealed Sync (Not Switched On)
 
-The clients and the server contain a second way to sync that closes several of the limits above. **It isn't switched on, so it protects nobody yet**: no released client uses it, nothing in the clients can join a sealed account, and a server lets no account in unless its operator sets `SEALED_SYNC`. Until then the list above is what holds. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#two-ways-to-sync) explains the two ways.
+The clients and the server contain a second way to sync that closes several of the limits above. **It isn't switched on, so it protects nobody yet**: no released client uses it, of the clients only web and iOS can join a sealed account, and a server lets no account in unless its operator sets `SEALED_SYNC`. Until then the list above is what holds. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#two-ways-to-sync) explains the two ways.
 
 **What it will protect, for an account that uses it:**
 
@@ -302,7 +302,7 @@ The clients and the server contain a second way to sync that closes several of t
 - **An item is bound to what it is.** Its kind, id and revision are authenticated with it, and a file's id with the file. An item or file that was changed, or passed off as another, doesn't open, and the client keeps its own copy and records that it couldn't verify the server's.
 - **Only a deletion made by one of the account's devices deletes.** It is sealed like everything else.
 - **The server doesn't choose the salt** of the wrapped key. That is random, and the user id and the key's generation are authenticated with it.
-- **The key for the server's copy is separate** from the key of each device's own vault, so that it can be replaced without re-encrypting the devices. No client can replace it yet.
+- **The key for the server's copy is separate** from the key of each device's own vault, so that it can be replaced without re-encrypting the devices. The web and iOS clients can do that, where a server allows it; the TUI can't yet.
 
 So a server won't be able to make a device show, send or delete anything that no device of the account made. A device that was lost or stolen while it was in the account is still one of its devices: what it seals is genuine.
 

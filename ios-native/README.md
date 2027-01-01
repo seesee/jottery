@@ -114,6 +114,23 @@ Change these to your own before building for a device:
 
 The simulator needs none of this.
 
+## Sealed sync
+
+[Sealed sync](../docs/ARCHITECTURE.md#two-ways-to-sync) isn't switched on. A device that
+syncs asks the server once at each unlock, and as the settings open, how its account is kept
+(`GET /v2/vault`, and a server without version 2 how many notes it has). Where sealed sync is
+off, nothing comes of the answer: no screen shows anything new.
+
+| Path | What it is |
+| --- | --- |
+| `Services/Sealed*.swift` | The sync itself, joining an account and moving one |
+| `ViewModels/SyncedAccount*.swift` | What the account needs of the person, and what an answer starts |
+| `ViewModels/AccountCards.swift` | Which cards the note list and the settings show for that |
+| `Views/Account/` | The cards and dialogues. All their texts are in `Extensions/Strings+AccountSync.swift` |
+
+A move or a joining asks iOS for background time when the app is left. When that runs out it
+stops at a safe point, and goes on by itself once the app is open and unlocked.
+
 ## The web-view pages
 
 The Markdown preview, the calc editor, the outliner and the drawing canvas are single HTML files built

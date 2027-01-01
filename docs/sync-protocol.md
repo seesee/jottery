@@ -210,6 +210,8 @@ The note's hashes say what to do. When the client has a local edit pending:
 
 With no local edit pending, take the pulled note unless the first row applies.
 
+In neither case does a copy whose text or tags this device can't decrypt take the place of one that it can. Keep the local note, tell the user, and take the next copy that can be read.
+
 ### Moving a client to the cursor
 
 Keep maintaining `lastSyncAt` from `syncedAt`, and add a stored `cursor`, initially empty.
@@ -354,7 +356,7 @@ Exchanges the API key for `{ token, expires_in }`, valid for five minutes, so th
 GET /api/v1/sync/events?token=<token>
 ```
 
-A Server-Sent Events stream. An event named `sync` with data `pull` means another of the user's devices changed something, so pull. The same event is sent when the stream has fallen behind and may have missed one, so a `pull` can arrive with nothing new to fetch. The device that made the change isn't told. Heartbeats arrive every 30 seconds.
+A Server-Sent Events stream. An event named `sync` with data `pull` means another of the user's devices changed something, so pull. The same event is sent when the stream has fallen behind and may have missed one, so a `pull` can arrive with nothing new to fetch. If one arrives while the client syncs, sync again afterwards: that sync may have pulled before the change, and the event isn't repeated. The device that made the change isn't told. Heartbeats arrive every 30 seconds.
 
 A device may hold 8 streams open at once and an account 32 across its devices; a client needs one, and a browser opens one for each tab. Past that, connecting gets 429 with `Retry-After`. Carry on syncing on a timer and try the stream again after the wait.
 
