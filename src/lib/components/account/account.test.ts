@@ -14,7 +14,7 @@ import { OTHER_KEY_ID, OTHER_PASSWORD, PASSWORD, THIRD_PASSWORD } from '../../..
 import { closeVault, ID, noteBody, sealed, token } from '../../../test/sealedVault';
 import { discardMove } from '../../services/sealedMoveRecord';
 import { forgetMove, moveView, whenIdle, type MoveView } from '../../services/accountMove';
-import { forgetScreens } from '../../services/accountScreens';
+import { forgetScreens, startJoin } from '../../services/accountScreens';
 import * as initService from '../../services/initService';
 import { changePassword, unlock } from '../../services/initService';
 import { keyManager } from '../../services/keyManager';
@@ -470,6 +470,17 @@ it('the account\'s password says so too', async () => {
   type(OTHER_PASSWORD);
   press('Carry on');
   await shows('Something went wrong on this device');
+});
+
+it('a hidden joining with this device\'s password says so if the account didn\'t get that, and doesn\'t just go', async () => {
+  await oldVault();
+  vi.spyOn(syncAccount, 'useOwnPassword').mockImplementation(async () => {
+    joinView.set({ step: 'joining' }); // the person hides it here
+    passwordCase.set('changedElsewhere'); // it is in, and then the connection is gone
+    return { stopped: 'offline' };
+  });
+  expect(await startJoin(PASSWORD, true)).toEqual({ isOver: false, stop: 'offline' });
+  expect(textOf(banner())).toContain('Your notes are syncing again. This device still unlocks with its own password.');
 });
 
 describe('an emptied server', () => {
