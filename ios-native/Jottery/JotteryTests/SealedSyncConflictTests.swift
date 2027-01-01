@@ -69,6 +69,32 @@ struct SealedSyncConflictTests {
         }
     }
 
+    /// Deleting a note doesn't settle what it waits in. Nobody had decided about the other side, so that isn't lost.
+    @Test(arguments: ["for good", "by the clean-up of the bin"])
+    func aNoteDeletedInTheMiddleOfAConflictIsBackAsTheOtherSideAndCanBeDeletedAgain(how: String) async throws {
+        let (device, other, id) = try await inConflict()
+        if how == "for good" {
+            try device.notes.permanentlyDelete(id: id, key: key)
+        } else {
+            // It leaves what isn't sent alone, and that a side of a conflict always is
+            try device.notes.softDelete(id: id, key: key)
+            #expect(try device.notes.purgeOldDeletedNotes(olderThan: -60, key: key) == 0)
+            #expect(try device.stored(id)?.deleted == true)
+            try device.notes.permanentlyDelete(id: id, key: key)
+        }
+        for each in [device, device, other] { try await each.synced() }
+        for each in [device, other] {
+            #expect(try each.text(id) == "theirs" && each.conflict(id) == nil && each.stored(id)?.needsSync == false)
+        }
+        #expect(try device.textOnServer(id) == "theirs" && device.deletion(id) == nil)
+        #expect(await device.service.pendingConflicts.isEmpty)
+
+        try device.notes.permanentlyDelete(id: id, key: key)
+        for each in [device, other] { try await each.synced() }
+        #expect(try device.text(id) == nil && device.stored(id) == nil)
+        guard case .deletion? = try device.onServer("note", id) else { return #expect(Bool(false), "the server still has it") }
+    }
+
     /// A web client sends what is being typed before it makes a version of it, so the server's side can
     /// be in no history. It is once somebody settles for this one.
     @Test func whatIsSettledAgainstIsInTheHistory() async throws {
