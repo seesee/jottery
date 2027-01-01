@@ -386,10 +386,12 @@ impl Household {
 
     /// Delete for good, and see which texts and files only this device had.
     pub fn see_what_goes(self: &Rc<Self>, home: &Rc<Home>, act: impl FnOnce(&mut Vault)) {
-        let (texts, histories, files) = (home.texts(), home.in_histories(), home.files());
+        let (texts, histories, mut files) = (home.texts(), home.in_histories(), home.files());
+        let named = || home.note_ids().into_iter().flat_map(|id| home.device.note(&id).attachments).map(|file| file.id).collect::<BTreeSet<_>>();
+        files.extend(named().into_iter().filter(|file| self.is_file_of_odd(file)));
         home.device.act(act);
         let files_elsewhere = self.elsewhere(home, self.files_there(), Home::files);
-        let files_here = home.files();
+        let files_here: BTreeSet<String> = home.files().into_iter().chain(named().into_iter().filter(|file| self.is_file_of_odd(file))).collect();
         // The texts are to go everywhere, sooner or later
         let mut gone = self.texts.borrow_mut();
         gone.allow(texts.difference(&home.texts()).copied(), Gone::DeletedForGood);

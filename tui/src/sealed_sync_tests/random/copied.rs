@@ -154,6 +154,12 @@ impl Household {
         self.odd.borrow().as_ref().map_or(left_behind == 0, |odd| left_behind == odd.changes as usize)
     }
 
+    /// Whoever deletes a copy for good before its file came, which the server has under its old name only, gets no
+    /// other one. The devices that had that copy keep a note without its file.
+    pub fn is_file_of_odd(&self, file: &str) -> bool {
+        self.odd.borrow().as_ref().is_some_and(|odd| id_from(&self.master(), "file", &odd.file) == file)
+    }
+
     /// The account is sealed from now on, and nobody writes in that note any more.
     pub fn odd_is_over(&self) {
         let Some(odd) = self.odd.take() else { return };

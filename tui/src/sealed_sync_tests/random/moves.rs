@@ -215,7 +215,7 @@ impl Household {
         let (key_before, password_before) = (self.key_id(), home.password.borrow().clone());
         // A change that version 1's server lacks is finished with the vault's own
         let owes = purpose == MovePurpose::Upgrade && SyncRepository::new(home.device.conn()).get_metadata().unwrap().unwrap().server_key_stale;
-        let password = if owes { password_before.clone() } else { self.account_password.borrow().clone() };
+        let mut password = if owes { password_before.clone() } else { self.account_password.borrow().clone() };
         let new_password = if purpose == MovePurpose::Upgrade { None } else {
             match self.throw(4) { 0 => Some(self.a_password()), 1 => Some(password_before.clone()), _ => None }
         };
@@ -255,7 +255,7 @@ impl Household {
         let texts = home.texts();
         home.is_syncing.set(true);
         let begun = self.comebacks.borrow_mut().now();
-        let ask = Ask { purpose, password: password.clone(), new_password: new_password.clone(), take_over: true, agreed: Vec::new(), copy_notes: false };
+        let mut ask = Ask { purpose, password: password.clone(), new_password: new_password.clone(), take_over: true, agreed: Vec::new(), copy_notes: false };
         home.named.borrow_mut().is_moving = true;
         if self.odd.borrow().is_some() {
             let (on, account, mut is_over) = (server.clone(), self.account().on_server.clone(), false);
@@ -270,7 +270,16 @@ impl Household {
                 None
             });
         }
-        let outcome = self.agree_to_copies(ask, |ask| ask.at(&home.device, &Clockwork::default(), &mut |_| {}));
+        let go = |ask: &Ask| ask.at(&home.device, &Clockwork::default(), &mut |_| {});
+        let mut outcome = self.agree_to_copies(ask.clone(), go);
+        // Another device has changed the account's since, so that one's is asked for
+        let accounts = self.account_password.borrow().clone();
+        if matches!(outcome.result, MoveResult::NeedsPassword) && owes && accounts != password && *home.password.borrow() == password_before {
+            self.count("moves that asked for the password of another device");
+            password = accounts;
+            ask.password = password.clone();
+            outcome = self.agree_to_copies(ask, go);
+        }
         self.check_server_is_at_rest();
         home.named.borrow_mut().is_moving = false;
         home.is_syncing.set(false);

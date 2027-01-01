@@ -258,7 +258,9 @@ impl Household {
             attachments::remove_attachment_from_current_note(&mut vault.app).unwrap();
         });
         self.count("files taken out");
-        if home.is_syncing.get() && !home.files().contains(&file) && !self.files_there().contains(&file) {
+        // A sync that was cut off can have sent the note without it too
+        let is_named_there = || self.account().note(&note.id).is_some_and(|there| there.attachments.iter().any(|named| named.id == file));
+        if !home.files().contains(&file) && !self.files_there().contains(&file) && (home.is_syncing.get() || is_named_there()) {
             self.texts.borrow_mut().allow_files([file], FileGone::TakenOutWhileSent);
         }
     }
