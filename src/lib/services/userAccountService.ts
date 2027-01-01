@@ -83,11 +83,16 @@ export async function getAccount<T = unknown>(endpoint: string, sessionId: strin
   return response.json();
 }
 
-/** Delete every note the account has on the server. Local notes are untouched. */
-export async function deleteAllNotes(endpoint: string, sessionId: string): Promise<void> {
+/**
+ * Delete every note the account has on the server. Local notes are untouched.
+ * @param atLeastGeneration - Of a sealed account, the highest that this device has seen: the account
+ *   ends above it, or this device would go on refusing a server that was put back to an old backup
+ */
+export async function deleteAllNotes(endpoint: string, sessionId: string, atLeastGeneration?: number): Promise<void> {
   const response = await fetchWithTimeout(api(endpoint, '/user/notes'), {
     method: 'DELETE',
-    headers: bearer(sessionId),
+    headers: { ...bearer(sessionId), ...(atLeastGeneration !== undefined && { 'Content-Type': 'application/json' }) },
+    ...(atLeastGeneration !== undefined && { body: JSON.stringify({ atLeastGeneration }) }),
   });
   if (!response.ok) throw await failure(response);
 }

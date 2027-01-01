@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy, tick } from 'svelte';
-  import { settings, isLocked, notes } from '../stores/appStore';
+  import { settings, isLocked, notes, syncStopped } from '../stores/appStore';
   import { reloadNotes } from '../stores/storeHelpers';
   import { settingsRepository, deleteAllLocalData, noteService, syncService, syncRepository, keyManager, cryptoService, lock, passwordStorageService, sessionStorageService, onboardFromServer, uploadWrappedKeyToServer, verifyUnlockPassword } from '../services';
   import { exportAllNotes, downloadExport, parseImportFile, importNotes, type ImportStrategy } from '../services/exportService';
@@ -23,6 +23,9 @@
   import { onboardingErrorKey } from '../utils/onboardingErrors';
   import { isConnectionRestricted, canConnectTo, reloadToReach, pendingSyncSetup, clearPendingSyncSetup } from '../services/cspService';
   import { AccountRequestError, userAccountService } from '../services/userAccountService';
+  import { prepareOwnVault, wayIn } from '../services/sealedConnect';
+  import { generationToPass, lookAtAccount } from '../services/syncAccount';
+  import { followUnlock } from '../services/unlockFollowUp';
 
   export let show = false;
   export let onClose: () => void = () => {};
@@ -132,6 +135,22 @@
   // Jump to a requested tab when the modal opens (e.g. vault health toast)
   $: if (show && initialTab) {
     currentTab = initialTab;
+  }
+
+  // What the account is can have changed since the app was unlocked
+  let isLookedAt = false;
+  $: if (show && !isLookedAt && !$isLocked) {
+    isLookedAt = true;
+    lookAgain();
+  }
+  $: if (!show) isLookedAt = false;
+
+  async function lookAgain() {
+    try {
+      await lookAtAccount();
+    } catch (error) {
+      console.warn('Could not look at the account:', error);
+    }
   }
 
   // Tabs configuration (reactive to pick up translations)
@@ -375,10 +394,17 @@
         deviceName.trim()
       );
 
+      const way = await wayIn(syncEndpoint, response.apiKey, response.userId, notesPassword);
+      if (way === 'firstKey' && !await verifyUnlockPassword(notesPassword)) {
+        syncError = $_('settings.syncSetup.notesPassword.incorrect');
+        return;
+      }
+      if (way === 'syncKey') registrationMode = 'existingUser';
+
       // A key on the account means this isn't the first device, whichever option was
       // picked. This runs before anything is saved, because uploading over that key
       // would lose it and the full sync below would push notes the account can't read.
-      if (registrationMode === 'newUser' && await authService.getWrappedKey(syncEndpoint, response.apiKey)) {
+      if (way === 'masterKey' && registrationMode === 'newUser' && await authService.getWrappedKey(syncEndpoint, response.apiKey)) {
         registrationMode = 'existingUser';
       }
 
@@ -387,7 +413,9 @@
       // Only the notes password may open it. A failure must stop the flow: carrying on
       // would leave this device on a different master key from the rest of the
       // account, and its notes would be unreadable everywhere else.
-      if (registrationMode === 'existingUser') {
+      if (way !== 'masterKey') {
+        await prepareOwnVault(notesPassword);
+      } else if (registrationMode === 'existingUser') {
         try {
           await onboardFromServer(
             notesPassword,
@@ -443,7 +471,9 @@
       // device. Failure is reported rather than swallowed, and the upload is retried
       // automatically the next time the app is unlocked.
       let keyUploadError = '';
-      if (registrationMode === 'newUser') {
+      if (way !== 'masterKey') {
+        await followUnlock(notesPassword);
+      } else if (registrationMode === 'newUser') {
         try {
           await uploadWrappedKeyToServer(notesPassword);
           console.log('[SettingsModal] ✓ Wrapped master key uploaded to server');
@@ -557,7 +587,7 @@
 
     syncError = '';
     try {
-      await userAccountService.deleteAllNotes(syncEndpoint, userSession.sessionId);
+      await userAccountService.deleteAllNotes(syncEndpoint, userSession.sessionId, await generationToPass());
 
       // Refresh account info
       await fetchAccountInfo();
@@ -567,6 +597,8 @@
       console.error('Failed to delete notes:', error);
       syncError = $_('settings.syncSetup.errors.deleteNotesFailed');
     }
+    // Also after a failure: the reply can be lost, and then only the server knows
+    await lookAgain();
   }
 
   async function handleDisconnect() {
@@ -634,7 +666,8 @@
       if (result.success) {
         await loadSyncStatus();
       } else {
-        syncError = result.error || $_('settings.syncSetup.errors.syncFailed');
+        // A stop has a card of its own above this, in words
+        syncError = $syncStopped ? '' : result.error || $_('settings.syncSetup.errors.syncFailed');
       }
     } catch (error) {
       console.error('Sync failed:', error);
@@ -653,7 +686,8 @@
       if (result.success) {
         await loadSyncStatus();
       } else {
-        syncError = result.error || $_('settings.syncSetup.errors.syncFailed');
+        // A stop has a card of its own above this, in words
+        syncError = $syncStopped ? '' : result.error || $_('settings.syncSetup.errors.syncFailed');
       }
     } catch (error) {
       console.error('Full sync failed:', error);
