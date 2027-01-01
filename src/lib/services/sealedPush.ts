@@ -280,7 +280,8 @@ export async function sendMissing(run: SealedRun): Promise<void> {
     if (names.length === 0) return;
     // At first in any case, as files that went up before the push may have been among them
     if (sent > 0 || isFirst) {
-      await send(run, sealAgain(run, names));      continue;
+      await send(run, sealAgain(run, names));
+      continue;
     }
     const tokens = new Map(names.map(name => [nameOf(name), name.token]));
     for await (const outgoing of sealAgain(run, names)) {

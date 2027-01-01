@@ -604,7 +604,7 @@ export async function* pushItems(server: SealedServer, vault: VaultRef, items: S
       const sent = batch.map(({ kind, id, noteId, rev, ancestors, blobs, gone, data }) => ({
         kind, id, noteId, rev, ancestors, blobs, gone, data: arrayBufferToBase64(data),
       }));
-      const reply = await ask(server, jsonCall('POST', '/api/v2/sync/push',{ generation, keyId, items: sent }), [200]);
+      const reply = await ask(server, jsonCall('POST', '/api/v2/sync/push', { generation, keyId, items: sent }), [200]);
       const outcome = readPushReply(parse(bytesOf(reply)), batch);
       if (!outcome) throw unreadable();
       yield outcome;
@@ -667,7 +667,7 @@ export async function pullItems(
   cursor: string,
   limit = SYNC_PULL_BATCH_SIZE
 ): Promise<SealedPage> {
-  const reply = await ask(server, jsonCall('POST', '/api/v2/sync/pull',{ generation, keyId, cursor, limit }), [200]);
+  const reply = await ask(server, jsonCall('POST', '/api/v2/sync/pull', { generation, keyId, cursor, limit }), [200]);
   const page = readPage(parse(bytesOf(reply)), cursor, limit);
   if (!page) throw unreadable();
   return page;

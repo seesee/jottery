@@ -6,7 +6,7 @@ import { clearAllStores, closeDB, initDB } from '../lib/services/db';
 import { encryptionRepository } from '../lib/services/encryptionRepository';
 import { keyManager, requireMasterKey } from '../lib/services/keyManager';
 import { noteService } from '../lib/services/noteService';
-import type { Body,NoteBody, SearchBody, VersionBody } from '../lib/services/sealedBody';
+import type { Body, NoteBody, SearchBody, VersionBody } from '../lib/services/sealedBody';
 import { openSealed, sealBody, sealDeletion } from '../lib/services/sealedItems';
 import { startRun, type SealedOutcome } from '../lib/services/sealedRun';
 import { syncSealed } from '../lib/services/sealedSync';
@@ -106,7 +106,7 @@ export async function saveTwice(id: string): Promise<void> {
   await noteService.updateNote(id, { content: 'newer' });
 }
 
-/** The pushes that arrived,each as the names of its items */
+/** The pushes that arrived, each as the names of its items */
 export const pushes = ({ server }: Pick<JoinedVault, 'server'>): string[][] => server.requests
   .filter(({ path }) => path === '/api/v2/sync/push')
   .map(({ body }) => (body as { items: WireItem[] }).items.map(({ kind, id, gone }) => `${gone ? '-' : ''}${kind} ${id}`));

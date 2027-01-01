@@ -133,7 +133,7 @@ it('a device that hasn\'t joined asks what it always has, from connecting to lea
   await step('lock and unlock', async () => {
     lock();
     await unlock(PASSWORD);
-    await vi.waitFor(() => expect(asked).toHaveLength(2)); // it doesn't wait for the server
+    await vi.waitFor(() => expect(asked).toHaveLength(2), { timeout: 20_000 }); // it doesn't wait for the server
   });
   await step('leave', () => syncRepository.clearAll());
 

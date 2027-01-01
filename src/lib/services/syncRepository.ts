@@ -522,10 +522,12 @@ class IndexedDBSyncRepository {
    * another key or generation goes, the cursor included, so the next pull is a full one.
    * A conflict that waits was with the server's copy of that generation, not of this one.
    * Only for `alone` in syncLock.ts to run, as a sync of version 1 may be under way.
+   * @param keyUpdatedAt - The server's time of the wrapped key that this one came from, or was sent
+   * as. Without it, a change of the password before the first sync replaces whatever is there
    */
-  async join(syncKey: Uint8Array, generation: number, keyId: string): Promise<void> {
+  async join(syncKey: Uint8Array, generation: number, keyId: string, keyUpdatedAt?: string): Promise<void> {
     const wrappedSyncKey = await storedKeyOf(syncKey);
-    const device: SealedDevice = { wrappedSyncKey, generation, keyId };
+    const device: SealedDevice = { wrappedSyncKey, generation, keyId, ...(keyUpdatedAt !== undefined && { keyUpdatedAt }) };
     await writeTogether(JOINING_STORES, async tx => {
       if (await isJoinedIn(tx)) await disownConflictsIn(tx);
       await tx.objectStore(STORES.SEALED_SYNC).clear();

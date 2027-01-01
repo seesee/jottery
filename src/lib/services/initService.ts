@@ -476,7 +476,7 @@ export async function changePassword(
   const syncMetadata = await syncRepository.getMetadata();
   if (await syncRepository.isJoined()) {
     // What can't be sent now goes with the next sync
-    const standing = await sendOwedKey().catch((error: unknown) => {
+    const standing = await sendOwedKey(undefined, newPassword).catch((error: unknown) => {
       console.warn('[ChangePassword] The server\'s key is to be updated later:', error);
       return 'owed' as const;
     });

@@ -88,7 +88,12 @@ export interface SealedDevice {
   keyUpdatedAt?: string;
   /** What the server is to be sent first of all, once it can be */
   owedKey?: OwedKey;
-  /** What was owed was dropped, as another device had changed the password meanwhile: the server's key opens with that one */
+  /**
+   * Hashes of the last wrapped keys that this device made for the server since it joined, the
+   * newest last. A key there with one of them is this device's own, whatever became of the reply.
+   */
+  ownKeys?: string[];
+  /** The server's key doesn't open with this vault's password, as far as is known: what was owed was dropped, or couldn't be made */
   passwordChangedElsewhere?: true;
 }
 
@@ -100,13 +105,11 @@ export interface OwedKey {
   wrappedKey: string;
   /** The server's time of the key that it is to replace, and of no later one. Unknown, it replaces any */
   keyUpdatedAt?: string;
-  /** What was owed before it, and may have been stored all the same: the server's key is then still this device's */
-  earlier?: string[];
 }
 
 /** What is remembered of an account by its user id, for as long as the vault exists: joining, leaving or changing it takes nothing away */
 export interface SeenAccount {
-  /** The highest that a server has named for a sealed copy */
+  /** The highest that this device has joined, or written itself. What a server merely says counts as 1 at most (see `readSituation`) */
   generation: number;
   /** This device has joined it once */
   hasJoined?: true;
