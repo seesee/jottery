@@ -343,7 +343,7 @@ impl Household {
             self.comebacks.borrow_mut().ever_gone.insert(note.clone());
             if let Some(before) = before.get(note).filter(|before| before.gone_at.is_none()) {
                 let mut all = self.texts.borrow_mut();
-                let is_before = |texts: &BTreeSet<u32>| texts.iter().copied().filter(|text| all.is_before(*text, gone_at, &home.name)).collect::<Vec<_>>();
+                let is_before = |texts: &BTreeSet<u32>| texts.iter().copied().filter(|text| all.is_before(note, *text, gone_at, &home.name)).collect::<Vec<_>>();
                 let (texts, in_history) = (is_before(&before.texts), is_before(&before.in_history));
                 all.allow(texts, Gone::DeletedUnseen);
                 all.allow_in_history(in_history.into_iter().map(|text| (note.clone(), text)), Gone::DeletedUnseen);
@@ -390,8 +390,13 @@ impl Household {
         let named = || home.note_ids().into_iter().flat_map(|id| home.device.note(&id).attachments).map(|file| file.id).collect::<BTreeSet<_>>();
         files.extend(named().into_iter().filter(|file| self.is_file_of_odd(file)));
         home.device.act(act);
-        // A server of version 1 keeps a file that no note there names any more, and nobody takes it along from there
-        let files_there = if self.is_in_version_1() { BTreeSet::new() } else { self.files_there() };
+        let mut files_there = self.files_there();
+        if self.is_in_version_1() {
+            // Its server keeps a file that no note names any more, and nobody takes that along from there
+            let homes = self.homes();
+            let named: BTreeSet<String> = homes.iter().flat_map(|home| home.note_ids().into_iter().flat_map(|id| home.device.note(&id).attachments)).map(|file| file.id).collect();
+            files_there.retain(|file| named.contains(file));
+        }
         let files_elsewhere = self.elsewhere(home, files_there, Home::files);
         let files_here: BTreeSet<String> = home.files().into_iter().chain(named().into_iter().filter(|file| self.is_file_of_odd(file))).collect();
         // The texts are to go everywhere, sooner or later

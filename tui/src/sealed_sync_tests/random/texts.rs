@@ -41,15 +41,16 @@ pub enum FileGone {
     NeverSent,
 }
 
-/// A text in the history of a note
+/// A text in a note, or in its history
 pub type InHistory = (String, u32);
 
 #[derive(Default)]
 pub struct Texts {
     typed: BTreeSet<u32>,
     typed_at: BTreeMap<u32, DateTime<Utc>>,
-    /// What an imported note says of that, and the devices for whose deletions it counts
-    dated: BTreeMap<u32, (DateTime<Utc>, BTreeSet<String>)>,
+    /// What an imported note says of that, and the devices for whose deletions it counts. By the note too: a copy
+    /// of it that somebody makes has a date of its own
+    dated: BTreeMap<InHistory, (DateTime<Utc>, BTreeSet<String>)>,
     gone: BTreeMap<u32, Gone>,
     files_gone: BTreeMap<String, FileGone>,
     /// Every text that was in a note's history once
@@ -72,20 +73,21 @@ impl Texts {
         (number, format!("Text \u{ab}{number}\u{bb}"))
     }
 
-    pub fn is_dated(&mut self, number: u32, at: DateTime<Utc>, for_devices: BTreeSet<String>) {
-        self.dated.insert(number, (at, for_devices));
+    pub fn is_dated(&mut self, note: &str, number: u32, at: DateTime<Utc>, for_devices: BTreeSet<String>) {
+        self.dated.insert((note.to_string(), number), (at, for_devices));
     }
 
     /// Whoever changes or keeps the note gives it another date than the file's
-    pub fn is_in_a_note_of(&mut self, number: u32, at: DateTime<Utc>) {
-        if let Some((dated, _)) = self.dated.get_mut(&number) {
+    pub fn is_in_a_note_of(&mut self, note: &str, number: u32, at: DateTime<Utc>) {
+        if let Some((dated, _)) = self.dated.get_mut(&(note.to_string(), number)) {
             *dated = at.min(*dated);
         }
     }
 
-    /// Whether a deletion made then by this device can explain that a text has gone, which whoever made it never saw
-    pub fn is_before(&self, number: u32, deleted_at: DateTime<Utc>, device: &str) -> bool {
-        let dated = self.dated.get(&number).filter(|(_, devices)| devices.contains(device)).map(|(at, _)| at);
+    /// Whether a deletion of this note, made then by this device, can explain that a text has gone, which whoever made
+    /// it never saw
+    pub fn is_before(&self, note: &str, number: u32, deleted_at: DateTime<Utc>, device: &str) -> bool {
+        let dated = self.dated.get(&(note.to_string(), number)).filter(|(_, devices)| devices.contains(device)).map(|(at, _)| at);
         *dated.unwrap_or(&self.typed_at[&number]) <= deleted_at
     }
 

@@ -308,7 +308,7 @@ impl Household {
         if strategy == ImportStrategy::Replace {
             // A deletion made before on a device that is still to join counts as the later one then, as in version 1
             let still_to_join = self.homes().iter().filter(|home| !home.has_joined()).map(|home| home.name.clone()).collect();
-            self.texts.borrow_mut().is_dated(number, modified.parse().unwrap(), still_to_join);
+            self.texts.borrow_mut().is_dated(&id, number, modified.parse().unwrap(), still_to_join);
         }
         let mut file = json!({ "content": text, "tags": ["File"], "pinned": self.throw(2) == 0, "modifiedAt": modified });
         let has_drawing = self.throw(3) == 0;

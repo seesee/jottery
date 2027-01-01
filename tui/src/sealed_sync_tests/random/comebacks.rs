@@ -123,7 +123,7 @@ impl Household {
             comebacks.are_changed(&home, after.iter().filter(|(note, state)| before.get(*note) != Some(*state)).map(|(note, _)| note.clone()));
             home.look_at_histories();
             for note in home.note_ids().iter().map(|id| home.device.note(id)) {
-                numbers_in(&note.content).into_iter().for_each(|text| self.texts.borrow_mut().is_in_a_note_of(text, note.modified_at));
+                numbers_in(&note.content).into_iter().for_each(|text| self.texts.borrow_mut().is_in_a_note_of(&note.id, text, note.modified_at));
             }
             // The other side of a conflict is no part of what its deletion names, so that stays.
             // Until it joins, a device tells nobody that the days of a note are over that came in the bin
