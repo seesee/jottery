@@ -179,65 +179,91 @@ pub enum Over<'a> {
     Of(&'a str),
 }
 
-/// Wrap the keys that this device holds with a password, the account's and one that is to be the
-/// account's, and store that as what the server is owed, in one transaction with what `store`
-/// stores. Nothing is sent, so nothing is lost if the program ends there. A key that doesn't open
-/// keeps nobody from changing a password.
-pub fn owe_key(
-    conn: &Connection, local_key: &[u8; 32], password: &str, over: Over<'_>, store: impl Fn() -> Result<()>,
-) -> Result<KeyOwed> {
-    let sealed = SealedSyncRepository::new(conn);
-    for _ in 0..WRAP_ATTEMPTS {
+/// The keys that this device holds, the account's and one that is to be the account's, wrapped with
+/// a password. That takes long, so it's done before the transaction that stores them.
+pub struct WrappedKeys {
+    joining: Option<String>,
+    /// The key that is to be the account's, if there is one, whether or not it opens here
+    to_come: Option<VaultRef>,
+    own: Option<(VaultRef, String)>,
+    later: Option<(VaultRef, String)>,
+}
+
+impl WrappedKeys {
+    /// A key that doesn't open keeps nobody from changing a password.
+    pub fn make(conn: &Connection, local_key: &[u8; 32], password: &str) -> Result<Self> {
+        let sealed = SealedSyncRepository::new(conn);
         // Another copy of the program can leave the account, or join, while this one wraps
-        let (joining, vault, user_id, pending_id) = {
-            let _transaction = Transaction::new_unchecked(conn, TransactionBehavior::Deferred)?;
+        let (joining, vault, user_id, to_come) = {
+            let _transaction = match conn.is_autocommit() {
+                true => Some(Transaction::new_unchecked(conn, TransactionBehavior::Deferred)?),
+                false => None,
+            };
             let vault = sealed.device()?.map(|device| VaultRef { generation: device.generation, key_id: device.key_id });
-            let user_id = sealed.user_id()?;
-            let pending_id = user_id.as_deref().map(|id| sealed.pending_key_id(id)).transpose()?.flatten();
-            (sealed.joining()?, vault, user_id, pending_id)
+            (sealed.joining()?, vault, sealed.user_id()?, sealed.vault_to_come()?)
         };
         let wrap = |sync_key: &[u8; 32], generation| {
             let user_id = user_id.as_deref().context("This device doesn't know which account it has joined")?;
             anyhow::Ok(wrap_sync_key(sync_key, password, user_id, generation)?)
         };
-        let owed = vault.and_then(|vault| {
+        let own = vault.and_then(|vault| {
             let sync_key = sealed.sync_key(local_key).ok().flatten()?;
             Some(wrap(&sync_key, vault.generation).map(|wrapped| (vault, wrapped)))
         }).transpose()?;
         let pending = user_id.as_deref().and_then(|id| sealed.pending_key(id, local_key).ok().flatten());
-        let owed_later = pending.map(|pending| {
+        let later = pending.map(|pending| {
             let vault = VaultRef { generation: pending.generation, key_id: pending.key_id() };
             wrap(&pending.sync_key, vault.generation).map(|wrapped| (vault, wrapped))
         }).transpose()?;
+        Ok(Self { joining, to_come, own, later })
+    }
 
+    /// Store them as what the server is owed, in the transaction that changes the password. Nothing
+    /// is sent, so nothing is lost if the program ends there. None, and nothing stored, if this
+    /// device has other keys by now.
+    pub fn owe(&self, conn: &Connection, over: Over<'_>) -> Result<Option<KeyOwed>> {
+        let sealed = SealedSyncRepository::new(conn);
+        if sealed.joining()? != self.joining || sealed.vault_to_come()? != self.to_come {
+            return Ok(None);
+        }
+        if let Some((vault, wrapped)) = &self.own {
+            let last_seen = sealed.key_updated_at()?;
+            let over = match over {
+                Over::LastSeen => last_seen.as_deref(),
+                Over::Of(at) => Some(at),
+            };
+            sealed.owe_key(vault, wrapped, over)?;
+        } else if self.joining.is_some() {
+            sealed.mark_key_damaged()?;
+        }
+        if let Some((vault, wrapped)) = &self.later {
+            sealed.owe_key(vault, wrapped, None)?;
+        }
+        Ok(Some(match (&self.joining, &self.own) {
+            (None, _) => KeyOwed::NotJoined,
+            (Some(_), Some(_)) => KeyOwed::Owed,
+            (Some(_), None) => KeyOwed::Damaged,
+        }))
+    }
+}
+
+/// Wrap the keys that this device holds with a password, and store that as what the server is owed,
+/// in one transaction with what `store` stores.
+pub fn owe_key(
+    conn: &Connection, local_key: &[u8; 32], password: &str, over: Over<'_>, store: impl Fn() -> Result<()>,
+) -> Result<KeyOwed> {
+    for _ in 0..WRAP_ATTEMPTS {
+        let keys = WrappedKeys::make(conn, local_key, password)?;
         pass(Point::BeforeStoring);
-        let is_stored = atomically(conn, || {
-            let has_same_pending = user_id.as_deref().map(|id| sealed.pending_key_id(id)).transpose()?.flatten() == pending_id;
-            if sealed.joining()? != joining || !has_same_pending {
-                return Ok(false);
+        let owed = atomically(conn, || {
+            let owed = keys.owe(conn, over)?;
+            if owed.is_some() {
+                store()?;
             }
-            store()?;
-            if let Some((vault, wrapped)) = &owed {
-                let last_seen = sealed.key_updated_at()?;
-                let over = match over {
-                    Over::LastSeen => last_seen.as_deref(),
-                    Over::Of(at) => Some(at),
-                };
-                sealed.owe_key(vault, wrapped, over)?;
-            } else if joining.is_some() {
-                sealed.mark_key_damaged()?;
-            }
-            if let Some((vault, wrapped)) = &owed_later {
-                sealed.owe_key(vault, wrapped, None)?;
-            }
-            Ok(true)
+            Ok(owed)
         })?;
-        if is_stored {
-            return Ok(match (joining, owed) {
-                (None, _) => KeyOwed::NotJoined,
-                (Some(_), Some(_)) => KeyOwed::Owed,
-                (Some(_), None) => KeyOwed::Damaged,
-            });
+        if let Some(owed) = owed {
+            return Ok(owed);
         }
     }
     anyhow::bail!("This device keeps changing its account")

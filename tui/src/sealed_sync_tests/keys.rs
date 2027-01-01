@@ -1,7 +1,9 @@
 //! The account's key: the situation that a device finds an account in, an empty account's first
 //! key, and a change of password.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use rusqlite::types::Value as Cell;
 use serde_json::json;
@@ -10,6 +12,7 @@ use super::device::{id, Account, Device};
 use super::entries::connect;
 use super::server::{Answer, FakeServer, Seen, State, TestAccount};
 use crate::crypto::sealed::{generate_sync_key, unwrap_sync_key, wrap_sync_key, SealedDataError, SyncKeys};
+use crate::db::Database;
 use crate::repository::{atomically, sealed::SealedSyncRepository};
 use crate::repository::sealed_key::{KeyPurpose, PendingKey};
 use crate::repository::sync::SyncRepository;
@@ -17,7 +20,8 @@ use crate::sealed_client::SealedSyncError;
 use crate::sealed_join_rules::Situation;
 use crate::sealed_sync::run::{stop_for, Point, StopReason};
 use crate::sealed_vault::{owe_key, AccountKey, AccountVault, FirstKey, KeyOwed, KeySent, OpenedWith, Over, PasswordChanged, Reading};
-use crate::test_support::made_up;
+use crate::test_support::{database_password, made_up};
+use crate::ui::app::App;
 use crate::ui::operations::{envelope, sealed, sync};
 
 // ---------------------------------------------------------------- Helpers
@@ -100,10 +104,29 @@ pub fn opens(account: &Account, password: &str) -> bool {
 pub fn change_password(device: &Device, new: &str) -> Option<String> {
     device.act(|vault| {
         vault.app.error = None;
-        let key = vault.app.key.unwrap();
-        envelope::change_password(&mut vault.app, &made_up(), new, &key).unwrap();
+        change_password_of(&mut vault.app, new);
         vault.app.error.take()
     })
+}
+
+/// The file's password goes back to what the test's other connections to it know. The vault's own
+/// stays changed.
+pub fn change_password_of(app: &mut App, new: &str) {
+    let key = app.key.unwrap();
+    WHILE_CHANGING.lock().unwrap().insert(app.db_path.clone(), new.to_string());
+    envelope::change_password(app, database_password(), new, &key).unwrap();
+    app.db.as_ref().unwrap().connection().pragma_update(None, "rekey", database_password()).unwrap();
+    WHILE_CHANGING.lock().unwrap().remove(&app.db_path);
+}
+
+/// The passwords of files that are being changed, as another copy of the program would be given
+/// them
+static WHILE_CHANGING: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
+
+/// Open a vault as another copy of the program does, also while `change_password` runs.
+fn another_copy(path: &Path) -> Database {
+    let new = WHILE_CHANGING.lock().unwrap().get(path).cloned();
+    Database::open_another(path, new.as_deref().unwrap_or(database_password())).unwrap()
 }
 
 pub fn is_owed(device: &Device) -> bool {
@@ -699,7 +722,7 @@ fn meanwhile(device: &Device, server: &FakeServer, line: &'static str, sql: &'st
     let mut is_done = false;
     server.after(move |seen, answer| {
         if seen.is(line) && !std::mem::replace(&mut is_done, true) {
-            let db = crate::db::Database::open_another(&path, crate::test_support::database_password()).unwrap();
+            let db = another_copy(&path);
             assert!(db.connection().execute(sql, []).unwrap() > 0);
         }
         answer
@@ -800,7 +823,7 @@ fn a_change_of_password_that_failed_marks_no_other_account_s_key() {
         let device = apart(account.server.another(&account.on_server));
         account.server.before(|seen| seen.is("GET v1/auth/wrapped-key").then(|| Answer::refused(500)));
         if is_left {
-            meanwhile(&device, &account.server, "GET v1/auth/wrapped-key", "UPDATE sync_metadata SET api_key = 'another'");
+            meanwhile(&device, &account.server, "GET v1/auth/wrapped-key", "UPDATE sync_metadata SET api_key = 'another', server_key_stale = 0");
         }
         let told = change_password(&device, &made_up());
         let is_stale = SyncRepository::new(device.conn()).get_metadata().unwrap().unwrap().server_key_stale;
@@ -882,7 +905,7 @@ fn a_password_changed_before_the_joining_reaches_the_server_after_it() {
             let (path, local_key, new) = (device.vault.borrow().path(), device.key, now.clone());
             server.before(move |seen| {
                 if seen.is("PUT vault/key") {
-                    let db = crate::db::Database::open_another(&path, crate::test_support::database_password()).unwrap();
+                    let db = another_copy(&path);
                     let store = || crate::vault::store_local_envelope(db.connection(), &crate::crypto::CryptoService::new(), &new, &local_key);
                     owe_key(db.connection(), &local_key, &new, Over::LastSeen, store).unwrap();
                 }
@@ -1035,7 +1058,7 @@ fn a_wrapping_is_remembered_before_it_is_sent() {
     let remembered = count.clone();
     server.before(move |seen| {
         if seen.is("PUT vault/key") {
-            let db = crate::db::Database::open_another(&path, crate::test_support::database_password()).unwrap();
+            let db = another_copy(&path);
             let sent = seen.json()["wrappedKey"].as_str().unwrap().to_string();
             let is_known = SealedSyncRepository::new(db.connection()).is_own_wrapping(&sent).unwrap();
             remembered.fetch_add(usize::from(is_known), std::sync::atomic::Ordering::SeqCst);
@@ -1102,7 +1125,7 @@ fn a_password_that_changes_while_the_key_is_wrapped_is_not_undone() {
     let (path, local_key, link) = (device.vault.borrow().path(), device.key, device.link.clone());
     let mut held = device.link.gate.hold();
     let asking = std::thread::spawn(move || {
-        let db = crate::db::Database::open_another(&path, crate::test_support::database_password()).unwrap();
+        let db = another_copy(&path);
         AccountVault::connected(db.connection(), &local_key, &link).unwrap().unwrap().put_first_key(&before).map(|first| stored(first).generation)
     });
     // It notes the generation, and has nothing more to store until the key is wrapped
@@ -1557,7 +1580,7 @@ fn what_is_asked_of_version_1(device: &Device, server: &FakeServer) -> Vec<Strin
         note.tags = vec!["Work".to_string()];
         device.notes().create(&note, &device.key).unwrap();
     }
-    device.act(|vault| envelope::change_password(&mut vault.app, &made_up(), &made_up(), &device.key)).unwrap();
+    device.act(|vault| change_password_of(&mut vault.app, &made_up()));
     sync();
     device.edit(&id(1), "One, changed");
     device.edit(&id(4), "Four, changed");

@@ -41,6 +41,16 @@ password:
   same_as_account_warning: "Je accountwachtwoord is hetzelfde als je notitiewachtwoord, dus de server zou je notities kunnen lezen. Wijzig je notitiewachtwoord in Instellingen."
   no_file_encryption: "Deze build versleutelt het databasebestand niet. Notities en tags blijven versleuteld, maar je e-mailadres, serveradres, bijlagenamen en datums niet."
   change_keeps_key: "Uw versleutelingssleutel verandert niet: oude back-ups blijven openen met het oude wachtwoord."
+  enter_other: "Voer het nieuwe wachtwoord in"
+  change_cut_off: "Een wachtwoordwijziging is onderbroken. Dit wachtwoord opent het bestand van de kluis, maar de notities hebben het nieuwe al. Voer het nieuwe wachtwoord in om de wijziging af te ronden."
+  change_cut_off_wrong: "Dat wachtwoord opent uw notities niet. Voer het nieuwe in, dat u koos bij de onderbroken wijziging. Is het zeker juist, dan is de sleutel in de kluis beschadigd: zet in dat geval een back-up terug."
+  change_unfinished: "Het wachtwoord is juist, maar de wijziging kon niet worden afgerond. %{reason} Voer het daarna opnieuw in."
+  change_no_space: "Er is te weinig vrije ruimte op de schijf: ongeveer %{size} MB is nodig."
+  change_in_use: "Een ander programma gebruikt de kluis."
+  change_disk_error: "De schijf meldde een fout bij het bestand van de kluis."
+  wrong_or_cut_off: "Dat wachtwoord opent de kluis niet. Is een wachtwoordwijziging onderbroken, probeer dan het andere wachtwoord, het oude of het nieuwe."
+  change_cut_off_command: "Een wachtwoordwijziging is onderbroken: dit wachtwoord opent het bestand van de kluis, maar de notities hebben het nieuwe al. Start jottery zonder opdracht en voer dit wachtwoord en daarna het nieuwe in om de wijziging af te ronden."
+  change_finished: "Wijziging afgerond: vanaf nu geldt het nieuwe wachtwoord."
 menu:
   notes: Notities
 note:

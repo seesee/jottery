@@ -352,6 +352,18 @@ impl SealedSyncRepository<'_> {
             .optional()?)
     }
 
+    /// The vault that the pending key is for, of this device's account. That it's stored doesn't say
+    /// that it opens.
+    pub fn vault_to_come(&self) -> Result<Option<VaultRef>> {
+        Ok(self.conn
+            .query_row(
+                "SELECT generation, key_id FROM pending_key WHERE user_id = (SELECT user_id FROM sync_metadata WHERE id = 1)",
+                [],
+                |row| Ok(VaultRef { generation: row.get::<_, i64>(0)?.try_into().map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, 0))?, key_id: row.get(1)? }),
+            )
+            .optional()?)
+    }
+
     pub fn forget_pending_key(&self) -> Result<()> {
         self.forget_move()?;
         self.forget_keys_owed_to_nobody()

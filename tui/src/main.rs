@@ -10,6 +10,8 @@ mod doctor;
 mod export;
 mod http;
 mod models;
+#[cfg(test)]
+mod password_change_tests;
 mod password_storage;
 mod pull_rules;
 mod repository;
@@ -1857,8 +1859,8 @@ fn run() -> Result<()> {
             if db_path.exists() {
                 let db = Database::open(&db_path, &password)
                     .context("Password verification failed - incorrect password")?;
-                derive_key_from_db(&db, &password)
-                    .context("Password verification failed - incorrect password")?;
+                // What's wrong is in the error: it needn't be the password
+                derive_key_from_db(&db, &password)?;
             }
 
             // Get the config directory (same as database directory)

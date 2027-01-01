@@ -4,12 +4,13 @@
 use serde_json::json;
 
 use super::device::{file_body, id, note_body, Account, Device};
+use super::keys::change_password_of;
 use super::server::Answer;
 use crate::change_tests::vault::token;
 use crate::crypto::CryptoService;
 use crate::repository::sync::SyncRepository;
 use crate::test_support::made_up;
-use crate::ui::operations::{envelope, sync};
+use crate::ui::operations::{auth::verify_password, envelope, sync};
 
 /// Set the app up for the server of its account, as connecting it does.
 pub fn connect(device: &Device) {
@@ -262,16 +263,25 @@ fn what_a_sync_left_to_do_goes_with_a_next_one_at_once() {
     });
 }
 
+/// The passwords are the vault's own, each in its time: a check with any other asks for nothing,
+/// whatever the account is.
 #[test]
 fn the_wrapped_key_of_version_1_is_left_alone() {
     let (account, device) = new();
     device.sync();
+    let [old, new] = [(); 2].map(|()| uuid::Uuid::new_v4().to_string());
+    crate::vault::store_local_envelope(device.conn(), &CryptoService::new(), &old, &device.key).unwrap();
     let lines = asks(&account, &device, |app| {
         SyncRepository::new(app.db.as_ref().unwrap().connection()).record_sealed_pull(chrono::Utc::now()).unwrap();
-        envelope::repair_server_key(app, &made_up()).unwrap();
-        let key = app.key.unwrap();
-        envelope::change_password(app, &made_up(), &made_up(), &key).unwrap();
+        assert!(verify_password(app, &old).unwrap());
+        // This server has no such route, so a check that asked fails. What it asked for tells more
+        let _ = envelope::repair_server_key(app, &old);
+        change_password_of(app, &new);
         assert_eq!(app.error, None);
+        assert!(verify_password(app, &new).unwrap());
+        // Now with a mark that version 1's copy is owed a new wrapping, as from before this device joined
+        app.db.as_ref().unwrap().connection().execute("UPDATE sync_metadata SET server_key_stale = 1", []).unwrap();
+        let _ = envelope::repair_server_key(app, &new);
     });
     assert_eq!(lines, ["/api/v2/vault/key"]);
 }

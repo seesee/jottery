@@ -92,4 +92,4 @@ CREATE TABLE move_items (
     PRIMARY KEY (kind, id)
 );
 
-INSERT INTO schema_version (version, applied_at) VALUES (29, datetime('now'));
+INSERT INTO schema_version (version, applied_at) VALUES (28, datetime('now'));
