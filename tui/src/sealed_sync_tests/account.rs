@@ -299,7 +299,7 @@ fn a_password_that_could_not_be_tried_is_not_called_wrong() {
     let turn = crate::sealed_sync::lock::alone(world.device.conn()).unwrap();
     let found = looked(&world.device, &password);
     assert_eq!(found.stop.unwrap().reason, StopReason::AlreadySyncing);
-    assert_eq!(found.need, Some(asks(PasswordFor::Upgraded)));
+    assert_eq!(found.need, None);
     drop(turn);
     assert_eq!(need(&world.device, &password), Need::Nothing);
 }
