@@ -185,6 +185,10 @@ final class FakeSealedServer: Sendable {
         vault(of: account).items["\(kind) \(id)"]?.item
     }
 
+    /// Do what was asked, and have nobody hear the answer: a request that the client gave up before the server got to it.
+    @discardableResult
+    func carryOut(_ request: Request) -> Reply { state.withLock { $0.answer(request) } }
+
     func revoke(_ account: TestAccount) { change { $0.devices[account.apiKey] = nil } }
 }
 
@@ -227,7 +231,10 @@ extension FakeSealedServer {
     }
 
     static func isSuccess(_ reply: Reply) -> Bool {
-        if case .parts(200..<300, _, _) = reply { true } else { false }
+        switch reply {
+        case .parts(200..<300, _, _), .status(200..<300, _, _): true
+        default: false
+        }
     }
 
     static func refuse(_ status: Int, _ code: String? = nil) -> Reply {

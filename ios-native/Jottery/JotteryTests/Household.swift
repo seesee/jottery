@@ -92,6 +92,10 @@ final class Household: @unchecked Sendable {
     /// By device that was lost, the notes that its backup has brought back so.
     private var behind: [String: [String: ChainBehind]] = [:]
     private var random: SealedSyncRandomTests.Seeded
+    /// Apart from the other, so that it changes nothing else in a life.
+    private var lateness: SealedSyncRandomTests.Seeded
+    /// Requests that were given up, and that the server hasn't got to yet, with whose they are.
+    private var late: [(FakeSealedServer.Request, Member)] = []
     private var number = 0
     private var opened: [String: [Int]] = [:]
     private var openedTags: [String: String] = [:]
@@ -182,7 +186,7 @@ final class Household: @unchecked Sendable {
     private var key: SymmetricKey { Self.key }
 
     init(seed: UInt64, count: Int, life: Life = .sealed) throws {
-        random = .init(state: seed)
+        (random, lateness) = (.init(state: seed), .init(state: seed &* 0x9E37_79B9_7F4A_7C15))
         (self.life, hasMoved) = (life, life == .sealed)
         let isFromBefore = life == .moved || life == .upgraded
         let first = try isFromBefore ? SealedDevice.before() : SealedDevice()
@@ -856,6 +860,28 @@ final class Household: @unchecked Sendable {
         }
     }
 
+    /// The server gets to some of the requests that nobody waits for any more, in any order.
+    private func carriesOutLate(all: Bool = false) {
+        while !late.isEmpty, all || Double.random(in: 0..<1, using: &lateness) < 0.3 {
+            let (request, member) = late.remove(at: Int.random(in: late.indices, using: &lateness))
+            let copied = server.vault(of: account).move?.items ?? [:]
+            if request.moved.contains(where: { item in copied[item.name].map { $0.rev != item.rev } == true }) {
+                // Known to bring back an old text just before the commit: `SealedMoveLineTests.itemsThatComeLate`
+                Self.count("late: left out, an item over another state of it")
+                continue
+            }
+            if request.isCommit, !hasMoved { leavesVersionOne(member) }
+            let isTaken = FakeSealedServer.isSuccess(server.carryOut(request))
+            let what = request.name == "v2/blobs" ? "a file" : request.step
+            say("the server gets to \(what) late\(isTaken ? "" : ", and refuses")", member)
+            Self.count("late: \(what)\(isTaken ? "" : ", refused")")
+            if request.isCommit, isTaken { isCommitted() }
+            if request.name == "v1/sync/push" {
+                do { try notesWhatIsTaken() } catch { failures.append("a late push: \(error)") }
+            }
+        }
+    }
+
     /// What went wrong where nothing can be thrown.
     private(set) var failures: [String] = []
 
@@ -912,7 +938,12 @@ final class Household: @unchecked Sendable {
                         if !odds.isEmpty, chance(0.4) { watch { try changeOdd() } }
                         leavesVersionOne(member)
                     }
-                    return dropped(member)
+                    carriesOutLate()
+                    let isFirst = line == .bad || steps + 1 == closesAt
+                    guard let lost = dropped(member) else { return nil }
+                    guard isFirst, !isActing, request.method != "GET", !request.name.hasSuffix("/pull"), Bool.random(using: &lateness) else { return lost }
+                    late.append((request, member))
+                    return .failure(.timedOut)
                 } ?? nil
             }
             state.after = { [unowned self] request, reply in
@@ -1260,6 +1291,7 @@ final class Household: @unchecked Sendable {
         var member = members[0]
         let movesAt = steps / 4 + below(steps / 2)
         for step in 0..<steps {
+            carriesOutLate()
             if step == movesAt, !hasMoved, !movesItself { try moveAccount() }
             // People stay at a device for a while
             if step == 0 || chance(0.35) { member = pick(members) }
@@ -1334,6 +1366,7 @@ final class Household: @unchecked Sendable {
     /// Everybody syncs until nothing is left to do, and settles what was left open. Of the notes that
     /// others deleted, some are taken out of the bin, and some stay there.
     func settleDown() async throws {
+        carriesOutLate(all: true)
         if !hasMoved, !movesItself { try moveAccount() }
         for _ in 0..<5 where !hasMoved { try await moveItself(pick(members), .good) }
         for member in members where try !leave(member) {

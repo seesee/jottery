@@ -689,6 +689,46 @@ struct SealedMoveLineTests {
         #expect(await runs().hasPrefix("done: joined"))
     }
 
+    /// When the server gets to items that the app gave up waiting for, and has sent again since.
+    enum Arrival: CaseIterable, Sendable { case beforeTheList, beforeTheCommit }
+
+    @Test("Items that the server gets to late don't bring back an old text", arguments: Arrival.allCases)
+    func itemsThatComeLate(_ arrival: Arrival) async throws {
+        let device = try SealedDevice.toUpgrade()
+        try device.changeOld { old in
+            // A commit would be refused for it, and the copy looked at again
+            old.lose("file \(ID(44))")
+            try old.plantNote(ID(1), "before", files: [OldAccount.file(ID(40))], chain: [SealedDevice.hash("before")])
+        }
+        let (late, hasArrived) = (OSAllocatedUnfairLock(initialState: Request?.none), OSAllocatedUnfairLock(initialState: false))
+        device.server.change { $0.before = { request in
+            guard let held = late.withLock({ $0 }) else {
+                guard request.isItems else { return nil }
+                late.withLock { $0 = request }
+                // Another device writes meanwhile
+                try? device.changeOld {
+                    try $0.plantNote(
+                        ID(1), "after", files: [OldAccount.file(ID(40))], modified: Dates.late,
+                        chain: [SealedDevice.hash("after"), SealedDevice.hash("before")]
+                    )
+                }
+                return .failure(.timedOut)
+            }
+            let isNew = device.server.vault(of: device.account).move?.items["note \(ID(1))"]?.ancestors.isEmpty == false
+            if isNew, arrival == .beforeTheList ? request.isList : request.isCommit,
+               !hasArrived.withLock({ let was = $0; $0 = true; return was }) {
+                #expect(Fake.isSuccess(device.server.carryOut(held)))
+            }
+            return nil
+        } }
+        #expect(await device.upgrades().said == "done: joined")
+        #expect(hasArrived.withLock { $0 })
+        let text = try await device.opened().text(ID(1))
+        // The commit says how many items the copy holds, not in which state: what comes between the last look at the
+        // copy and the commit isn't noticed. That takes a change to the protocol
+        withKnownIssue { #expect(text == "after") } when: { arrival == .beforeTheCommit }
+    }
+
     @Test("Giving up a move from before doesn't touch the one of now") func anotherMoveIsGivenUp() async throws {
         let (device, moveId) = try await Self.halfway()
         let rows = try device.moveRows()
