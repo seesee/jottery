@@ -62,7 +62,7 @@ chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2"
 
 # Validation
-email_address = "0.2"
+email_address = "0.3"
 
 [dev-dependencies]
 http-body-util = "0.1"
