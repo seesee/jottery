@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import GRDB
 
@@ -43,6 +44,16 @@ struct EncryptionMetadata: Codable, FetchableRecord, PersistableRecord {
     /// either makes a new salt.
     func hasSameLock(as other: EncryptionMetadata) -> Bool {
         salt == other.salt && deviceSalt == other.deviceSalt
+    }
+
+    /// Whether `key` is the vault's that this is of, by the verification token. Nil if it has none, as some
+    /// old vaults don't until their next unlock.
+    func isOpened(by key: SymmetricKey) -> Bool? {
+        verification.map { Self.isToken($0, of: key) }
+    }
+
+    static func isToken(_ json: String, of key: SymmetricKey) -> Bool {
+        (try? CryptoService.decryptText(CryptoService.parseEncryptedJSON(json), key: key)) == verificationPlaintext
     }
 
     /// The stored count as key derivation takes it, or nil if the row is

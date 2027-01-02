@@ -251,6 +251,43 @@ import Testing
         #expect(await error { try await client.vault() } == .unreadableReply)
     }
 
+    // MARK: - Its key
+
+    @Test func aKeyIsWrittenOverTheOneThatIsMeant() async throws {
+        let server = ScriptedServer(.status(200, #"{"generation":5,"keyUpdatedAt":"now"}"#))
+        // Not the client's own vault
+        let client = server.client(generation: 3)
+        for condition in [SealedClient.KeyCondition.first, .any, .written(at: "then")] {
+            #expect(try await client.putKey("wrapped", keyId: Self.keyId, generation: 5, over: condition) == "now")
+        }
+        #expect(server.requests.map { "\($0.method) \($0.path)" } == Array(repeating: "PUT /v2/vault/key", count: 3))
+        #expect(server.requests.map { $0.headers["If-Match"] } == [nil, nil, "then"])
+        let common: [String: JSONValue] = ["generation": .integer(5), "keyId": .string(Self.keyId), "wrappedKey": .string("wrapped")]
+        #expect(try server.requests.map { try $0.json() } == [
+            common.merging(["replace": .bool(false)]) { $1 }, common.merging(["replace": .bool(true)]) { $1 }, common,
+        ])
+    }
+
+    @Test(arguments: [
+        #"{"generation":4,"keyUpdatedAt":"now"}"#, #"{"generation":5}"#, #"{"generation":5,"keyUpdatedAt":""}"#,
+        #"{"generation":5,"keyUpdatedAt":"a\nb"}"#, "",
+    ])
+    func aKeyThatIsNotSaidToBeWrittenIsNot(_ reply: String) async {
+        let client = ScriptedServer(.status(200, reply)).client()
+        #expect(await error { try await client.putKey("w", keyId: Self.keyId, generation: 5, over: .any) } == .unreadableReply)
+    }
+
+    /// It has nothing to name or to seal anything with.
+    @Test func aClientWithoutAVaultOnlyAsksAboutTheAccounts() async throws {
+        let server = ScriptedServer(.status(200, Self.vaultJSON))
+        let client = SealedClient(endpoint: "https://\(server.host)", apiKey: "the api key", configuration: server.configuration)
+        #expect(try await client.vault().generation == 3)
+        #expect(await error { try await client.pull(cursor: "") } == .notSendable)
+        #expect(await error { try await client.item(kind: "note", id: "x") } == .notSendable)
+        #expect(await error { try await client.putFile(id: "x") { Data() } } == .notSendable)
+        #expect(server.requests.count == 1)
+    }
+
     // MARK: - What went wrong
 
     @Test(arguments: [
@@ -261,6 +298,13 @@ import Testing
         (408, "", .timedOut(retryAfter: 60)),
         (409, #"{"code":"vault_changed"}"#, .vaultChanged),
         (409, #"{"code":"key_changed"}"#, .keyChanged),
+        (409, #"{"code":"move_in_progress","device":"Laptop","lastActivity":"2026-06-01T12:00:00Z"}"#,
+         .moveInProgress(SealedMover(device: "Laptop", lastActivity: "2026-06-01T12:00:00Z"))),
+        (409, #"{"code":"move_lost"}"#, .moveLost),
+        (409, #"{"code":"copy_changed"}"#, .copyChanged),
+        (409, #"{"code":"copy_incomplete"}"#, .copyIncomplete(nil)),
+        (409, #"{"code":"copy_incomplete","absent":{"items":[{"kind":"note","id":"n"}],"blobs":["f"]}}"#,
+         .copyIncomplete(AbsentNames(items: [ItemKey(kind: "note", id: "n")], files: ["f"]))),
         (409, #"{"code":"other"}"#, .unexpected(status: 409)),
         (413, "", .tooLarge),
         (429, "", .busy(retryAfter: 60)),
@@ -268,7 +312,8 @@ import Testing
         (502, "<html>", .serverFault(status: 502)),
         (503, "", .busy(retryAfter: 60)),
         (507, #"{"code":"storage_quota_exceeded"}"#, .storageQuotaExceeded),
-        (426, #"{"code":"update_required"}"#, .unexpected(status: 426)),
+        (426, #"{"code":"update_required"}"#, .vaultChanged),
+        (426, "", .unexpected(status: 426)),
         (200, "", .unreadableReply),
         (204, "", .unreadableReply),
         (200, "<html>", .unreadableReply),

@@ -1,8 +1,9 @@
 import Foundation
 import os
 
-/// A client for version 2 of the sync protocol, for one vault: every request names its
-/// generation and key id. docs/sync-protocol.md is the contract.
+/// A client for version 2 of the sync protocol, for one vault: every request for items and files
+/// names its generation and key id. docs/sync-protocol.md is the contract. Without a vault, as for a
+/// device that hasn't joined yet, it can only ask about the account's, and write its key.
 ///
 /// It sends each request once and leaves it to the sync to try again. The one exception is a
 /// push that is refused for something in it, which goes again in halves. Everything it
@@ -11,7 +12,7 @@ import os
 /// It makes its requests as `SyncClient` does: the same address, TLS rules and lack of a
 /// cache and cookies. Only the time limits differ, and that no redirect is followed.
 ///
-/// Nothing calls this until sealed sync is switched on
+/// Runs only for accounts of a server with `SEALED_SYNC`, but for the question how the account is kept
 /// (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
 actor SealedClient {
 
@@ -49,8 +50,7 @@ actor SealedClient {
 
     private let endpoint: String
     private let apiKey: String
-    private let generation: Int
-    private let keys: SyncKeys
+    private let joined: (generation: Int, keys: SyncKeys)?
     private let session: URLSession
     /// Whether `stop` was called.
     private let isStopped = OSAllocatedUnfairLock(initialState: false)
@@ -62,11 +62,28 @@ actor SealedClient {
         endpoint: String, apiKey: String, generation: Int, keys: SyncKeys,
         configuration: URLSessionConfiguration = SealedClient.defaultConfiguration
     ) {
+        self.init(endpoint, apiKey, joined: (generation, keys), configuration)
+    }
+
+    init(endpoint: String, apiKey: String, configuration: URLSessionConfiguration = SealedClient.defaultConfiguration) {
+        self.init(endpoint, apiKey, joined: nil, configuration)
+    }
+
+    private init(
+        _ endpoint: String, _ apiKey: String, joined: (generation: Int, keys: SyncKeys)?, _ configuration: URLSessionConfiguration
+    ) {
         self.endpoint = endpoint.hasSuffix("/") ? String(endpoint.dropLast()) : endpoint
         self.apiKey = apiKey
-        self.generation = generation
-        self.keys = keys
+        self.joined = joined
         session = URLSession(configuration: configuration)
+    }
+
+    /// The vault that a request for items or files is about.
+    private var vaultName: (generation: Int, keys: SyncKeys) {
+        get throws {
+            guard let joined else { throw SealedSyncError.notSendable }
+            return joined
+        }
     }
 
     deinit {
@@ -94,6 +111,47 @@ actor SealedClient {
     /// Where the account stands, whatever this client's own generation and key.
     func vault() async throws -> SealedVault {
         try decoded(await send("GET", "vault", idle: TimeLimit.small, maxBytes: ReplyLimit.small))
+    }
+
+    /// What a wrapped key may go over.
+    enum KeyCondition: Equatable, Sendable {
+        /// Nothing: it's the first key of an account that is empty.
+        case first
+        /// The one that was written at this time, as the server said it.
+        case written(at: String)
+        /// Any wrapping of the same key.
+        case any
+    }
+
+    private struct KeyRequest: Encodable {
+        let generation: Int
+        let keyId, wrappedKey: String
+        let replace: Bool?
+    }
+
+    private struct KeyReply: Decodable { let generation: Int, keyUpdatedAt: String }
+
+    /// Store an account's first key, or a new wrapping of the one it has, which is named whatever this
+    /// client's own is. Returns the time that the server has it written at.
+    ///
+    /// `vaultChanged`: the account isn't what the condition says, or has another key. `keyChanged`: the key
+    /// has been written since, or for the first key, it's there already.
+    func putKey(_ wrapped: String, keyId: String, generation: Int, over condition: KeyCondition) async throws -> String {
+        var (replace, ifMatch) = (Bool?.none, String?.none)
+        switch condition {
+        case .first: replace = false
+        case .any: replace = true
+        case .written(let time): ifMatch = time
+        }
+        let body = KeyRequest(generation: generation, keyId: keyId, wrappedKey: wrapped, replace: replace)
+        let reply: KeyReply = try decoded(await send(
+            "PUT", "vault/key", body: json(body), type: "application/json", ifMatch: ifMatch, idle: TimeLimit.small,
+            maxBytes: ReplyLimit.small
+        ))
+        guard reply.generation == generation, SealedVault.isKeyTime(reply.keyUpdatedAt) else {
+            throw SealedSyncError.unreadableReply
+        }
+        return reply.keyUpdatedAt
     }
 
     /// All that is needed to know the server's reply from a proxy's page.
@@ -200,6 +258,7 @@ actor SealedClient {
 
     private func pushOnce(_ part: [OutgoingItem]) async throws -> PushAnswer {
         let reply: PushReply
+        let (generation, keys) = try vaultName
         do {
             reply = try await post(
                 "sync/push", PushRequest(generation: generation, keyId: keys.keyId, items: part.map(\.item))
@@ -216,6 +275,7 @@ actor SealedClient {
     /// The items stored since `cursor`, `""` being the beginning. `limit` is 1 to 500.
     func pull(cursor: String, limit: Int = 100) async throws -> SealedPage {
         let limit = min(max(limit, 1), SealedRules.maxPageItems)
+        let (generation, keys) = try vaultName
         let page: SealedPage = try await post(
             "sync/pull", PullRequest(generation: generation, keyId: keys.keyId, cursor: cursor, limit: limit)
         )
@@ -242,7 +302,7 @@ actor SealedClient {
     }
 
     private func seal(_ id: String, _ contents: () throws -> Data) throws -> Data {
-        let contents = try contents()
+        let (contents, keys) = (try contents(), try vaultName.keys)
         // Only an id with a line feed in it, or a file far too long
         do { return try keys.sealBlob(id: id, contents) } catch { throw SealedSyncError.notSendable }
     }
@@ -261,7 +321,19 @@ actor SealedClient {
     func file(id: String) async throws -> Data {
         let reply = try await send("GET", path("blobs", id), findsOne: true, maxBytes: ReplyLimit.file)
         guard reply.status == 200 else { throw SealedSyncError.unreadableReply }
+        let keys = try vaultName.keys
         do { return try keys.openBlob(id: id, reply.body) } catch { throw SealedSyncError.unverifiedFile }
+    }
+
+    /// The same as the server has it, which may not be the file. Nil if it hasn't got it.
+    func sealedFile(id: String) async throws -> Data? {
+        do {
+            let reply = try await send("GET", path("blobs", id), findsOne: true, maxBytes: ReplyLimit.file)
+            guard reply.status == 200 else { throw SealedSyncError.unreadableReply }
+            return reply.body
+        } catch SealedSyncError.notFound {
+            return nil
+        }
     }
 
     /// Whether the server has a file, without fetching it. A proxy that won't pass a HEAD gets the
@@ -282,34 +354,54 @@ actor SealedClient {
     /// An address drops `.` and `..` even when they're escaped, so those can't be asked for.
     private func path(_ route: String, _ id: String) throws -> String {
         guard SealedRules.isId(id), id != ".", id != ".." else { throw SealedSyncError.notSendable }
+        let (generation, keys) = try vaultName
         return "\(route)/\(SyncEndpoint.encodeComponent(id))"
             + "?generation=\(generation)&keyId=\(SyncEndpoint.encodeComponent(keys.keyId))"
     }
 
     // MARK: - Requests
 
-    private func post<Body: Encodable, Reply: Decodable>(_ path: String, _ body: Body) async throws -> Reply {
+    func json(_ body: some Encodable) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         guard let json = try? encoder.encode(body) else { throw SealedSyncError.notSendable }
-        return try decoded(await send("POST", path, body: json, type: "application/json", maxBytes: ReplyLimit.items))
+        return json
+    }
+
+    private func post<Body: Encodable, Reply: Decodable>(_ path: String, _ body: Body) async throws -> Reply {
+        try decoded(await send("POST", path, body: json(body), type: "application/json", maxBytes: ReplyLimit.items))
     }
 
     /// Send a request to version 2. Throws unless it succeeds. `findsOne`: a 404 only says that
     /// there's no such item or file. Elsewhere it says that there's no version 2, as a proxy in front
     /// of an older server may, where the server itself says 401.
-    private func send(
-        _ method: String, _ path: String, body: Data? = nil, type: String? = nil,
-        findsOne: Bool = false, idle: TimeInterval = TimeLimit.bulk, maxBytes: Int
+    func send(
+        _ method: String, _ path: String, body: Data? = nil, type: String? = nil, ifMatch: String? = nil,
+        findsOne: Bool = false, idle: TimeInterval = TimeLimit.bulk, maxBytes: Int,
+        maxRefusalBytes: Int = BoundedTransfer.maxRefusalBytes
     ) async throws -> BoundedTransfer.Reply {
         var request = try request(method, version: "v2", path, idle: idle)
         request.httpBody = body
         if let type { request.setValue(type, forHTTPHeaderField: "Content-Type") }
-        let reply = try await reply(to: request, maxBytes: maxBytes)
+        if let ifMatch { request.setValue(ifMatch, forHTTPHeaderField: "If-Match") }
+        let reply = try await reply(to: request, maxBytes: maxBytes, maxRefusalBytes: maxRefusalBytes)
         guard !(200...299).contains(reply.status) else { return reply }
         if reply.status == 401 { throw await reasonForNoVersion2(otherwise: .revoked) }
         if reply.status == 404, !findsOne { throw await reasonForNoVersion2(otherwise: .unexpected(status: 404)) }
         throw Self.refusal(reply)
+    }
+
+    /// Send a request to version 1, as a device that moves an account from it. A 404 says that there's none.
+    func sendOld(
+        _ method: String, _ path: String, body: Data? = nil, idle: TimeInterval = TimeLimit.bulk, maxBytes: Int
+    ) async throws -> BoundedTransfer.Reply {
+        var request = try request(method, version: "v1", path, idle: idle)
+        request.httpBody = body
+        if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        request.setValue("2", forHTTPHeaderField: "Jottery-Format")
+        let reply = try await reply(to: request, maxBytes: maxBytes)
+        guard !(200...299).contains(reply.status) else { return reply }
+        throw reply.status == 401 ? .revoked : Self.refusal(reply)
     }
 
     private func request(_ method: String, version: String, _ path: String, idle: TimeInterval) throws -> URLRequest {
@@ -323,9 +415,11 @@ actor SealedClient {
         return request
     }
 
-    private func reply(to request: URLRequest, maxBytes: Int) async throws -> BoundedTransfer.Reply {
+    private func reply(
+        to request: URLRequest, maxBytes: Int, maxRefusalBytes: Int = BoundedTransfer.maxRefusalBytes
+    ) async throws -> BoundedTransfer.Reply {
         do {
-            return try await BoundedTransfer.reply(maxBytes: maxBytes) { [isStopped, session] start in
+            return try await BoundedTransfer.reply(maxBytes: maxBytes, maxRefusalBytes: maxRefusalBytes) { [isStopped, session] start in
                 // Under the lock, as a session that has ended stops the app if it's asked for a task
                 isStopped.withLock { isStopped in
                     if !isStopped { start(session.dataTask(with: request)) }
@@ -339,9 +433,9 @@ actor SealedClient {
         }
     }
 
-    private func decoded<Value: Decodable>(_ reply: BoundedTransfer.Reply) throws -> Value {
+    func decoded<Value: Decodable>(_ reply: BoundedTransfer.Reply, status: Int = 200) throws -> Value {
         // The decoder's own error can quote the reply
-        guard reply.status == 200, ReplyShape.isParsable(reply.body),
+        guard reply.status == status, ReplyShape.isParsable(reply.body),
               let value = try? JSONDecoder().decode(Value.self, from: reply.body) else {
             throw SealedSyncError.unreadableReply
         }
@@ -350,7 +444,30 @@ actor SealedClient {
 
     // MARK: - What went wrong
 
-    private struct Refusal: Decodable { let code: String? }
+    private struct Refusal: Decodable {
+        struct Absent: Decodable { let items: [Name], blobs: [String] }
+        struct Name: Decodable { let kind, id: String }
+        struct Mover: Decodable { let device, lastActivity: String? }
+
+        let code: String?
+        /// Of a copy that isn't complete. One that can't be read is as good as none.
+        let absent: AbsentNames?
+        let mover: SealedMover
+
+        private enum CodingKeys: String, CodingKey { case code, absent }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            code = try fields.decodeIfPresent(String.self, forKey: .code)
+            let names = try? fields.decodeIfPresent(Absent.self, forKey: .absent)
+            absent = names.flatMap { names in
+                guard names.items.count + names.blobs.count <= SealedRules.maxAbsent else { return nil }
+                return AbsentNames(items: names.items.map { ItemKey(kind: $0.kind, id: $0.id) }, files: names.blobs)
+            }
+            let said = try? Mover(from: decoder)
+            mover = SealedMover(device: said?.device, lastActivity: said?.lastActivity)
+        }
+    }
 
     private static func refusal(_ reply: BoundedTransfer.Reply) -> SealedSyncError {
         let refusal = ReplyShape.isParsable(reply.body) ? try? JSONDecoder().decode(Refusal.self, from: reply.body) : nil
@@ -364,6 +481,12 @@ actor SealedClient {
         case (408, _): return .timedOut(retryAfter: wait())
         case (409, "vault_changed"): return .vaultChanged
         case (409, "key_changed"): return .keyChanged
+        case (409, "move_in_progress"): return .moveInProgress(refusal?.mover ?? SealedMover(device: nil, lastActivity: nil))
+        case (409, "move_lost"): return .moveLost
+        case (409, "copy_changed"): return .copyChanged
+        case (409, "copy_incomplete"): return .copyIncomplete(refusal?.absent)
+        // Version 1, of an account that has been moved
+        case (426, "update_required"): return .vaultChanged
         case (413, _): return .tooLarge
         case (429, _), (503, _): return .busy(retryAfter: wait())
         case (507, _): return .storageQuotaExceeded
@@ -393,7 +516,7 @@ actor SealedClient {
 
 /// Cuts what is to be pushed into requests: at most 1,000 items and so many bytes as the
 /// server counts them, but always one item.
-private struct PushParts<Items: IteratorProtocol<OutgoingItem>> {
+struct PushParts<Items: IteratorProtocol<OutgoingItem>> {
     private var items: Items
     /// Taken from `items`, but not yet in a request.
     private var ahead: OutgoingItem?

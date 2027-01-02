@@ -35,7 +35,7 @@ extension SealedSync {
             // doesn't have, it can lack others that this device does have, and never say so
             var effects = SealedEffects()
             try store.write { db in
-                var arrivals = SealedArrivals(items: items, joining: store.joining, now: store.now, db: db, isAnswer: true)
+                var arrivals = self.arrivals(in: db, isAnswer: true)
                 for sent in again { try arrivals.accepted(sent, isAnother: false) }
                 effects = arrivals.effects
             }
@@ -127,6 +127,7 @@ extension SealedSync {
             try SyncRepository.clearSetAside(kind: HeldBackItem.file, id: id, in: db)
             try SyncRepository.clearLostUploads(id: id, in: db)
         }
+        sentFiles.insert(id)
         try serverHasTakenSome()
         lostUploads.remove(id)
         try requestGotThrough()
@@ -235,7 +236,7 @@ extension SealedSync {
         outcome.lackingFiles = lacking
     }
 
-    private func lackingFiles(_ db: Database) throws -> [(ref: AttachmentRef, noteIds: [String])] {
+    func lackingFiles(_ db: Database) throws -> [(ref: AttachmentRef, noteIds: [String])] {
         let held = Set(try String.fetchAll(db, sql: "SELECT id FROM attachments"))
         var (order, named) = ([String](), [String: (ref: AttachmentRef, noteIds: [String])]())
         func add(_ refs: [AttachmentRef], of noteId: String) {
@@ -256,7 +257,7 @@ extension SealedSync {
     }
 
     /// Returns whether it's here now.
-    private func fetch(_ ref: AttachmentRef, for noteIds: [String]) async throws -> Bool {
+    func fetch(_ ref: AttachmentRef, for noteIds: [String]) async throws -> Bool {
         let file: Data
         do {
             file = try await client.file(id: ref.id)
@@ -266,7 +267,8 @@ extension SealedSync {
         } catch SealedSyncError.unverifiedFile {
             // Or it would be fetched again and again
             absentFiles.insert(ref.id, in: store.joining)
-            try store.write { try record(ItemKey(kind: HeldBackItem.file, id: ref.id), rev: "", .sealed, in: $0) }
+            let isKept = try store.write { try record(ItemKey(kind: HeldBackItem.file, id: ref.id), rev: "", .sealed, in: $0) }
+            if !isKept { outcome.unrecorded += 1 }
             return false
         }
         try requestGotThrough()

@@ -28,6 +28,7 @@ actor SyncService {
     /// hasn't accounted for yet.
     private var undelivered: Set<String> = []
     private var postSyncHandler: (@Sendable (SyncChanges) async -> Void)?
+    private var failureHandler: (@Sendable (any Error) async -> Void)?
     /// Set when the server said to wait. No sync starts until then.
     private var retryNotBefore: Date?
     /// The times on whatever the last push sent and heard nothing back about.
@@ -51,6 +52,8 @@ actor SyncService {
     private let absentFiles = AbsentFiles()
     /// The one that is running.
     private var sealedSync: SealedSync?
+    /// Ends the move that is running.
+    private var move: MoveStopper?
     /// What came of the last one.
     private(set) var sealedOutcome: SealedSyncOutcome?
 
@@ -77,6 +80,9 @@ actor SyncService {
         postSyncHandler = handler
     }
 
+    /// Hear of a sync that failed and that nobody waits for, as the live updates began it.
+    func setFailureHandler(_ handler: @escaping @Sendable (any Error) async -> Void) { failureHandler = handler }
+
     /// Set what saves text that is typed and not yet saved. Only a sealed sync calls it, before
     /// it decides about what a server has.
     func setUnsavedTextHandler(_ handler: @escaping @Sendable () async -> Void) {
@@ -100,14 +106,19 @@ actor SyncService {
         lastError = nil
         lastPulled = SyncChanges()
 
-        defer { isSyncing = false }
+        defer { endTurn() }
 
         do {
-            return if let changes = try await syncRepo.unlessJoined(syncToday) { changes } else { try await syncSealed() }
+            return try await syncInTurn()
         } catch {
             noteFailure(error)
             throw error
         }
+    }
+
+    /// The caller sees to it that no other sync runs.
+    private func syncInTurn() async throws -> SyncChanges {
+        if let changes = try await syncRepo.unlessJoined(syncToday) { changes } else { try await syncSealed() }
     }
 
     /// Version 1's, for a device that hasn't joined a sealed account.
@@ -135,7 +146,7 @@ actor SyncService {
         while isSyncing { try await Task.sleep(for: .milliseconds(50)) }
         guard !isShutDown else { throw CancellationError() }
         isSyncing = true
-        defer { isSyncing = false }
+        defer { endTurn() }
 
         let today: Void? = try await syncRepo.unlessJoined {
             _ = try await push()
@@ -157,27 +168,196 @@ actor SyncService {
     /// `SealedSync`, for a device that has joined a sealed account. The caller sees to it that
     /// no other sync runs.
     private func syncSealed(pullsAll: Bool = false) async throws -> SyncChanges {
+        let outcome = try await runSealed(pullsAll: pullsAll)
+        if let error = outcome.error { throw error }
+        return outcome.changes
+    }
+
+    private func sealedSync(hasPulled: @escaping @Sendable (Int, Int) -> Void = { _, _ in }) async throws -> SealedSync {
         guard let apiKey = await syncClient.apiKey else { throw SealedSyncStop.revoked }
         let endpoint = await syncClient.endpoint
         guard !isShutDown else { throw SealedSyncStop.locked }
         var surroundings = surroundings
         surroundings.hasStored = { [weak self] in await self?.handOver($0, hasNewConflicts: $1) }
-        let sync = try SealedSync(
-            db: noteRepo.db, key: key, endpoint: endpoint, apiKey: apiKey,
-            surroundings: surroundings, absentFiles: absentFiles
+        surroundings.hasPulled = hasPulled
+        return try SealedSync(
+            db: noteRepo.db, key: key, endpoint: endpoint, apiKey: apiKey, surroundings: surroundings, absentFiles: absentFiles
         )
+    }
+
+    private func runSealed(
+        pullsAll: Bool = false, hasPulled: @escaping @Sendable (Int, Int) -> Void = { _, _ in }
+    ) async throws -> SealedSyncOutcome {
+        let sync = try await sealedSync(hasPulled: hasPulled)
         sealedSync = sync
         let outcome = await sync.run(pullsAll: pullsAll)
         sealedSync = nil
         sealedOutcome = outcome
         tooLarge = findTooLarge(heldBack: outcome.heldBack)
         if let wait = outcome.requestedWait { retryNotBefore = Date().addingTimeInterval(wait) }
-        if let error = outcome.error { throw error }
+        guard outcome.error == nil else { return outcome }
 
         // The stored one belongs to version 1's sync
         lastSyncAt = surroundings.now().iso8601
         await postSyncHandler?(.none)
-        return outcome.changes
+        return outcome
+    }
+
+    /// Ask for one item again that couldn't be verified, in the turn of a sync. Nil if one is running.
+    func fetchAgain(_ item: UnverifiedItem) async -> FetchedAgain? {
+        guard !isSyncing else { return nil }
+        guard !isShutDown, retryNotBefore.map({ $0 <= Date() }) ?? true else { return .failed }
+        isSyncing = true
+        defer { endTurn() }
+        guard let sync = try? await sealedSync() else { return .failed }
+        sealedSync = sync
+        defer { sealedSync = nil }
+        return await sync.fetchAgain(item)
+    }
+
+    /// So often the account can be given another key meanwhile, all of which the password opens, or this vault
+    /// another password.
+    private static let joinTries = 3
+
+    /// Join the sealed account that this device is connected to, or go on with that. `password` is the one that
+    /// the account's key is wrapped with. It needn't be this vault's: that stays as it is, and this device then
+    /// remembers that the two differ. It isn't kept. If a sync is running, this does nothing and says so.
+    func join(password: String? = nil, watch: JoinWatch = JoinWatch()) async -> SealedJoinAnswer {
+        await join(by: .password(password), watch)
+    }
+
+    /// Join with the key that this device has given the account: its first one, or that of a move. With this
+    /// vault's `password`, the server is first given the key under that, if it has it under an earlier one of
+    /// this device's. Without it, that is left to what the change of the password has stored, or the two are
+    /// taken to differ: for a key whose password on the server nobody here knows.
+    func joinWithOwnKey(password: String? = nil, watch: JoinWatch = JoinWatch()) async -> SealedJoinAnswer {
+        await join(by: .ownKey(password: password), watch)
+    }
+
+    private func join(by means: SealedJoiner.Means, _ watch: JoinWatch) async -> SealedJoinAnswer {
+        let isIn = { [syncRepo] in (try? syncRepo.isJoined()) == true }
+        guard !isShutDown else { return .stopped(.sync(.locked), isIn: isIn(), sync: nil) }
+        guard !isSyncing else { return .syncIsRunning(isIn: isIn()) }
+        if let wait = retryNotBefore?.timeIntervalSinceNow, wait > 0 {
+            return .stopped(.sync(.busy(retryAfter: wait)), isIn: isIn(), sync: nil)
+        }
+        isSyncing = true
+        lastError = nil
+        defer { endTurn() }
+        return await joinInTurn(by: means, watch)
+    }
+
+    private func joinInTurn(by means: SealedJoiner.Means, _ watch: JoinWatch = JoinWatch()) async -> SealedJoinAnswer {
+        let isIn = { [syncRepo] in (try? syncRepo.isJoined()) == true }
+        do {
+            for tries in 1...Self.joinTries {
+                // A new one each time, as the password and the key that it was made with can be others by now
+                let vault = try await sealedVault()
+                let joiner = SealedJoiner(vault: vault, passes: surroundings.passes)
+                guard try joiner.hasUser() else { return .stopped(.unknownUser, isIn: isIn(), sync: nil) }
+                let standing = try await vault.readSituation()
+                if standing.situation != .current || !joiner.canReadKey() {
+                    do {
+                        switch try await joiner.enter(by: means, standing) {
+                        case nil: break
+                        case .needsPassword(let hasOwnKey): return .needsPassword(hasOwnKey: hasOwnKey, isIn: isIn())
+                        // For the key before this one it was right
+                        case .wrongPassword(let hasOwnKey):
+                            return tries > 1 && isIn() ? .needsPassword(hasOwnKey: hasOwnKey, isIn: true)
+                                : .wrongPassword(hasOwnKey: hasOwnKey, isIn: isIn())
+                        case .stopped(let stop): return .stopped(stop, isIn: isIn(), sync: nil)
+                        }
+                    } catch is VaultLockChanged {
+                        continue
+                    } catch is SealedJoiner.KeyIsAnother {
+                        continue
+                    }
+                }
+                await watch.hasEntered()
+                let outcome = try await runSealed(hasPulled: watch.hasPulled)
+                if outcome.stop == .needsKey, tries < Self.joinTries { continue }
+                if outcome.stop == .needsKey {
+                    let hasOwnKey = (try? await vault.readSituation()).flatMap(joiner.ownKey) != nil
+                    return .needsPassword(hasOwnKey: hasOwnKey, isIn: isIn())
+                }
+                return try answer(after: outcome)
+            }
+            return .stopped(.sync(.moving), isIn: isIn(), sync: nil)
+        } catch is SyncIsRunning {
+            return .syncIsRunning(isIn: isIn())
+        } catch {
+            noteFailure(error)
+            return .stopped(SealedJoinStop(error), isIn: isIn(), sync: nil)
+        }
+    }
+
+    private func answer(after outcome: SealedSyncOutcome) throws -> SealedJoinAnswer {
+        if let error = outcome.error { noteFailure(error) }
+        let isIn = try syncRepo.isJoined()
+        guard try isIn && !syncRepo.isComparing() else {
+            let stop = outcome.error.map(SealedJoinStop.init) ?? .sync(.left)
+            return .stopped(stop, isIn: isIn, sync: outcome)
+        }
+        return .joined(outcome, passwordDiffers: try syncRepo.keyMark() == .changedElsewhere)
+    }
+
+    // MARK: - Moving an account
+
+    /// Move the account that this device is connected to, or go on with that: see `MoveOptions` and `MoveResult`.
+    /// Call it again after whatever it says, with what it asks for. It holds the turn of a sync all the while, so
+    /// if one is running, this does nothing and says so. Cancelling the task that waits for it is `stopMove`.
+    func runMove(_ options: MoveOptions) async -> MoveOutcome {
+        func ends(_ result: MoveResult) -> MoveOutcome { MoveOutcome(result: result, copiedNoteIds: []) }
+        return await inMovesTurn(options, isBusy: ends(.syncIsRunning), stopped: { ends(.stopped($0, mayBeDone: false)) }) { await $0.run() }
+    }
+
+    /// End a move and delete its copy, or what is left of it here. `moveId` is as `SyncRepository.moveRecord` has it. A
+    /// `runMove` that is under way has to be stopped first. This can be stopped too, and says as that does when it waits.
+    func giveUpMove(_ moveId: String, onWaiting: @escaping @Sendable (TimeInterval?) -> Void = { _ in }) async -> GiveUpResult {
+        let none = MoveOptions(purpose: .upgrade, password: "", onWaiting: onWaiting)
+        return await inMovesTurn(none, isBusy: .syncIsRunning, stopped: { .stopped($0) }) { await $0.giveUp(moveId) }
+    }
+
+    /// The person's stop. Nothing is given up. A commit that has been sent is waited for, as what came of it has
+    /// to be known.
+    func stopMove() { move?.stop(.person) }
+
+    private func inMovesTurn<Result: Sendable>(
+        _ options: MoveOptions, isBusy: Result, stopped: (MoveStop) -> Result, _ run: @escaping @Sendable (SealedMove) async -> Result
+    ) async -> Result {
+        guard !isShutDown else { return stopped(.sync(.locked)) }
+        guard !isSyncing else { return isBusy }
+        if let wait = retryNotBefore?.timeIntervalSinceNow, wait > 0 { return stopped(.sync(.busy(retryAfter: wait))) }
+        isSyncing = true
+        lastError = nil
+        defer { endTurn() }
+
+        guard let apiKey = await syncClient.apiKey else { return stopped(.sync(.revoked)) }
+        let endpoint = await syncClient.endpoint
+        guard !isShutDown else { return stopped(.sync(.locked)) }
+        let moving = SealedMove(SealedMove.Around(
+            db: syncRepo.db, key: key, endpoint: endpoint, apiKey: apiKey, surroundings: surroundings,
+            finishPasswordChange: { [weak self] in await self?.uploadPendingWrappedKey() },
+            sync: { [weak self] in _ = try? await self?.syncInTurn() },
+            join: { [weak self] in await self?.joinInTurn(by: $0) ?? .stopped(.sync(.locked), isIn: false, sync: nil) },
+            hasCopied: { [weak self] in await self?.handOver(SyncChanges(updatedIds: Set($0)), hasNewConflicts: false) }
+        ), options)
+        move = moving.stopper
+        defer { move = nil }
+        // By itself, as whoever waits for it may go: then it's stopped as it has to be, and not in the middle of a commit
+        let running = Task { await run(moving) }
+        return await withTaskCancellationHandler { await running.value } onCancel: { moving.stopper.stop(.person) }
+    }
+
+    /// Where this device's account stands, and its key, joined or not. It asks the server nothing by itself.
+    func sealedVault() async throws -> SealedVaultService {
+        guard let apiKey = await syncClient.apiKey else { throw SealedSyncStop.revoked }
+        let endpoint = await syncClient.endpoint
+        guard !isShutDown else { throw SealedSyncStop.locked }
+        return SealedVaultService(
+            db: syncRepo.db, key: key,
+            client: SealedClient(endpoint: endpoint, apiKey: apiKey, configuration: surroundings.configuration)
+        )
     }
 
     /// The account's files, for what asks for one outside a sync.
@@ -236,6 +416,17 @@ actor SyncService {
         } catch {
             return (.fullReload, error)
         }
+    }
+
+    /// What `ask` gets, an answer or an error, unless this device has left the account meanwhile, or
+    /// begun with it again. The app lets go of a sync that still waits, and what that one is told is
+    /// about nothing that is here: this then throws `CancellationError`. Nothing more is asked either.
+    private func whileConnected<Answer>(_ ask: () async throws -> Answer) async throws -> Answer {
+        guard syncRepo.isStill(connection) else { throw CancellationError() }
+        let answer: Result<Answer, Error>
+        do { answer = .success(try await ask()) } catch { answer = .failure(error) }
+        guard syncRepo.isStill(connection) else { throw CancellationError() }
+        return try answer.get()
     }
 
     /// How far ahead of its clock the server lets a time be (docs/sync-protocol.md).
@@ -494,7 +685,8 @@ actor SyncService {
             guard !group.isEmpty else { break }
 
             do {
-                _ = try await syncClient.push(SyncPushRequest(notes: [], attachments: blobs, versions: []))
+                let request = SyncPushRequest(notes: [], attachments: blobs, versions: [])
+                _ = try await whileConnected { try await syncClient.push(request) }
                 try attachmentRepo.markUploaded(ids: group.map(\.ref.data))
                 Log.debug("[Sync] push: sent \(group.count) attachment(s) by themselves")
             } catch SyncClientError.httpError(let status, _) where status == 413 {
@@ -636,7 +828,7 @@ actor SyncService {
 
         let response: SyncPushResponse
         do {
-            response = try await syncClient.push(request)
+            response = try await whileConnected { try await syncClient.push(request) }
         } catch SyncClientError.httpError(let status, _) where status == 413 && batch.count == 1 && !blobs.isEmpty {
             return try await pushBatch(batch, blobBudget: 0, pushed: pushed, changes: &changes)
         }
@@ -663,14 +855,15 @@ actor SyncService {
                     pushedHash: sent?.contentHash
                 )
                 changes.updatedIds.insert(accepted.id)
-                // Create a version snapshot of the accepted state
-                if let record = try noteRepo.getRaw(id: accepted.id) {
-                    try versionRepo.createVersion(from: record, reason: "sync", key: key)
+                if var taken = sent {
+                    taken.version = accepted.serverVersion ?? taken.version
+                    try versionRepo.createVersion(ofTaken: taken, key: key)
                 }
             } catch {
                 Log.debug("[Sync] push: failed to mark accepted note \(accepted.id): \(error)")
             }
         }
+        try syncRepo.clearUnreadable(kind: NoteRecord.kind, ids: Array(acceptedRefs.keys))
         // A blob for a note that wasn't accepted is ignored by the server.
         try attachmentRepo.markUploaded(
             ids: acceptedRefs.values.joined().filter { sentBlobs.contains($0.id) }.map(\.data)
@@ -686,7 +879,8 @@ actor SyncService {
 
         // Handle rejected (conflicts) — queue for user resolution
         for rejected in response.rejected where inBatch.contains(rejected.id) {
-            guard !pendingConflicts.contains(where: { $0.id == rejected.id }),
+            // One whose other side can't be read has a chance of one that can
+            guard !pendingConflicts.contains(where: { $0.id == rejected.id && !$0.serverUnreadable }),
                   let record = try noteRepo.getRaw(id: rejected.id) else { continue }
             // Once this service has been stopped, the change can be the user settling
             // this very conflict in the next one. The note's next push says. Taking the
@@ -821,16 +1015,18 @@ actor SyncService {
     /// newer edit, and the note comes back through a normal pull. Sending it
     /// again would only re-announce the note to every device on every push.
     private func pushDeletions(_ deletions: [(id: String, deletedAt: String)]) async throws {
-        let response = try await syncClient.push(SyncPushRequest(
+        let request = SyncPushRequest(
             notes: [],
             attachments: [],
             versions: [],
             deletions: deletions.map { SyncDeletion(id: $0.id, deletedAt: $0.deletedAt) }
-        ))
+        )
+        let response = try await whileConnected { try await syncClient.push(request) }
         if let refused = response.rejectedDeletions, !refused.isEmpty {
             Log.debug("[Sync] push: \(refused.count) deletion(s) refused: the notes have newer edits")
         }
         try syncRepo.clearDeletions(ids: deletions.map(\.id))
+        try syncRepo.clearUnreadable(kind: NoteRecord.kind, ids: deletions.map(\.id))
     }
 
     private func pushSavedSearches(_ records: [SavedSearchRepository.SavedSearchRecord]) async throws {
@@ -847,9 +1043,8 @@ actor SyncService {
                 version: record.version
             )
         }
-        let response = try await syncClient.push(SyncPushRequest(
-            notes: [], attachments: [], versions: [], savedSearches: syncSavedSearches
-        ))
+        let request = SyncPushRequest(notes: [], attachments: [], versions: [], savedSearches: syncSavedSearches)
+        let response = try await whileConnected { try await syncClient.push(request) }
 
         // Searches are all this request holds, so an error means one was skipped.
         // Nothing says which, and sending them all again is harmless.
@@ -860,9 +1055,10 @@ actor SyncService {
         }
 
         let now = Date().iso8601
+        try syncRepo.clearUnreadable(kind: SavedSearchRepository.SavedSearchRecord.kind, ids: records.map(\.id))
         for record in records {
             do {
-                try savedSearchRepo.markSynced(id: record.id, syncedAt: now)
+                try savedSearchRepo.markSynced(record, syncedAt: now)
             } catch {
                 Log.debug("[Sync] push: failed to mark saved search \(record.id) synced: \(error)")
             }
@@ -936,7 +1132,7 @@ actor SyncService {
 
         for _ in 0..<Self.maxPullPages {
             let requestedAt = Date()
-            let page = SyncValidation.sanitised(try await syncClient.pull(request))
+            let page = SyncValidation.sanitised(try await whileConnected { try await syncClient.pull(request) })
             try apply(page, skipping: pendingDeletions, changes: &changes)
             let serverTime = page.syncedAt.flatMap { Date(iso8601: $0) }
             lastServerTime = lastServerTime ?? serverTime
@@ -992,6 +1188,7 @@ actor SyncService {
             undelivered.remove(syncNote.id)
             do {
                 try processNote(syncNote, syncedAt: now, changes: &changes)
+                if changes.unreadableIds.contains(syncNote.id) { continue }
                 // Index attachment refs by their blob ID (ref.data)
                 for ref in syncNote.attachments {
                     attachmentMetadata[ref.data] = ref
@@ -1005,6 +1202,9 @@ actor SyncService {
                 changes.fullReloadRequired = true
             }
         }
+
+        let readable = page.notes.map(\.id).filter { !changes.unreadableIds.contains($0) }
+        try syncRepo.clearUnreadable(kind: NoteRecord.kind, ids: readable + (page.deletions ?? []).map(\.id))
 
         // Store pulled attachment blobs
         for syncAttachment in page.attachments {
@@ -1062,7 +1262,15 @@ actor SyncService {
         // loadNotes() fallback to actually reach the UI.
         if let savedSearches = page.savedSearches, !savedSearches.isEmpty {
             changes.fullReloadRequired = true
+            let kind = SavedSearchRepository.SavedSearchRecord.kind
             for remote in savedSearches {
+                // The list leaves out one that can't be read, so nobody would see what became of the one here
+                guard remote.deleted || canRead(remote.name) && canRead(remote.query) else {
+                    try syncRepo.recordUnreadable(kind: kind, id: remote.id)
+                    changes.unreadableIds.insert(remote.id)
+                    continue
+                }
+                try syncRepo.clearUnreadable(kind: kind, ids: [remote.id])
                 try savedSearchRepo.insertOrReplace(record: SavedSearchRepository.SavedSearchRecord(
                     id: remote.id,
                     name: remote.name,
@@ -1078,6 +1286,19 @@ actor SyncService {
                 ))
             }
         }
+    }
+
+    private func canRead(_ text: String) -> Bool {
+        (try? CryptoService.decryptText(CryptoService.parseEncryptedJSON(text), key: key)) != nil
+    }
+
+    private func isReadable(_ note: SyncNote) -> Bool { canRead(note.content) && note.tags.allSatisfy(canRead) }
+
+    /// Whether a copy that can't be read, which may be under another key, or damaged, can be stored as any other: not over
+    /// a good one, which may be in no history. That one stays, and the next copy that can be read is taken. With tags that
+    /// don't open there's no row to be made of it. A conflict is for the user, and says what can't be read.
+    private func canTake(unreadable note: SyncNote, replacing local: NoteRecord?) -> Bool {
+        note.tags.allSatisfy(canRead) && !(local.map { canRead($0.content) } ?? false)
     }
 
     /// Build a NoteRecord from a SyncNote for local storage.
@@ -1193,7 +1414,7 @@ actor SyncService {
         // deliver this one again, and Keep Server has to take what's there now.
         if var waiting = pendingConflicts.first(where: { $0.id == syncNote.id }) {
             waiting.serverDeletedForGoodAt = nil
-            if syncNote.contentHash != waiting.serverContentHash,
+            if syncNote.contentHash != waiting.serverContentHash || waiting.serverUnreadable,
                let localRecord = try noteRepo.getRaw(id: syncNote.id) {
                 waiting = buildPullConflictInfo(localRecord: localRecord, syncNote: syncNote)
             }
@@ -1202,6 +1423,11 @@ actor SyncService {
         }
 
         func take(replacing local: NoteRecord?) throws {
+            guard isReadable(syncNote) || canTake(unreadable: syncNote, replacing: local) else {
+                try syncRepo.recordUnreadable(kind: NoteRecord.kind, id: syncNote.id)
+                changes.unreadableIds.insert(syncNote.id)
+                return
+            }
             try noteRepo.insertOrReplace(buildNoteRecord(from: syncNote, syncedAt: syncedAt, local: local))
             changes.updatedIds.insert(syncNote.id)
         }
@@ -1495,7 +1721,7 @@ actor SyncService {
     private func requireAsShown(
         _ conflict: ConflictInfo, _ shown: ConflictInfo, over stored: NoteRecord?, in db: Database
     ) throws {
-        let waiting = stored == nil ? conflict : try ConflictRepository.stored(noteId: conflict.id, key: key, in: db)
+        let waiting = stored == nil ? conflict : try ConflictRepository.shown(noteId: conflict.id, key: key, in: db)
         guard shown.serverSide == conflict.serverSide, waiting?.serverSide == conflict.serverSide else {
             throw ConflictResolutionError.changed
         }
@@ -1741,7 +1967,7 @@ actor SyncService {
             updated.hashChain = String(data: (try? JSONEncoder().encode(chain)) ?? Data("[]".utf8), encoding: .utf8)
         }
         updated.needsSync = false
-        updated.onlyBinned = false
+        (updated.onlyBinned, updated.lackedToken) = (false, nil)
         updated.deletedElsewhere = false
         updated.extra = try ExtraFields.seal(conflict.serverExtra ?? [:], key: key)
         updated.syncedAt = syncedAt
@@ -1985,7 +2211,7 @@ actor SyncService {
         lastError = nil
         lastPulled = SyncChanges()
         refusedBlobs = []
-        defer { isSyncing = false }
+        defer { endTurn() }
 
         do {
             let today: Void? = try await syncRepo.unlessJoined(syncAllToday)
@@ -2028,14 +2254,37 @@ actor SyncService {
     func startSSE() async {
         // Wire up the callback BEFORE starting so no early events are missed
         // Weak, or the service, and the key it holds, would never be released.
-        await sseClient.setOnSyncEvent { [weak self] in
-            _ = try? await self?.sync()
-        }
+        await sseClient.setOnSyncEvent { [weak self] in await self?.hearOfChange() }
         await sseClient.start()
     }
 
-    /// Stop SSE listener.
+    /// The sync that followed one in which the server told of a change, for tests to wait for.
+    private(set) var followUp: Task<Void, Never>?
+
+    /// The server told of a change while something ran here.
+    private var hasNews = false
+
+    /// Another device has changed something. The server tells of that once, and nothing else syncs by itself while it
+    /// can. What runs may have pulled before the change, so another sync follows it then.
+    func hearOfChange() async {
+        guard !isSyncing else {
+            hasNews = !isShutDown
+            return
+        }
+        do { try await sync() } catch { await failureHandler?(error) }
+    }
+
+    /// The end of a sync, or of what has the turn of one.
+    private func endTurn() {
+        isSyncing = false
+        guard hasNews else { return }
+        hasNews = false
+        followUp = Task { await hearOfChange() }
+    }
+
+    /// Stop SSE listener. Whoever starts it again syncs then.
     func stopSSE() async {
+        hasNews = false
         await sseClient.stop()
     }
 
@@ -2046,7 +2295,9 @@ actor SyncService {
     /// when the app locks or the account goes away.
     func stop() async {
         isShutDown = true
+        hasNews = false
         sealedSync?.stop()
+        move?.stop(.locked)
         await sseClient.stop()
     }
 
@@ -2057,8 +2308,10 @@ actor SyncService {
     /// a sync was still running when `timeout` ran out.
     func shutDown(timeout: Duration = .seconds(30)) async -> Bool {
         isShutDown = true
+        hasNews = false
         // It can end anywhere, and one file can take longer than that
         sealedSync?.stop()
+        move?.stop(.locked)
         await sseClient.stop()
         let deadline = ContinuousClock.now + timeout
         while isSyncing {

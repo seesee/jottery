@@ -69,6 +69,32 @@ struct SealedSyncConflictTests {
         }
     }
 
+    /// Deleting a note doesn't settle what it waits in. Nobody had decided about the other side, so that isn't lost.
+    @Test(arguments: ["for good", "by the clean-up of the bin"])
+    func aNoteDeletedInTheMiddleOfAConflictIsBackAsTheOtherSideAndCanBeDeletedAgain(how: String) async throws {
+        let (device, other, id) = try await inConflict()
+        if how == "for good" {
+            try device.notes.permanentlyDelete(id: id, key: key)
+        } else {
+            // It leaves what isn't sent alone, and that a side of a conflict always is
+            try device.notes.softDelete(id: id, key: key)
+            #expect(try device.notes.purgeOldDeletedNotes(olderThan: -60, key: key) == 0)
+            #expect(try device.stored(id)?.deleted == true)
+            try device.notes.permanentlyDelete(id: id, key: key)
+        }
+        for each in [device, device, other] { try await each.synced() }
+        for each in [device, other] {
+            #expect(try each.text(id) == "theirs" && each.conflict(id) == nil && each.stored(id)?.needsSync == false)
+        }
+        #expect(try device.textOnServer(id) == "theirs" && device.deletion(id) == nil)
+        #expect(await device.service.pendingConflicts.isEmpty)
+
+        try device.notes.permanentlyDelete(id: id, key: key)
+        for each in [device, other] { try await each.synced() }
+        #expect(try device.text(id) == nil && device.stored(id) == nil)
+        guard case .deletion? = try device.onServer("note", id) else { return #expect(Bool(false), "the server still has it") }
+    }
+
     /// A web client sends what is being typed before it makes a version of it, so the server's side can
     /// be in no history. It is once somebody settles for this one.
     @Test func whatIsSettledAgainstIsInTheHistory() async throws {
@@ -111,6 +137,56 @@ struct SealedSyncConflictTests {
         try await settle(id, .keepBoth, on: device)
         let copy = try #require(try device.notes.listActive(key: key).first { $0.id != id }?.attachments.first)
         #expect(try device.fileText(copy) == "mine too" && device.files.listBlobIds() == [copy.data])
+    }
+
+    // MARK: - What can't be read
+
+    enum Damage: CaseIterable { case side, all }
+
+    /// Its other side is under a key that this vault doesn't have, or nothing of what is stored opens.
+    /// The note would wait for ever if it couldn't be shown.
+    @Test(arguments: Damage.allCases) func aConflictThatCannotBeReadCanBeSettledForMine(damage: Damage) async throws {
+        let (device, other, id) = try await inConflict()
+        try device.spoilConflict(id, damage == .all)
+        let reopened = device.reopened()
+        let shown = try #require(await reopened.service.pendingConflicts.first)
+        #expect(shown.id == id && shown.serverUnreadable && shown.localContent == "mine" && shown.serverContent.isEmpty)
+        #expect(shown.allows(.keepLocal) && !shown.allows(.keepServer) && !shown.allows(.keepBoth))
+
+        #expect(try await reopened.service.resolveConflict(noteId: id, strategy: .keepLocal, shown: shown))
+        #expect(try await reopened.synced().conflictNoteIds.isEmpty)
+        try await other.synced()
+        #expect(try other.text(id) == "mine" && reopened.conflict(id) == nil && reopened.stored(id)?.needsSync == false)
+        #expect(await reopened.service.pendingConflicts.isEmpty)
+    }
+
+    /// What the server has next can be read.
+    @Test(arguments: Damage.allCases) func aConflictThatCannotBeReadGetsTheNextSide(damage: Damage) async throws {
+        let (device, other, id) = try await inConflict()
+        try device.spoilConflict(id, damage == .all)
+        try other.edit(id, "theirs, later")
+        try await other.synced()
+        let reopened = device.reopened()
+        #expect(try await reopened.synced().conflictNoteIds == [id])
+        let shown = try #require(await reopened.service.pendingConflicts.first)
+        #expect(!shown.serverUnreadable && shown.serverContent == "theirs, later")
+    }
+
+    /// A deletion has no text that would have to be read, so either can be chosen.
+    @Test(arguments: Damage.allCases, [Strategy.keepLocal, .keepServer])
+    func aConflictThatCannotBeReadCanEndInADeletion(damage: Damage, strategy: Strategy) async throws {
+        let (device, other, id) = try await inConflict()
+        try device.spoilConflict(id, damage == .all)
+        try other.notes.permanentlyDelete(id: id, key: key)
+        try await other.synced()
+        let reopened = device.reopened()
+        #expect(try await reopened.synced().conflictNoteIds == [id])
+        let shown = try #require(await reopened.service.pendingConflicts.first)
+        #expect(shown.serverDeletedForGoodAt != nil && !shown.serverUnreadable)
+        #expect(try await reopened.service.resolveConflict(noteId: id, strategy: strategy, shown: shown))
+        for each in [reopened, other] { try await each.synced() }
+        #expect(try reopened.text(id) == (strategy == .keepLocal ? "mine" : "bin: mine"))
+        #expect(try reopened.textOnServer(id) == (strategy == .keepLocal ? "mine" : "deleted"))
     }
 
     // MARK: - As it was shown

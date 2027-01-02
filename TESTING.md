@@ -13,7 +13,7 @@ Before you start: Node from `.nvmrc` (24), and rustup, which installs the compil
 | Admin dashboard and user portal | `cd admin && npm test` | about 280 | `admin-tests.yml` |
 | Sync server | `cd server && SQLX_OFFLINE=true cargo test --no-fail-fast` | about 880 | `server-tests.yml` |
 | TUI | `cd tui && cargo test --no-fail-fast` | about 1,850 | `tui-tests.yml` |
-| iOS | `xcodebuild test`, see below | about 2,090 | `ios-tests.yml` |
+| iOS | `xcodebuild test`, see below | about 2,530 | `ios-tests.yml` |
 | Android (parked) | `cd android-native && ./gradlew :app:testDebugUnitTest` | | `android-tests.yml`, by hand only |
 | iOS and Android editor bundles | `cd webview-bundles && npm run typecheck && npm run check:dist` | | `webview-bundles.yml` |
 
@@ -102,7 +102,7 @@ The Markdown preview, calc and outliner pages that iOS and Android show in web v
 
 ## Sealed sync
 
-[Sealed sync](docs/ARCHITECTURE.md#two-ways-to-sync) isn't switched on, so these tests are the only thing that runs it. They sync against a server made for the tests, which follows [docs/sync-protocol.md](docs/sync-protocol.md#version-2-not-yet-in-use), and need no real one. All of them are part of the ordinary suites. Two kinds are worth knowing:
+[Sealed sync](docs/ARCHITECTURE.md#two-ways-to-sync) is off by default on a server. Its tests sync against a server made for the tests, which follows [docs/sync-protocol.md](docs/sync-protocol.md#version-2-sealed-sync), and need no real one. All of them are part of the ordinary suites. Two kinds are worth knowing:
 
 - **A hostile server.** The test server lies in one way at a time, always to the same vault: it swaps items, goes back in time, leaves things out, answers a push with nonsense, sends pages without end, changes a byte. After each, nothing of the user's may be lost, nothing may be sent that nobody wrote, and the sync must have ended and named what it couldn't verify. Then the server turns honest, and both sides have to agree again.
 - **Random devices.** Two or three devices of one account do anything the app offers, with syncs that lose their connection, are cut off, or have somebody at work in the middle. In the end all must hold the same and no text may be lost, but for what the test names and counts, such as a text that was typed over, one that was only on a device that got lost, one that wasn't saved when the app was closed, or some old versions of a note that was deleted and came back. Each run comes from a number, its **seed**; one that fails prints what was done, in order. Every run of the suite takes the same seeds, which the table names.
@@ -110,7 +110,7 @@ The Markdown preview, calc and outliner pages that iOS and Android show in web v
 | | Hostile server | Random devices |
 |---|---|---|
 | Web | `src/lib/services/sealedSync.hostile.test.ts`, 138 tests | `src/lib/services/sealedSync.devices.test.ts`, seeds 201 to 205 of each of its four kinds, and in CI 201 to 400 in a job of its own. Run some hundreds of others after a change to sync |
-| iOS | `JotteryTests/SealedSyncHostileTests.swift`, 18 tests, most with a table of cases | `JotteryTests/SealedSyncDevicesTests.swift`, seeds 1 to 200 |
+| iOS | `JotteryTests/SealedSyncHostileTests.swift`, 18 tests, most with a table of cases | `JotteryTests/SealedSyncDevicesTests.swift`, seeds 1 to 8 of each of its four kinds, and in CI 1 to 200 in a job of its own. Run some hundreds of others after a change to sync |
 | TUI | `tui/src/sealed_sync_tests/hostile/`, 15 tests, most with a table of cases | `tui/src/sealed_sync_tests/random/`, seeds 0 to 4 of each of its four kinds, and in CI 0 to 199 in a job of its own. Run some hundreds of others after a change to sync |
 
 To run other seeds, or more of them, after a change to sync:
@@ -123,6 +123,10 @@ SEEDS=5000 FROM=1001 npx vitest run sealedSync.devices
 TEST_RUNNER_RANDOM_SEEDS=1001-6000 xcodebuild test -project Jottery.xcodeproj -scheme Jottery \
   -destination 'platform=iOS Simulator,name=iPhone 17' \
   -disableAutomaticPackageResolution -only-testing:JotteryTests/SealedSyncDevicesTests
+
+# iOS: the same with TEST_RUNNER_RANDOM_SEEDS=1-200 is what CI runs. With TEST_RUNNER_RANDOM_LIFE=
+# as well, only one kind: sealed (from the start), moved (from version 1, by a device that isn't among
+# these), upgraded (from version 1, by one of these) or replaced (sealed, and one of these replaces its key)
 
 # TUI, from tui/: seeds 1001 to 6000. The end isn't included
 RANDOM_SEEDS=1001-6001 cargo test --bin jottery random_seeds -- --nocapture
@@ -145,10 +149,10 @@ The contracts in `docs/` keep the clients in agreement, and each suite that runs
 - `docs/drawing-note-fixture.json`: the page lines of a Drawing note, and what a change to a page does to the text. Run by `src/lib/utils/drawingNote.fixture.test.ts` and `JotteryTests/DrawingNoteFixtureTests.swift`. The TUI shows a Drawing note as text, so it doesn't run it.
 - `docs/drawing-merge-fixture.json`: "Keep both drawings" in a conflict: the merged text, the attachments it keeps, which ids count as drawings, and when the choice is offered. Run by `src/lib/utils/drawingMerge.fixture.test.ts` and `JotteryTests/DrawingMergeFixtureTests.swift`. The TUI doesn't offer the choice.
 - `docs/drawing-version-fixture.json`: which pages of an old version of a Drawing note are marked as changed, and the counts of changed and removed pages. Run by `src/lib/utils/versionPages.test.ts` and `JotteryTests/VersionPagesFixtureTests.swift`. The TUI shows a version as text, so it doesn't run it.
-- `docs/sealed-item-fixture.json`: the sealed sync format: keys, sealed items and files, revision ids, wrapped sync keys, and what must be refused. Run by `src/lib/services/sealedFormat.test.ts`, `tui/src/crypto/sealed.rs` and `JotteryTests/SealedItemFixtureTests.swift`. `node scripts/sealed-item-fixture.mjs` writes it, so never edit it by hand. `node scripts/sealed-item-fixture.mjs --check` fails if the committed file differs, and the web suite runs that too (`src/test/sealedItemFixture.test.ts`). No released client uses the format yet.
-- `docs/sync-rules-fixture.json`: what a client does with one pulled item, given what the device holds. Run by `src/lib/services/pullRules.test.ts`, `tui/src/pull_rules.rs` and `JotteryTests/PullRulesFixtureTests.swift`, and again through each client's real store by `src/lib/services/sealedRules.test.ts`, `tui/src/sealed_sync_tests/rules.rs` and `JotteryTests/SealedSyncPullTests.swift`. It is edited by hand. No released client uses the rules yet.
-- `docs/sealed-body-fixture.json`: the JSON inside a sealed item: every field with its default, bodies that every client reads and what they are read as, bodies that are refused, and bodies that a client may not write. `docs/sealed-chain-fixture.json`: repairing, extending and settling a revision chain, and what becomes of a pulled version. Both are run by `src/test/sealedClientFixtures.test.ts`, `tui/src/sealed_fixtures.rs` and `JotteryTests/SealedClientFixtureTests.swift`, and are edited by hand. A field of a case that a client's test doesn't know fails that test. No released client uses the rules yet.
-- `docs/sealed-convert-fixture.json`: what each item of version 1 becomes when its account moves to sealed sync, compared as exact bytes, and which items can't be converted. Run by `src/lib/services/sealedConvert.test.ts`, `tui/src/sealed_convert.rs` and `JotteryTests/SealedConvertFixtureTests.swift`. `docs/sealed-join-fixture.json`: joining a sealed account with notes from before, and what a device finds the account to be. Run by `src/lib/services/sealedJoinRules.test.ts`, `tui/src/sealed_join_rules.rs` and `JotteryTests/SealedJoinFixtureTests.swift`. Both are edited by hand, and a field that a client's test doesn't know fails that test. No released client uses them yet.
+- `docs/sealed-item-fixture.json`: the sealed sync format: keys, sealed items and files, revision ids, wrapped sync keys, and what must be refused. Run by `src/lib/services/sealedFormat.test.ts`, `tui/src/crypto/sealed.rs` and `JotteryTests/SealedItemFixtureTests.swift`. `node scripts/sealed-item-fixture.mjs` writes it, so never edit it by hand. `node scripts/sealed-item-fixture.mjs --check` fails if the committed file differs, and the web suite runs that too (`src/test/sealedItemFixture.test.ts`).
+- `docs/sync-rules-fixture.json`: what a client does with one pulled item, given what the device holds. Run by `src/lib/services/pullRules.test.ts`, `tui/src/pull_rules.rs` and `JotteryTests/PullRulesFixtureTests.swift`, and again through each client's real store by `src/lib/services/sealedRules.test.ts`, `tui/src/sealed_sync_tests/rules.rs` and `JotteryTests/SealedSyncPullTests.swift`. It is edited by hand.
+- `docs/sealed-body-fixture.json`: the JSON inside a sealed item: every field with its default, bodies that every client reads and what they are read as, bodies that are refused, and bodies that a client may not write. `docs/sealed-chain-fixture.json`: repairing, extending and settling a revision chain, and what becomes of a pulled version. Both are run by `src/test/sealedClientFixtures.test.ts`, `tui/src/sealed_fixtures.rs` and `JotteryTests/SealedClientFixtureTests.swift`, and are edited by hand. A field of a case that a client's test doesn't know fails that test.
+- `docs/sealed-convert-fixture.json`: what each item of version 1 becomes when its account moves to sealed sync, compared as exact bytes, and which items can't be converted. Run by `src/lib/services/sealedConvert.test.ts`, `tui/src/sealed_convert.rs` and `JotteryTests/SealedConvertFixtureTests.swift`. `docs/sealed-join-fixture.json`: joining a sealed account with notes from before, and what a device finds the account to be. Run by `src/lib/services/sealedJoinRules.test.ts`, `tui/src/sealed_join_rules.rs` and `JotteryTests/SealedJoinFixtureTests.swift`. Both are edited by hand, and a field that a client's test doesn't know fails that test.
 - `docs/backup-format.md`: real backups from the other clients are in `src/test/fixtures/` and restored by `backupService.crossclient.test.ts`; iOS reads the TUI's (`tui/tests/fixtures/`) and Android's (`android-native/app/src/test/resources/backup/`) in its own tests.
 - `docs/ink-fixture/`: drawing files and what each must be read as; [docs/ink-format.md](docs/ink-format.md) describes the format. Run by `ink/src/fixture.test.ts`, `src/lib/utils/inkCodec.test.ts` and, through the drawing page iOS ships, `InkFixtureTests.swift`.
 
@@ -167,7 +171,7 @@ All workflows are in `.github/workflows/` and can be started by hand.
 | `admin-tests.yml` | `admin/**`, `server/src/**`, `.nvmrc` | dashboard tests, type check, production build |
 | `server-tests.yml` | `server/**` | `cargo test`; clippy with warnings as errors (pull requests and `main` only) |
 | `tui-tests.yml` | `tui/**`, the fixtures, `scripts/smoke-test-tui.sh` | `cargo test` on Linux (default features, and the Windows release's) and macOS (SQLCipher); 200 random lives of each kind ([sealed sync](#sealed-sync)); a Windows build and smoke test; clippy with warnings as errors (pull requests and `main` only) |
-| `ios-tests.yml` | `ios-native/**`, `webview-bundles/**`, `ink/**`, the fixtures, the TUI's and Android's backups | `xcodebuild test` on the simulator, in four jobs (the workflow lists the suites of three of them, the fourth runs all others), one test at a time in each (`-parallel-testing-enabled NO`: the runner can't launch that many web pages at once); an unsigned Release build |
+| `ios-tests.yml` | `ios-native/**`, `webview-bundles/**`, `ink/**`, the fixtures, the TUI's and Android's backups | `xcodebuild test` on the simulator, in four jobs (the workflow lists the suites of three of them, the fourth runs all others), one test at a time in each (`-parallel-testing-enabled NO`: the runner can't launch that many web pages at once); 200 random lives of each kind ([sealed sync](#sealed-sync)); an unsigned Release build |
 | `codeql-swift.yml` | none: started by hand | CodeQL for Swift |
 | `android-tests.yml` | nothing: started by hand only, as Android is parked | unit tests; a minified release build |
 | `webview-bundles.yml` | `webview-bundles/**`, `ink/**`, `.nvmrc` | type check; committed `dist` matches the lock file |

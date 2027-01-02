@@ -296,6 +296,15 @@ private struct ConnectToServerView: View {
         }
     }
 
+    /// Of a password that is being chosen now.
+    private func checkNewPassword() throws {
+        switch PasswordPolicy.violation(newNotesPassword: encryptionPassword, accountPassword: password) {
+        case .tooShort: throw SyncSetupError.notesPasswordTooShort
+        case .matchesAccountPassword: throw SyncSetupError.notesPasswordMatchesAccountPassword
+        case nil: break
+        }
+    }
+
     private func unlockAndSync() {
         error = nil
         isWorking = true
@@ -314,25 +323,32 @@ private struct ConnectToServerView: View {
                 // the server password, so it could wrap a key of its own with it.
                 var serverKeyData: Data?
                 var accountClient: SyncClient?
+                var way = WayIn.masterKey
                 if let syncRepo = appState.syncRepo,
                    let syncMeta = try? syncRepo.getMetadata(),
                    let userId = syncMeta.userId, !userId.isEmpty,
                    let endpoint = appState.settings.syncEndpoint,
                    let apiKey = registeredApiKey {
                     let client = SyncClient(endpoint: endpoint, apiKey: apiKey)
-                    accountClient = client
-                    serverKeyData = try await EnvelopeService.accountKeyForNewVault(
-                        syncClient: client,
-                        userId: userId,
-                        notesPassword: encryptionPassword,
-                        accountPassword: password
-                    )
-                } else if let violation = PasswordPolicy.violation(
-                    newNotesPassword: encryptionPassword, accountPassword: password
-                ) {
-                    throw violation == .tooShort
-                        ? SyncSetupError.notesPasswordTooShort
-                        : SyncSetupError.notesPasswordMatchesAccountPassword
+                    do {
+                        way = try await WayIn.find(
+                            SealedClient(endpoint: endpoint, apiKey: apiKey), userId: userId, notesPassword: encryptionPassword
+                        )
+                    } catch is SealedDataError {
+                        throw SyncSetupError.encryptionPasswordMismatch
+                    }
+                    if way == .firstKey { try checkNewPassword() }
+                    if way == .masterKey {
+                        accountClient = client
+                        serverKeyData = try await EnvelopeService.accountKeyForNewVault(
+                            syncClient: client,
+                            userId: userId,
+                            notesPassword: encryptionPassword,
+                            accountPassword: password
+                        )
+                    }
+                } else {
+                    try checkNewPassword()
                 }
 
                 syncProgress = L.setupProgressCreatingVault
@@ -392,6 +408,18 @@ private struct ConnectToServerView: View {
 
                 if let apiKey = registeredApiKey {
                     appState.setupSync(apiKey: apiKey)
+                }
+
+                if way != .masterKey {
+                    if way == .syncKey, PasswordPolicy.matchesAccountPassword(encryptionPassword, accountPassword: password) {
+                        appState.accountKeyNotice = .passwordMatchesAccount
+                    }
+                    // The joining is the first sync, and says on the note list how far it is, and what it needs
+                    appState.seeToAccount(password: encryptionPassword) { _ in }
+                    appState.isSyncing = false
+                    appState.syncStatusMessage = nil
+                    isWorking = false
+                    return
                 }
 
                 guard let syncService = appState.syncService else {

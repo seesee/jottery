@@ -336,6 +336,114 @@ struct NoteGoneWhileTypingTests {
         #expect(asked.count > 1 && asked.joined().count == 120 && Set(asked.joined()) == Set(ids[100..<220]))
     }
 
+    // MARK: - A note that can't be read
+
+    enum Save: CaseIterable { case editor, lock, unlock }
+
+    /// The list still shows the note as it was, but what is stored of it doesn't open. No list would
+    /// ever show the text again if it went in there, or into the history.
+    @Test(arguments: Save.allCases) func aTextOverADamagedNoteGoesIntoANewOne(at save: Save) async throws {
+        let (state, id) = try await app(joined: true)
+        await state.addAttachments([IncomingAttachment(filename: "a.txt", mimeType: "text/plain", contents: .data(Data("file".utf8)))], to: id)
+        let old = try #require(state.displayedNote(id: id)?.attachments.first)
+        try TestVaults.execute(state, "UPDATE notes SET needs_sync = 0, sync_hash = content_hash", [])
+        try TestVaults.execute(state, "UPDATE notes SET content = ? WHERE id = ?", [try TestCiphertext.foreign(), id])
+        let before = try #require(try state.noteRepo?.getRaw(id: id))
+        let typed = try edit(id, "typed [a](attachment:\(old.id))", state)
+        switch save {
+        case .editor:
+            state.selectedNoteId = id
+            #expect(state.saveEditorEdit(typed))
+            #expect(state.userErrorMessage == L.editorCannotChangeSavedAsNew && state.selectedNoteId != id)
+            // The rest of what is typed goes to the same place
+            var more = typed
+            more.content += " more"
+            #expect(state.saveEditorEdit(more))
+        case .lock, .unlock:
+            state.pendingEditorNote = typed.applied(to: try #require(state.displayedNote(id: id)))
+            if save == .unlock { try makesNoNotes(true, state) }
+            state.lock()
+            #expect(state.waitingEdits.isEmpty == (save == .lock))
+            if save == .unlock { try makesNoNotes(false, state) }
+            state.keyManager.unlockWithKeyData(key.withUnsafeBytes { Data($0) })
+            state.isLocked = false
+            #expect(state.flushPendingEditorNote())
+        }
+        try await state.loadNotes()
+        let new = try #require(state.notes.first)
+        #expect(state.notes.count == 1 && new.id != id && new.tags == ["one"])
+        let file = try #require(new.attachments.first)
+        #expect(new.content == "typed [a](attachment:\(file.id))" + (save == .editor ? " more" : ""))
+        #expect(file.id != old.id && file.filename == "a.txt")
+        // The damaged one is as it was: the server may still have a copy that opens
+        let after = try #require(try state.noteRepo?.getRaw(id: id))
+        #expect(after.content == before.content && after.contentHash == before.contentHash && !after.needsSync)
+        #expect(try state.versionRepo?.getVersions(noteId: id).isEmpty == true)
+    }
+
+    /// A device that hasn't joined writes what it always has: over the damaged note, or into its history
+    /// if the text had to wait.
+    @Test(arguments: [Save.editor, .unlock]) func notJoinedADamagedNoteTakesTheTextAsBefore(at save: Save) async throws {
+        let (state, id) = try await app(joined: false)
+        try TestVaults.execute(state, "UPDATE notes SET content = ? WHERE id = ?", [try TestCiphertext.foreign(), id])
+        let typed = try edit(id, "typed", state)
+        if save == .editor {
+            #expect(state.saveEditorEdit(typed))
+        } else {
+            state.pendingEditorNote = typed.applied(to: try #require(state.displayedNote(id: id)))
+            try TestVaults.execute(state, "CREATE TRIGGER stuck BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT, 'disk full'); END", [])
+            state.lock()
+            #expect(state.waitingEdits.count == 1)
+            try TestVaults.execute(state, "DROP TRIGGER stuck", [])
+            state.keyManager.unlockWithKeyData(key.withUnsafeBytes { Data($0) })
+            state.isLocked = false
+            #expect(state.flushPendingEditorNote())
+        }
+        let texts = try #require(state.versionRepo).getVersions(noteId: id).compactMap { try? ChangeVault.opened($0.content) }
+        let note = try #require(try state.noteRepo?.getRaw(id: id))
+        #expect(((try? ChangeVault.opened(note.content)) == "typed") == (save == .editor))
+        #expect(texts.contains("typed") == (save == .unlock))
+        #expect(try await #require(state.db).dbPool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM notes") } == 1)
+    }
+
+    // MARK: - Replaced on this device
+
+    /// A backup of another time has the note in the bin, or locked. No other device had a part in that.
+    @Test(arguments: [true, false], [true, false])
+    func aRestoreOverTheOpenNoteIsNotBlamedOnAnotherDevice(joined: Bool, isBinned: Bool) async throws {
+        let (state, id) = try await app(joined: joined)
+        let untouched = try #require(state.noteRepo).create(content: "the same in the backup", key: key).id
+        let flags = isBinned ? "deleted = 1, deleted_at = '2030-01-01T00:00:00.000Z'" : "locked = 1, locked_at = '2030-01-01T00:00:00.000Z'"
+        try TestVaults.execute(state, "UPDATE notes SET \(flags), modified_at = '2030-01-01T00:00:00.000Z' WHERE id = ?", [id])
+        let backup = FileManager.default.temporaryDirectory.appendingPathComponent("jottery-open-note-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: backup) }
+        // Names no key, so the vault's own is used
+        let vault = try #require(state.encryptionRepo)
+        try vault.store(EncryptionMetadata(salt: "", iterations: 0, createdAt: "2026-01-01T00:00:00.000Z", algorithm: "AES-256-GCM"))
+        try BackupService.writeBackup(
+            to: backup, noteRepo: #require(state.noteRepo), attachmentRepo: #require(state.attachmentRepo),
+            savedSearchRepo: #require(state.savedSearchRepo), encryptionRepo: vault, key: key
+        )
+        try TestVaults.execute(state, """
+            UPDATE notes SET deleted = 0, deleted_at = NULL, locked = 0, locked_at = NULL, modified_at = '2026-01-01T00:00:00.000Z'
+            WHERE id = ?
+            """, [id])
+        try await state.loadNotes()
+        let typed = try edit(id, "typed", state)
+        #expect(try await state.restoreBackup(from: backup, password: "").notes == 1)
+
+        #expect(state.saveEditorEdit(typed))
+        let next = try #require(state.notes.first { $0.content == "typed" }?.id)
+        #expect(next != id && state.userErrorMessage == L.editorCannotChangeSavedAsNew)
+        // Only of what it did itself
+        for other in [next, untouched] {
+            state.userErrorMessage = nil
+            let more = try edit(other, "typed more", state)
+            try isDeletedElsewhere(other, state)
+            #expect(state.saveEditorEdit(more) && state.userErrorMessage == L.editorDeletedSavedAsNew)
+        }
+    }
+
     /// All of it together: a sync stores the deletion while someone types.
     @Test func aSyncThatDeletesTheNoteLosesNothing() async throws {
         let device = try SealedDevice()

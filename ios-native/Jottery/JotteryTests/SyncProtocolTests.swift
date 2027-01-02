@@ -197,6 +197,7 @@ struct SyncProtocolTests {
         id: String = UUID().uuidString,
         content: String = "from the server",
         ciphertext: String? = nil,
+        tags: [String] = [],
         contentHash: String? = nil,
         parentHash: String? = nil,
         hashChain: [String]? = nil,
@@ -208,7 +209,7 @@ struct SyncProtocolTests {
         SyncNote(
             id: id, createdAt: "2026-01-01T00:00:00Z", modifiedAt: modifiedAt,
             content: try ciphertext ?? CryptoService.serializeEncryptedJSON(CryptoService.encryptText(content, key: key)),
-            tags: [], attachments: [], pinned: false, archived: false,
+            tags: tags, attachments: [], pinned: false, archived: false,
             deleted: deleted, deletedAt: deletedAt, version: 1, showPreview: showPreview,
             contentHash: contentHash, parentHash: parentHash, hashChain: hashChain
         )
@@ -725,7 +726,135 @@ struct SyncProtocolTests {
 
         let deletion = try #require(try fixture.syncRepo.getPendingDeletions().first)
         #expect(deletion.id == record.id)
-        #expect(deletion.deletedAt == binnedAt)
+        let (deleted, binned) = (try #require(Date(iso8601: deletion.deletedAt)), try #require(Date(iso8601: binnedAt)))
+        #expect(deleted >= binned && deleted.timeIntervalSince(binned) < 0.01)
+    }
+
+    // MARK: - What can't be read
+
+    /// Under another key, or damaged. It took the place of the only good copy, which was in no history, and nothing said so.
+    @Test("A note is gone once the server sends a copy of it that can't be read", arguments: ["text", "tags"], [false, true])
+    func aCopyThatCannotBeReadIsNotTaken(what: String, hasHashes: Bool) async throws {
+        let fixture = try makeFixture()
+        let id = try fixture.repo.create(content: "mine", tags: ["home"], key: key).id
+        try fixture.repo.markSynced(id: id, syncedAt: Date().iso8601)
+        if !hasHashes { try await fixture.db.dbPool.write { try $0.execute(sql: "UPDATE notes SET content_hash = NULL") } }
+        let note = try #require(try fixture.repo.getRaw(id: id))
+        let other = SymmetricKey(data: Data(repeating: 8, count: 32))
+        let unreadable = try CryptoService.serializeEncryptedJSON(CryptoService.encryptText("\"theirs\"", key: other))
+        func theirs(_ hash: String, isReadable: Bool) throws -> SyncNote {
+            try remoteNote(
+                id: note.id, content: "theirs", ciphertext: isReadable || what == "tags" ? nil : unreadable,
+                tags: isReadable || what == "text" ? [] : [unreadable],
+                contentHash: hasHashes ? hash : nil, parentHash: note.contentHash, hashChain: hasHashes ? [hash, note.contentHash!] : nil,
+                modifiedAt: Date().iso8601
+            )
+        }
+
+        ScriptedServerProtocol.pullReplies = [page(notes: [try theirs("h2", isReadable: false)])]
+        let changes = try await fixture.service.sync()
+        let kept = try #require(try fixture.repo.getRaw(id: note.id))
+        #expect((kept.content, kept.tags) == (note.content, note.tags) && kept.contentHash == note.contentHash)
+        #expect(changes.unreadableIds == [note.id])
+        #expect(try fixture.syncRepo.unverifiedItems().map(\.id) == [note.id])
+
+        // A later sync that brings nothing doesn't make it good
+        #expect(try await fixture.service.sync().unreadableIds.isEmpty)
+        #expect(try fixture.syncRepo.unverifiedItems().map(\.id) == [note.id])
+
+        ScriptedServerProtocol.pullReplies = [page(notes: [try theirs("h3", isReadable: true)])]
+        _ = try await fixture.service.sync()
+        #expect(try fixture.repo.get(id: note.id, key: key)?.content == "theirs")
+        #expect(try fixture.syncRepo.unverifiedItems().isEmpty)
+    }
+
+    /// If neither can be read there is nothing to keep, and the newer one may be for a key that comes back.
+    @Test func aCopyThatCannotBeReadReplacesOneThatCannotEither() async throws {
+        let fixture = try makeFixture()
+        let note = try synced(fixture.repo)
+        let other = SymmetricKey(data: Data(repeating: 8, count: 32))
+        func unreadable(_ text: String) throws -> String {
+            try CryptoService.serializeEncryptedJSON(CryptoService.encryptText(text, key: other))
+        }
+        let (mine, theirs) = (try unreadable("a"), try unreadable("b"))
+        try await fixture.db.dbPool.write { try $0.execute(sql: "UPDATE notes SET content = ?", arguments: [mine]) }
+        ScriptedServerProtocol.pullReplies = [page(notes: [try remoteNote(
+            id: note.id, ciphertext: theirs, contentHash: "h2", parentHash: note.contentHash, hashChain: ["h2", note.contentHash!]
+        )])]
+        #expect(try await fixture.service.sync().unreadableIds.isEmpty)
+        #expect(try fixture.repo.getRaw(id: note.id)?.content == theirs)
+    }
+
+    /// The pulled one counts as newer, and the list leaves out what it can't read.
+    /// A move of the account sends what the server has, and there it was back.
+    @Test("A saved search that is deleted or renamed while a sync sends it never goes up as it is now", arguments: [true, false])
+    func aSearchThatChangesWhileItIsSent(isDeleted: Bool) async throws {
+        let device = try SealedDevice.toUpgrade { _ in }
+        let id = try device.search("first")
+        device.once(before: { $0.name == "v1/sync/push" }) {
+            if isDeleted { try device.searches.delete(id: id, key: SealedDevice.key) } else {
+                try device.write { try $0.execute(sql: "UPDATE saved_searches SET display_order = 7, modified_at = ?, needs_sync = 1, version = version + 1 WHERE id = ?", arguments: ["2027-06-01T00:00:00.000Z", id]) }
+            }
+            return nil
+        }
+        _ = try await device.service.sync()
+        #expect(try device.searches.listNeedingSync().map(\.id) == [id])
+        _ = try await device.service.sync()
+        #expect(try device.searches.listNeedingSync().isEmpty && device.count { $0.name == "v1/sync/push" } == 2)
+    }
+
+    @Test("A saved search disappears once the server sends a copy that can't be read", arguments: ["name", "query"])
+    func aSearchThatCannotBeReadIsNotTaken(field: String) async throws {
+        let fixture = try makeFixture()
+        let searches = SavedSearchRepository(db: fixture.db)
+        let own = try searches.create(name: "mine", query: "#a", key: key)
+        let other = SymmetricKey(data: Data(repeating: 8, count: 32))
+        func theirs(isReadable: Bool) throws -> ScriptedServerProtocol.Reply {
+            func text(_ value: String, _ name: String) throws -> String {
+                try CryptoService.serializeEncryptedJSON(CryptoService.encryptText(value, key: isReadable || name != field ? key : other))
+            }
+            let response = SyncPullResponse(notes: [], attachments: [], versions: [], savedSearches: [SyncSavedSearch(
+                id: own.id, name: try text("theirs", "name"), query: try text("#b", "query"), order: 0,
+                createdAt: "2026-01-01T00:00:00Z", modifiedAt: "2999-01-01T00:00:00Z", deleted: false, version: 2
+            )], syncedAt: "2026-11-05T09:23:45Z", hasMore: false)
+            return .init(body: try JSONEncoder().encode(response))
+        }
+        ScriptedServerProtocol.pullReplies = [try theirs(isReadable: false)]
+        #expect(try await fixture.service.sync().unreadableIds == [own.id])
+        #expect(try searches.listAll(key: key).map(\.name) == ["mine"])
+        #expect(try fixture.syncRepo.unverifiedItems().map(\.id) == [own.id])
+
+        ScriptedServerProtocol.pullReplies = [try theirs(isReadable: true)]
+        _ = try await fixture.service.sync()
+        #expect(try searches.listAll(key: key).map(\.name) == ["theirs"])
+        #expect(try fixture.syncRepo.unverifiedItems().isEmpty)
+    }
+
+    /// The server takes no deletion from before the note's last change, and compares to the last digit. The note would be
+    /// back in the bin for a month. Nor is one dated ahead of its time, or it would win over what is changed until then.
+    @Test("A note that has been in the bin for a month comes back", arguments: [
+        ("2026-03-01T10:00:00.123456Z", "2026-03-01T10:00:00.123456Z"), // as the TUI writes them
+        ("2026-03-01T10:00:00.123Z", "2026-03-01T10:00:00.123999Z"),
+        ("2026-03-01T10:00:00Z", "2026-03-01T12:00:00+01:00"),
+        ("2026-03-01T10:00:00Z", "2026-03-02T10:00:00Z"), // changed in the bin
+        (nil, "2026-03-01T10:00:00.123456Z"), ("some day", "2026-03-01T10:00:00Z"),
+        ("2999-01-01T00:00:00Z", "2026-03-01T10:00:00Z"),
+    ])
+    func aPurgeIsNoOlderThanTheNotesLastChange(deletedAt: String?, modifiedAt: String) throws {
+        let fixture = try makeFixture()
+        let record = try synced(fixture.repo)
+        try fixture.repo.softDelete(id: record.id)
+        try fixture.repo.markSynced(id: record.id, syncedAt: Date().iso8601)
+        try fixture.db.dbPool.write {
+            try $0.execute(sql: "UPDATE notes SET deleted_at = ?, modified_at = ?", arguments: [deletedAt, modifiedAt])
+        }
+        try fixture.repo.purgeOldDeletedNotes(olderThan: -3600)
+
+        let date = try #require(try fixture.syncRepo.getPendingDeletions().first?.deletedAt)
+        let (deleted, modified) = (try #require(Date(iso8601: date)), try #require(Date(iso8601: modifiedAt)))
+        // Past the whole millisecond that the change was in, whatever came after that
+        #expect(deleted.timeIntervalSince(modified) > 0.0005 && deleted <= Date(), "\(date)")
+        if deletedAt?.hasPrefix("2999") != true { #expect(deleted.timeIntervalSince(modified) < 24 * 60 * 60) }
     }
 
     // MARK: - One bad push doesn't stop the rest (jottery-cc81)
@@ -4643,7 +4772,10 @@ struct SyncProtocolTests {
 
         for text in ["as pushed", "mine", "the server's copy", "server-hash"] { #expect(!stored.contains(text)) }
         #expect(try CryptoService.parseEncryptedJSON(stored).iv.isEmpty == false)
-        #expect(await relaunch(fixture, key: SymmetricKey(size: .bits256)).pendingConflicts.isEmpty)
+        // With another key, there's only that the note waits for the user
+        let shown = try #require(await relaunch(fixture, key: SymmetricKey(size: .bits256)).pendingConflicts.first)
+        #expect(shown.serverUnreadable && shown.localUnreadable)
+        #expect(shown.serverContent.isEmpty && shown.localContent.isEmpty && shown.serverTags.isEmpty && shown.localTags.isEmpty)
         #expect(try storedConflicts(fixture) == [stored], "one that can't be read isn't thrown away")
     }
 

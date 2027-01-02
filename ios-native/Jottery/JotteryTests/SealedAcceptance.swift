@@ -20,24 +20,30 @@ struct TestDevice: Sendable {
     }
     struct Answer {
         let status: Int, body: Data
-        var code: String? { (try? JSONDecoder().decode([String: String].self, from: body))?["code"] }
+        var code: String? { if case .string(let code)? = fields["code"] { code } else { nil } }
+        var fields: [String: JSONValue] { (try? JSONDecoder().decode([String: JSONValue].self, from: body)) ?? [:] }
+        /// Such as `409 move_lost`.
+        var said: String { [String(status), code].compactMap(\.self).joined(separator: " ") }
     }
     private struct Push: Encodable { let generation: Int, keyId: String, items: [WireItem] }
     private struct Pull: Encodable { let generation: Int, keyId, cursor: String, limit: Int? }
 
     let account: TestAccount
+    let configuration: URLSessionConfiguration
     private let session: URLSession
 
     init(_ account: TestAccount, _ configuration: URLSessionConfiguration = .ephemeral) {
-        self.account = account
+        (self.account, self.configuration) = (account, configuration)
         session = URLSession(configuration: configuration)
     }
 
-    func ask(_ method: String, _ path: String, _ body: Data? = nil) async throws -> Answer {
+    func ask(_ method: String, _ path: String, _ body: Data? = nil, ifMatch: String? = nil) async throws -> Answer {
         var request = URLRequest(url: try #require(URL(string: "\(account.endpoint)/api/\(path)")))
         request.httpMethod = method
         request.setValue("Bearer \(account.apiKey)", forHTTPHeaderField: "Authorization")
-        request.setValue(method == "PUT" ? "application/octet-stream" : "application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(path.contains("/blobs/") ? "application/octet-stream" : "application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(ifMatch, forHTTPHeaderField: "If-Match")
+        if path.hasPrefix("v1/") { request.setValue("2", forHTTPHeaderField: "Jottery-Format") }
         request.httpBody = body
         let (data, response) = try await session.data(for: request)
         return Answer(status: try #require(response as? HTTPURLResponse).statusCode, body: data)
@@ -84,6 +90,25 @@ struct TestDevice: Sendable {
 
     func put(_ id: String, _ data: Data = Data(count: 29)) async throws -> Int {
         try await ask("PUT", "v2/blobs/\(id)?\(query())", data).status
+    }
+
+    struct KeyThere: Decodable, Equatable { let generation: Int, wrappedKey, keyUpdatedAt: String? }
+
+    func key() async throws -> KeyThere { try decoded(await ask("GET", "v2/vault")) }
+
+    /// Returns the status and the code, or the time that the key was written at.
+    func putKey(
+        _ wrapped: String, replace: Bool? = nil, ifMatch: String? = nil, generation: Int? = nil, keyId: String? = nil
+    ) async throws -> String {
+        var body: [String: JSONValue] = [
+            "generation": .integer(Int64(generation ?? account.generation)), "keyId": .string(keyId ?? account.keyId),
+            "wrappedKey": .string(wrapped),
+        ]
+        body["replace"] = replace.map(JSONValue.bool)
+        let answer = try await ask("PUT", "v2/vault/key", JSONEncoder().encode(body), ifMatch: ifMatch)
+        struct Written: Decodable { let generation: Int, keyUpdatedAt: String }
+        guard answer.status == 200 else { return "\(answer.status) \(answer.code ?? "")" }
+        return try JSONDecoder().decode(Written.self, from: answer.body).keyUpdatedAt
     }
 
     func file(_ id: String) async throws -> Answer { try await ask("GET", "v2/blobs/\(id)?\(query())") }
@@ -316,6 +341,36 @@ let acceptanceCases = [
         #expect(try await server.put(newId(), Data(count: 5 * mb + 1)) == 413)
     },
 
+    AcceptanceCase("writes the wrapped key only over the one that is meant") { server async throws in
+        let before = try #require(try await server.key().keyUpdatedAt)
+        let first = try await server.putKey("one", ifMatch: before)
+        #expect(try await server.key() == .init(generation: server.account.generation, wrappedKey: "one", keyUpdatedAt: first))
+        #expect(try await server.putKey("two", ifMatch: before) == "409 key_changed")
+        #expect(try await server.putKey("two", replace: false) == "409 key_changed")
+        // The header goes before the field, with or without quotes
+        #expect(try await server.putKey("two", replace: true, ifMatch: before) == "409 key_changed")
+        let second = try await server.putKey("two", ifMatch: "\"\(first)\"")
+        let third = try await server.putKey("three", replace: true)
+        #expect(Set([before, first, second, third]).count == 4)
+        #expect(try await server.key().wrappedKey == "three")
+    },
+
+    AcceptanceCase("takes no wrapped key of another vault, or one that says too little") { server async throws in
+        let other = String(repeating: "A", count: 22)
+        for (generation, keyId) in [(2, nil), (nil, other), (2, other)] as [(Int?, String?)] {
+            for replace in [true, false] {
+                #expect(try await server.putKey("one", replace: replace, generation: generation, keyId: keyId) == "409 vault_changed")
+            }
+            #expect(try await server.putKey("one", ifMatch: "then", generation: generation, keyId: keyId) == "409 vault_changed")
+        }
+        #expect(try await server.putKey("one") == "400 ")
+        #expect(try await server.putKey("", replace: true) == "400 ")
+        #expect(try await server.putKey("one", replace: true, generation: 0) == "400 ")
+        #expect(try await server.putKey("one", replace: true, keyId: "short") == "400 ")
+        #expect(try await server.putKey(String(repeating: "a", count: 8_193), replace: true).hasPrefix("413"))
+        #expect(try await server.putKey(String(repeating: "a", count: 8_192), replace: true).hasPrefix("4") == false)
+    },
+
     AcceptanceCase("refuses another generation or key") { server async throws in
         for (generation, keyId) in [(2, nil), (nil, String(repeating: "A", count: 22))] as [(Int?, String?)] {
             let query = server.query(generation: generation, keyId: keyId)
@@ -475,6 +530,63 @@ struct RealSealedServerTests {
             #expect(try each.conflict(id) == nil && Set(["mine", "theirs"]).isSubset(of: each.historyTexts(id) + texts(on: each)))
         }
         #expect(try await device.synced().pushed == 0)
+    }
+
+    /// What version 1 left on three devices: the first brings it to an account that has nothing, and the other two
+    /// join that one at the same time.
+    @Test func devicesFromBeforeJoinAtOnce() async throws {
+        let name = "\(acceptanceCases.count + 5)"
+        func before(_ name: String) throws -> SealedDevice {
+            let device = try SealedDevice(as: account(name), joined: false, live: SealedClient.defaultConfiguration)
+            try device.isLocked(with: SealedDevice.password)
+            return device
+        }
+        let (first, device, other) = (try before(name), try before(name), try before("\(name)-b"))
+        struct Key: Encodable { let generation = 1, keyId = ChangeVault.syncKeys.keyId, wrappedKey: String, replace = true }
+        let key = try JSONEncoder().encode(Key(wrappedKey: first.wrapped(with: SealedDevice.password)))
+        #expect(try await TestDevice(first.account).ask("PUT", "v2/vault/key", key).status == 200)
+
+        func id() -> String { UUID().uuidString.lowercased() }
+        let (shared, edited, binned, deleted) = (id(), id(), id(), id())
+        let file = try first.file("a file")
+        for each in [first, device, other] {
+            try each.old("shared", id: shared) { $0.attachments = try SealedDevice.named([file]) }
+            try each.old("deleted", id: deleted)
+        }
+        let search = try first.search("mine")
+        try first.old("as it was", id: edited)
+        try device.old("as it was", id: edited, SealedDevice.types("typed here"))
+        try other.old("as it was", id: edited, SealedDevice.types("typed there", hash: "three"))
+        try first.old("to go", id: binned)
+        try other.old("to go", id: binned, SealedDevice.bins())
+        try other.write { try $0.execute(sql: "UPDATE notes SET needs_sync = 1 WHERE id = ?", arguments: [binned]) }
+        let alone = try [device.old("only here"), other.old("only there")]
+
+        #expect(try await first.joins().pushed >= 5)
+        try first.notes.softDelete(id: deleted, key: SealedDevice.key)
+        try first.notes.permanentlyDelete(id: deleted, key: SealedDevice.key)
+        try await first.synced()
+
+        async let here = device.joins()
+        async let there = other.joins()
+        _ = try await (here, there)
+        for _ in 0..<2 { for each in [device, other, first] { try await each.synced() } }
+
+        // One of the two came second, and has the other's text beside its own
+        let waiting = try [device, other].filter { try $0.conflict(edited) != nil }
+        #expect(waiting.count == 1)
+        for each in waiting { #expect(try await each.service.resolveConflict(noteId: edited, strategy: .keepLocal)) }
+        for _ in 0..<2 { for each in [device, other, first] { try await each.synced() } }
+        for each in [first, device, other] {
+            #expect(try each.text(shared) == "shared" && each.fileText(file) == "a file" && each.searchName(search) == "mine")
+            #expect(try each.text(binned) == "bin: to go")
+            #expect(try alone.map(each.text) == ["only here", "only there"])
+            #expect(try Set([each.text(edited) ?? ""] + each.historyTexts(edited)).isSuperset(of: ["typed here", "typed there"]))
+            #expect(try each.stored(edited)?.contentHash == first.stored(edited)?.contentHash)
+            let outcome = try await each.synced()
+            #expect(outcome.pushed == 0 && outcome.pulled == 0 && outcome.unverified.isEmpty && outcome.heldBack.isEmpty)
+        }
+        #expect(try device.text(deleted) == "bin: deleted" && other.text(deleted) == "bin: deleted" && first.stored(deleted) == nil)
     }
 
     /// The account takes files of 5 MB, and no note above 11 MiB.

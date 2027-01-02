@@ -512,6 +512,8 @@ import Testing
     /// Reading what is to go up waits for nobody who writes, and so nobody waits for it.
     @Test func readingWhatIsSentTakesNoTurnAmongTheWriters() async throws {
         let device = try SealedDevice()
+        // There's nothing new to remember of the vault after this
+        try await device.synced()
         try device.search("one")
         try device.search("two")
         let (isWriting, isPushed, isDone) = (DispatchSemaphore(value: 0), DispatchSemaphore(value: 0), OSAllocatedUnfairLock(initialState: false))

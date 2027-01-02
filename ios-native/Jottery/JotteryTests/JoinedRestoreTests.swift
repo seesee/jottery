@@ -86,6 +86,38 @@ struct JoinedRestoreTests {
         #expect(try await device.pushed { try await device.synced() } == [])
     }
 
+    /// Another device's backup can hold what that device only sends later. This one knows the state
+    /// then, but the user chooses between two sides, and hasn't seen that one. If both are the same by then, there is
+    /// nothing to choose.
+    @Test(arguments: [false, true])
+    func aRestoreOverAConflictDoesNotHideWhatTheServerHasNext(isDeletion: Bool) async throws {
+        let device = try SealedDevice()
+        let id = try device.note("first")
+        try await device.synced()
+        let (first, second, third) = (try token(id, device), SyncKeys.newToken(), SyncKeys.newToken())
+        try device.edit(id, "mine")
+        try device.plant(id, "theirs", chain: [second, first])
+        try await device.synced()
+        #expect(try device.conflict(id)?.serverContent == "theirs")
+
+        let chain = isDeletion ? [SyncKeys.newToken(), third, second, first] : [third, second, first]
+        #expect(try device.notes.restore([backup(id, "theirs next", chain: chain, on: device)], key: key).restored == 1)
+        if isDeletion {
+            try device.plantDeletion(id, chain: [third, second, first])
+        } else {
+            try device.plant(id, "theirs next", chain: [third, second, first])
+        }
+        #expect(try await device.synced().conflictNoteIds == (isDeletion ? [id] : []))
+        if isDeletion {
+            let shown = try #require(try device.conflict(id))
+            #expect(shown.serverContentHash == third && shown.serverDeletedForGoodAt != nil)
+            #expect(try await device.service.resolveConflict(noteId: id, strategy: .keepServer, shown: shown))
+        }
+        #expect(try token(id, device) == third && device.stored(id)?.needsSync == false && device.conflict(id) == nil)
+        #expect(try device.historyTexts(id).contains("mine"))
+        #expect(try await device.pushed { try await device.synced() }.allSatisfy { $0.hasPrefix("version") })
+    }
+
     /// The backup is of a state after the one here: nobody's work is replaced.
     @Test func aLaterStateOfTheSameNoteKeepsItsToken() async throws {
         let device = try SealedDevice()
@@ -96,6 +128,27 @@ struct JoinedRestoreTests {
         #expect(try token(id, device) == later && device.stored(id)?.syncHash == own && device.history(id).count == count)
         try await device.synced()
         #expect(try device.textOnServer(id) == "later")
+    }
+
+    /// An export or another client's backup can have the same note under a token of its own. As a
+    /// change it would only go up again, on every device that restores it.
+    @Test(arguments: [false, true])
+    func aRestoreOfTheSameContentsChangesNothing(isLater: Bool) async throws {
+        let device = try SealedDevice()
+        let (id, search) = (try device.note("text", tags: ["one"]), try device.search("search"))
+        try await device.synced()
+        let chain = try [SyncKeys.newToken()] + (isLater ? [token(id, device)] : [])
+        var (backup, own) = (try #require(try device.stored(id)), try #require(try device.storedSearch(search)))
+        (backup.contentHash, backup.hashChain) = (chain[0], try NoteRecord.encoded(chain))
+        (backup.content, backup.modifiedAt) = (try ChangeVault.sealed("text"), "2030-01-01T00:00:00.000Z")
+        (own.name, own.modifiedAt) = (try ChangeVault.sealed("search"), "2030-01-01T00:00:00.000Z")
+        (own.contentHash, own.hashChain) = (SyncKeys.newToken(), nil)
+
+        let before = try device.everything()
+        #expect(try device.notes.restore([backup], key: key).restored == 0)
+        try device.searches.restore(own, key: key)
+        #expect(try device.everything() == before)
+        #expect(try await device.pushed { try await device.synced() } == [])
     }
 
     /// Before sealed sync a pin changed no hash. Two bodies can't go under one token.
@@ -137,6 +190,44 @@ struct JoinedRestoreTests {
         #expect(try ids.map { try fresh.text($0) } == ["lacking", "newer", "bin: deleted", "same"])
         #expect(try ids.map { try fresh.textOnServer($0) } == ["lacking", "newer", "deleted", "same"])
         #expect(try await fresh.pushed { try await fresh.synced() } == [])
+    }
+
+    /// The backup calls it settled, but this account's server never had it, so it hasn't lost it either.
+    @Test(arguments: [false, true])
+    func aRestoredStateNoServerIsKnownToHaveHadIsNotCalledLost(isDeletion: Bool) async throws {
+        let device = try SealedDevice()
+        let id = UUID().uuidString.lowercased()
+        let backup = try backup(id, "never sent", chain: [SyncKeys.newToken()], on: device)
+        if isDeletion {
+            try device.plantDeletion(id, chain: [SyncKeys.newToken()])
+        } else {
+            try device.plant(id, "theirs", chain: [SyncKeys.newToken()])
+        }
+        #expect(try device.notes.restore([backup], key: key).restored == 1)
+        let outcome = try await device.synced()
+        #expect(outcome.lostByServer.isEmpty && (isDeletion || outcome.conflictNoteIds == [id]))
+        #expect(try device.text(id) == (isDeletion ? "bin: never sent" : "never sent"))
+    }
+
+    /// The same of one that was held in the bin for another device's deletion, which nobody sends. The backup brings the
+    /// time of a sync with it, and that was with another server.
+    @Test("The server is blamed for a note that only a backup knew", arguments: [false, true])
+    func aRestoredNoteThatWasHeldIsNotCalledLost(isDeletion: Bool) async throws {
+        let device = try SealedDevice()
+        let id = UUID().uuidString.lowercased()
+        let backup = try backup(id, "held", chain: [SyncKeys.newToken()], on: device) { note in
+            (note.deleted, note.deletedAt, note.deletedElsewhere) = (true, note.modifiedAt, true)
+            (note.needsSync, note.syncHash, note.syncedAt) = (false, note.contentHash, note.modifiedAt)
+        }
+        #expect(try device.notes.restore([backup], key: key).restored == 1)
+        if isDeletion {
+            try device.plantDeletion(id, chain: [SyncKeys.newToken()])
+        } else {
+            try device.plant(id, "theirs", chain: [SyncKeys.newToken()])
+        }
+        let outcome = try await device.synced()
+        #expect(outcome.lostByServer.isEmpty && outcome.conflictNoteIds.isEmpty)
+        #expect(try device.text(id) == (isDeletion ? "bin: held" : "theirs"))
     }
 
     /// The backup is from between two changes, as if the device had never been away: a note with
@@ -181,6 +272,31 @@ struct JoinedRestoreTests {
         let outcome = try await fresh.synced()
         #expect(outcome.lostByServer.isEmpty)
         #expect(try fresh.text(id) == "imported" && fresh.conflict(id)?.serverContent == "theirs")
+    }
+
+    /// A backup gives each version of a note a number that no other has. The account's own for it comes
+    /// back with it, or the two would differ for good.
+    @Test func aRestoredVersionGetsTheAccountsNumber() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("text")
+        try await device.synced()
+        let keys = [UUID().uuidString.lowercased(), UUID().uuidString.lowercased()]
+        for key in keys { try device.plant(version: key, key: key, of: id) }
+        try await device.synced()
+        func numbers(_ device: SealedDevice) throws -> [String: Int] {
+            Dictionary(uniqueKeysWithValues: try device.history(id).map { ($0.versionKey, $0.version) })
+        }
+        let fresh = try device.another()
+        #expect(try fresh.notes.restore([#require(try device.stored(id))], key: key).restored == 1)
+        for (index, version) in try device.history(id).enumerated() {
+            var renumbered = version
+            (renumbered.version, renumbered.sent) = (40 + index, false)
+            try fresh.versions.restore(renumbered, key: key)
+        }
+        #expect(try numbers(fresh) != numbers(device))
+        try await fresh.synced()
+        #expect(try numbers(fresh) == numbers(device) && fresh.history(id).allSatisfy(\.sent))
+        #expect(try await fresh.pushed { try await fresh.synced() } == [])
     }
 
     @Test func aVersionWhoseIdIsTakenIsStoredUnderAnother() async throws {
@@ -264,6 +380,26 @@ struct JoinedRestoreTests {
         #expect(try device.notes.restore([backup], key: key).restored == 1)
         let stored = try #require(try device.stored(id))
         #expect(stored.contentHash == "hash" && stored.syncHash == "hash" && !stored.needsSync)
+    }
+
+    /// Two devices can go on from the same number, each by itself. The backup's version is no less a
+    /// text of this note for it.
+    @Test func aVersionWhoseNumberIsTakenIsStoredBeforeJoiningToo() throws {
+        let device = try SealedDevice(joined: false)
+        let id = try device.note("here")
+        try device.notes.markSynced(id: id, syncedAt: "2026-05-01T10:00:00.000Z", serverVersion: 3)
+        try device.versions.createVersion(from: #require(try device.stored(id)), reason: "sync")
+        let held = try #require(try device.history(id).first)
+        #expect(held.versionKey == "\(id):3")
+        var backedUp = held
+        (backedUp.content, backedUp.contentHash, backedUp.createdAt) =
+            (try ChangeVault.sealed("another state"), "another", "2026-01-01T00:00:00.000Z")
+        for _ in 0..<2 { try device.versions.restore(backedUp, key: key) }
+        try device.versions.restore(held, key: key)
+        #expect(try device.historyTexts(id) == ["another state", "here"])
+        // Today's sync knows a version by its number, so this one waits
+        #expect(try device.versions.getVersionsToPush(noteId: id).map(\.versionKey) == [held.versionKey])
+        #expect(try device.history(id).allSatisfy { !$0.isDeviceLocal })
     }
 
     /// An edit made here that no server has seen is nowhere else.

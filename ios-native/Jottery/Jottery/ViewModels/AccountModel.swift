@@ -41,14 +41,19 @@ final class AccountModel {
     }
 
     /// Delete every note on the server. `password` goes with the request, because
-    /// a session alone shouldn't be able to do this. Returns whether it happened.
+    /// a session alone shouldn't be able to do this. `above` is the generation that
+    /// a sealed account has to end above. Returns whether it happened.
     @discardableResult
-    func deleteServerNotes(password: String, client: SyncClient) async -> Bool {
+    func deleteServerNotes(
+        password: String, client: SyncClient, above generation: @escaping @MainActor () async throws -> Int? = { nil }
+    ) async -> Bool {
         guard let sessionId, !password.isEmpty else { return false }
         var deleted = false
         await perform {
             do {
-                try await client.deleteServerNotes(sessionId: sessionId, currentPassword: password)
+                try await client.deleteServerNotes(
+                    sessionId: sessionId, currentPassword: password, atLeastGeneration: generation()
+                )
                 deleted = true
             } catch SyncClientError.httpError(let status, _) where status == 401 {
                 self.errorMessage = L.accountDeleteWrongPassword

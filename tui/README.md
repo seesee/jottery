@@ -95,9 +95,9 @@ jottery sync
 #### Upgrading the Synced Notes
 
 A server can offer a newer kind of sync, in which it can't alter or swap a note unseen. Nothing of it
-is shown with a server that doesn't. Otherwise the note list and Settings offer the upgrade (`u`), which is
-done once for the account: every other device needs a version of Jottery that knows it, and joins with the
-notes password. These do the same from a terminal:
+is shown with a server that doesn't, and it is off by default. Otherwise the note list and Settings offer the
+upgrade (`u`), which is done once for the account and can't be undone: every other device needs Jottery 1.9.0 or
+later, and joins with the notes password. These do the same from a terminal:
 
 ```bash
 # Upgrade the account, or carry on with an upgrade that was cut short

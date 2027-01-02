@@ -69,6 +69,22 @@ enum Chain {
         )
     }
 
+    /// This side of an open conflict that has the token of the other, or has it in its chain. Nobody has settled the two, so that
+    /// says nothing of who knew what: version 1 gave a note no new hash for the bin, a pin, a lock or the archive, and the app
+    /// before 1.6.0 none for a file. So this side gets a token that isn't built on the other. With one token, its chain is the
+    /// other side's without that. A server is taken to have accepted what was below. Nil if the two are apart already.
+    /// `theirs`: the other side's chain, which begins with its token.
+    static func apart(_ item: ChainItem, from theirs: [String], with newToken: String) -> (revision: Revision, acceptedToken: String?)? {
+        let held = repair(item)
+        guard let token = theirs.first, let place = held.firstIndex(of: token) else { return nil }
+        let known = place == 0 ? theirs : held
+        let below = known.drop { $0 != token }.first { $0 != token }
+        let accepted = Self.token(item.acceptedToken).flatMap { $0 == token ? nil : $0 } ?? below
+        let chain = known.filter { $0 != token }
+        let before = ChainItem(contentHash: chain.first, parentHash: chain.dropFirst().first, hashChain: chain, acceptedToken: accepted)
+        return (extend(before, with: newToken), accepted)
+    }
+
     /// The item on top of the server's chain: a settled conflict, or an edit
     /// that outlives a deletion.
     static func place(_ item: ChainItem, on remoteChain: [String], with newToken: String) -> Revision {

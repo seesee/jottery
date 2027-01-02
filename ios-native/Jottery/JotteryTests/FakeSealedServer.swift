@@ -26,6 +26,7 @@ struct TestAccount: Sendable {
     let endpoint, apiKey: String
     let generation: Int
     let keyId: String
+    var userId = "a-user"
 }
 
 /// A server of version 2 of the sync protocol, in memory. It does what docs/sync-protocol.md
@@ -41,35 +42,80 @@ final class FakeSealedServer: Sendable {
         var state = "ready"
         var generation = 1
         var keyId = ChangeVault.syncKeys.keyId
+        var wrappedKey = "opaque"
+        var keyWrites = 1
+        var keyUpdatedAt: String { "write \(keyWrites)" }
         /// By name.
         var items: [String: Held] = [:]
         var blobs: [String: Data] = [:]
         var inboxCount = 0
         var seq = 0
-        /// The device moving the account, if one is.
-        var isMoving = false
+        var move: Move?
+        /// The highest generation that the account or a move of it has had.
+        var highest = 0
+        /// What a `legacy` account holds, and whether this was one.
+        var old: OldAccount?
+        var hasMoved = false
 
         var inOrder: [Held] { items.values.sorted { $0.seq < $1.seq } }
+
+        /// Another device than any of the test's is moving the account.
+        var isMoving: Bool {
+            get { move != nil }
+            set { move = newValue ? Move(moveId: "a-move", by: "nobody", generation: generation + 1, activeAt: Move.start) : nil }
+        }
 
         mutating func store(_ item: WireItem) {
             seq += 1
             items[item.name] = Held(item: item, seq: seq)
         }
+
+        mutating func write(_ wrapped: String) {
+            wrappedKey = wrapped
+            keyWrites += 1
+        }
+
+        /// As its owner has the notes deleted, or before it has any.
+        mutating func empty(at generation: Int) { self = Vault(state: "empty", generation: generation, keyId: "", seq: seq) }
+    }
+
+    /// A new copy on its way, beside the one in use.
+    struct Move: Sendable {
+        static let start = Date(iso8601: "2026-06-01T12:00:00.000Z")!
+
+        let moveId: String
+        /// The API key of the device.
+        let by: String
+        let generation: Int
+        var activeAt: Date
+        var items: [String: WireItem] = [:]
+        var blobs: [String: Data] = [:]
     }
 
     struct State: Sendable {
+        /// Only the time since a move was heard of matters.
+        var now = Move.start
+        var moves = 0
+        /// Over which no copy may go, but for twice what the account takes.
+        var quota = Int.max
         var vaults: [String: Vault] = [:]
         /// The vault of each API key.
         var devices: [String: String] = [:]
         /// Over its quota: it takes deletions, and what it holds already.
         var isFull = false
+        /// How many items a page has at most, whatever was asked for.
+        var pageLimit = 500
         /// Of a push of more than one item, and of a file.
         var uploadLimit = 5 * 1024 * 1024
         /// Without version 2, or without the account's approval.
         var isOld = false
         var isDisabled = false
+        /// Whether it accepts first keys and moves.
+        var isSealedSyncOn = true
         /// Items that it refuses with a 400, by themselves or with others.
         var isBad: @Sendable (WireItem) -> Bool = { _ in false }
+        /// The same with a 413, in a move.
+        var isTooLarge: @Sendable (WireItem) -> Bool = { _ in false }
         /// Versions that it passes over though it has the note.
         var isSkipped: @Sendable (WireItem) -> Bool = { _ in false }
         /// Answers in place of the server, before anything is stored.
@@ -92,7 +138,7 @@ final class FakeSealedServer: Sendable {
         LettingGo.hooks?.atEnd {
             state.withLock { state in
                 (state.before, state.after) = ({ _ in nil }, { _, _ in nil })
-                (state.isBad, state.isSkipped) = ({ _ in false }, { _ in false })
+                (state.isBad, state.isSkipped, state.isTooLarge) = ({ _ in false }, { _ in false }, { _ in false })
             }
         }
     }
@@ -101,6 +147,8 @@ final class FakeSealedServer: Sendable {
     var configuration: URLSessionConfiguration { transport.configuration }
     /// Every request that arrived, in order.
     var requests: [Request] { transport.requests }
+    /// Waits until `before` and `after` have returned for every request, also for those that were given up.
+    func hasAnswered() async { await transport.hasAnswered() }
 
     @discardableResult
     func change<Value: Sendable>(_ change: @Sendable (inout State) throws -> Value) rethrows -> Value {
@@ -116,7 +164,8 @@ final class FakeSealedServer: Sendable {
             let vault = state.vaults[vaultId, default: Vault()]
             state.vaults[vaultId] = vault
             return TestAccount(
-                endpoint: "https://\(transport.host)", apiKey: apiKey, generation: vault.generation, keyId: vault.keyId
+                endpoint: "https://\(transport.host)", apiKey: apiKey, generation: vault.generation, keyId: vault.keyId,
+                userId: "user of \(vaultId)"
             )
         }
     }
@@ -135,6 +184,10 @@ final class FakeSealedServer: Sendable {
     func held(_ kind: String, _ id: String, in account: TestAccount) -> WireItem? {
         vault(of: account).items["\(kind) \(id)"]?.item
     }
+
+    /// Do what was asked, and have nobody hear the answer: a request that the client gave up before the server got to it.
+    @discardableResult
+    func carryOut(_ request: Request) -> Reply { state.withLock { $0.answer(request) } }
 
     func revoke(_ account: TestAccount) { change { $0.devices[account.apiKey] = nil } }
 }
@@ -156,6 +209,9 @@ extension ScriptedServer.Request {
 
     var apiKey: String { String((headers["Authorization"] ?? "").dropFirst("Bearer ".count)) }
 
+    /// The body of a `PUT /vault/key`.
+    var keyWrite: FakeSealedServer.KeyBody? { try? JSONDecoder().decode(FakeSealedServer.KeyBody.self, from: body) }
+
     var pushed: [WireItem] { (try? JSONDecoder().decode(FakeSealedServer.PushBody.self, from: body))?.items ?? [] }
 }
 
@@ -165,12 +221,20 @@ extension FakeSealedServer {
     struct VaultName: Decodable { let generation: Int, keyId: String }
     struct PushBody: Decodable { let items: [WireItem] }
     struct PullBody: Decodable { let cursor: String, limit: Int? }
+    struct KeyBody: Decodable { let generation: Int, keyId, wrappedKey: String, replace: Bool? }
 
     static let pageBytes = 16 * 1024 * 1024
     static let maxItemBytes = 11 * 1024 * 1024
 
     static func json(_ value: some Encodable, status: Int = 200) -> Reply {
         .parts(status, [try! JSONEncoder().encode(value)])
+    }
+
+    static func isSuccess(_ reply: Reply) -> Bool {
+        switch reply {
+        case .parts(200..<300, _, _), .status(200..<300, _, _): true
+        default: false
+        }
     }
 
     static func refuse(_ status: Int, _ code: String? = nil) -> Reply {
@@ -188,7 +252,7 @@ extension FakeSealedServer {
     private static func dataCount(_ item: WireItem) -> Int { Data(base64Encoded: item.data)?.count ?? 0 }
 
     /// The status that an item by itself is refused with.
-    fileprivate static func fault(of item: WireItem) -> Int? {
+    static func fault(of item: WireItem) -> Int? {
         let isKind = (1...20).contains(item.kind.count) && item.kind.utf8.allSatisfy { (97...122).contains($0) }
         let isFine = isKind && SealedRules.isId(item.id) && item.noteId.map(SealedRules.isId) != false
             && !(item.isVersion && (item.noteId == nil || item.gone))
@@ -199,7 +263,7 @@ extension FakeSealedServer {
     }
 }
 
-private extension FakeSealedServer.State {
+extension FakeSealedServer.State {
     typealias Fake = FakeSealedServer
 
     mutating func answer(_ request: Fake.Request) -> Fake.Reply {
@@ -207,11 +271,29 @@ private extension FakeSealedServer.State {
         guard let device = devices[request.apiKey], var vault = vaults[device] else { return Fake.refuse(401) }
         if isDisabled { return Fake.refuse(403) }
         if route == ["v1", "sync", "status"] {
-            return Fake.json(["clientId": device, "deviceName": "test", "serverLastModified": "then"])
+            return Fake.json(SyncStatusResponse(
+                clientId: device, deviceName: "test", serverLastModified: "then", noteCount: vault.old?.noteCount ?? 0
+            ))
         }
+        if route.first == "v1", var old = vault.old {
+            defer {
+                vault.old = old
+                vaults[device] = vault
+            }
+            return old.answer(request) ?? Fake.refuse(404)
+        }
+        if route.first == "v1", vault.hasMoved { return Fake.refuse(426, "update_required") }
         // As an older server answers its unknown paths
         if isOld, route.first == "v2" { return Fake.refuse(401) }
-        if route == ["v2", "vault"] { return Self.standing(of: vault) }
+        if route == ["v2", "vault"] { return standing(of: vault, to: request.apiKey) }
+        if route == ["v2", "vault", "key"] {
+            defer { vaults[device] = vault }
+            return putKey(request, to: &vault)
+        }
+        if route.starts(with: ["v2", "vault", "next"]) {
+            defer { vaults[device] = vault }
+            return moving(request, Array(route.dropFirst(3)), &vault)
+        }
 
         guard let named = request.body.isEmpty || request.method == "PUT"
             ? Int(request.query["generation"] ?? "").map({ (generation: $0, keyId: request.query["keyId"]) })
@@ -230,24 +312,61 @@ private extension FakeSealedServer.State {
             return (try? JSONDecoder().decode(Fake.PushBody.self, from: request.body)).map { push($0.items, to: &vault) }
                 ?? Fake.refuse(400)
         case ("POST", "sync", 3) where route[2] == "pull":
-            return (try? JSONDecoder().decode(Fake.PullBody.self, from: request.body)).map { Self.page($0, of: vault) }
+            return (try? JSONDecoder().decode(Fake.PullBody.self, from: request.body)).map { [pageLimit] in Self.page($0, of: vault, atMost: pageLimit) }
                 ?? Fake.refuse(400)
         default: return Fake.refuse(404)
         }
     }
 
-    static func standing(of vault: Fake.Vault) -> Fake.Reply {
-        struct Move: Encodable { let device = "Laptop", startedAt = "then", lastActivity = "then", mine = false }
+    func putKey(_ request: Fake.Request, to vault: inout Fake.Vault) -> Fake.Reply {
+        let ifMatch = request.headers["If-Match"]?.trimmingCharacters(in: ["\""])
+        guard request.method == "PUT", let body = request.keyWrite, (1...Int(FieldRules.maxWhole)).contains(body.generation),
+              SealedRules.isRev(body.keyId), !body.wrappedKey.isEmpty, ifMatch != nil || body.replace != nil else { return Fake.refuse(400) }
+        guard body.wrappedKey.utf8.count <= 8_192 else { return Fake.refuse(413) }
+        let isFirst = ifMatch == nil && body.replace == false
+        if isFirst, vault.state == "empty", body.generation >= vault.generation {
+            guard isSealedSyncOn else { return Fake.refuse(403, "sealed_sync_off") }
+            guard !vault.isMoving else { return refusal(by: vault.move!) }
+            (vault.state, vault.generation, vault.keyId) = ("ready", body.generation, body.keyId)
+        } else {
+            guard vault.state == "ready", body.generation == vault.generation, body.keyId == vault.keyId else {
+                return Fake.refuse(409, "vault_changed")
+            }
+            guard !isFirst, ifMatch == nil || ifMatch == vault.keyUpdatedAt else { return Fake.refuse(409, "key_changed") }
+        }
+        vault.write(body.wrappedKey)
+        struct Written: Encodable { let generation: Int, keyUpdatedAt: String }
+        return Fake.json(Written(generation: vault.generation, keyUpdatedAt: vault.keyUpdatedAt))
+    }
+
+    func standing(of vault: Fake.Vault, to apiKey: String) -> Fake.Reply {
+        struct Move: Encodable { let device: String?, startedAt = "then", lastActivity: String, mine: Bool }
         struct Standing: Encodable {
             let state: String, generation: Int
             let keyId, wrappedKey, keyUpdatedAt: String?
             let move: Move?
-            let sealedSync = true
+            let sealedSync: Bool
+
+            enum CodingKeys: String, CodingKey { case state, generation, keyId, wrappedKey, keyUpdatedAt, move, sealedSync }
+
+            func encode(to encoder: Encoder) throws {
+                var fields = encoder.container(keyedBy: CodingKeys.self)
+                try fields.encode(state, forKey: .state)
+                try fields.encode(generation, forKey: .generation)
+                // Null, not left out
+                try fields.encode(keyId, forKey: .keyId)
+                try fields.encode(wrappedKey, forKey: .wrappedKey)
+                try fields.encode(keyUpdatedAt, forKey: .keyUpdatedAt)
+                try fields.encode(move, forKey: .move)
+                try fields.encode(sealedSync, forKey: .sealedSync)
+            }
         }
         let isReady = vault.state == "ready"
         return Fake.json(Standing(
             state: vault.state, generation: vault.generation, keyId: isReady ? vault.keyId : nil,
-            wrappedKey: isReady ? "opaque" : nil, keyUpdatedAt: isReady ? "then" : nil, move: vault.isMoving ? Move() : nil
+            wrappedKey: isReady ? vault.wrappedKey : nil, keyUpdatedAt: isReady ? vault.keyUpdatedAt : nil,
+            move: vault.move.map { Move(device: name(of: $0), lastActivity: $0.activeAt.iso8601, mine: $0.by == apiKey) },
+            sealedSync: isSealedSyncOn
         ))
     }
 
@@ -322,13 +441,11 @@ private extension FakeSealedServer.State {
         return .status(201)
     }
 
-    static func page(_ request: Fake.PullBody, of vault: Fake.Vault) -> Fake.Reply {
-        let parts = request.cursor.split(separator: ".").map(String.init)
-        let isKnown = parts.count == 3 && parts[0] == "v2" && Int(parts[1]) == vault.generation
-        let from = isKnown ? Int(parts[2]).flatMap { $0 <= vault.seq ? $0 : nil } ?? 0 : 0
+    static func page(_ request: Fake.PullBody, of vault: Fake.Vault, atMost limit: Int) -> Fake.Reply {
+        let from = place(of: request.cursor, in: vault)
         let waiting = vault.inOrder.filter { $0.seq > from }
         var (page, size) = ([Fake.Vault.Held](), 0)
-        for held in waiting.prefix(min(max(request.limit ?? 100, 1), 500)) {
+        for held in waiting.prefix(min(max(request.limit ?? 100, 1), limit)) {
             size += Fake.size(of: held.item)
             if !page.isEmpty, size > Fake.pageBytes { break }
             page.append(held)

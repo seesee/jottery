@@ -10,10 +10,14 @@ struct SealedSurroundings: Sendable {
 
     var configuration = SealedClient.defaultConfiguration
     var now: @Sendable () -> Date = { Date() }
+    /// Let some seconds pass, or less if the task is cancelled. Time counts on while the app is suspended.
+    var wait: @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0), clock: .continuous) }
     /// Told of each transaction. If it throws, the sync ends there, as if the app had.
     var passes: @Sendable (Moment) throws -> Void = { _ in }
     /// Save what is typed and not yet saved, so that it counts when the rules decide.
     var saveUnsavedText: @Sendable () async -> Void = {}
+    /// Told of each page that a pull has stored: how much is in it, and how much is still to come.
+    var hasPulled: @Sendable (_ items: Int, _ remaining: Int) -> Void = { _, _ in }
     /// Told what has been stored since the last time.
     var hasStored: @Sendable (SyncChanges, _ hasNewConflicts: Bool) async -> Void = { _, _ in }
 }
@@ -60,6 +64,7 @@ actor SealedSync {
     let store: SealedStore
     let items: SealedItems
     let client: SealedClient
+    let account: SealedVaultService
     /// Files that the server didn't have, by id.
     let absentFiles: AbsentFiles
 
@@ -79,6 +84,8 @@ actor SealedSync {
     var missingFiles: Set<String> = []
     /// Files that this sync has sent, or tried to. Once is enough.
     var triedFiles: Set<String> = []
+    /// Those that the server has taken.
+    var sentFiles: Set<String> = []
     var failedFetches: Set<String> = []
     /// Whether the server asked to be left alone when a file was sent or fetched.
     var isBusy = false
@@ -116,6 +123,7 @@ actor SealedSync {
             endpoint: endpoint, apiKey: apiKey, generation: joining.generation, keys: items.keys,
             configuration: surroundings.configuration
         )
+        account = SealedVaultService(db: db, key: key, client: client)
         self.absentFiles = absentFiles
     }
 
@@ -141,6 +149,7 @@ actor SealedSync {
         if outcome.stop != .left {
             let records = SyncRepository(db: store.db)
             outcome.unverified = (try? records.unverifiedItems()) ?? []
+            outcome.unrecorded += (try? records.sealedState())??.unrecorded ?? 0
             outcome.heldBack = (try? records.heldBackItems()) ?? []
             // It may be to blame or not, so it isn't stored, but the user is to know
             if accused.count == 1, !hasServerTakenAny { outcome.heldBack += accused }
@@ -150,7 +159,13 @@ actor SealedSync {
 
     private func rounds(pullsAll: Bool) async throws {
         try await checkVault()
+        try await sendOwedKey()
         if pullsAll { try store.write(SyncRepository.beginFullPull) }
+        // Nothing goes up before what is here from before is held against all that the account has
+        if try store.read(SyncRepository.isComparing) {
+            try await pull()
+            outcome.hasPulled = true
+        }
 
         for _ in 1...Self.maxRounds {
             hasMoreToPush = false
@@ -210,19 +225,41 @@ actor SealedSync {
         lostUploads = []
     }
 
+    /// For what the server has, in `db`'s transaction. `isAnswer`: to a push that was refused for it.
+    func arrivals(in db: Database, isAnswer: Bool = false) -> SealedArrivals {
+        var arrivals = SealedArrivals(items: items, joining: store.joining, now: store.now, db: db, isAnswer: isAnswer)
+        arrivals.sentFiles = sentFiles
+        return arrivals
+    }
+
     /// Go on only if the account is the one that this device has joined. A server that is behind
     /// this device comes first: whatever else it says is from before what is known here.
-    private func checkVault() async throws {
-        let vault = try await client.vault()
-        if vault.generation < store.joining.generation { throw SealedSyncStop.lowerGeneration }
-        switch vault.state {
-        case .legacy: throw SealedSyncStop.needsUpgrade
-        case .empty: throw SealedSyncStop.serverEmpty
-        case .ready: break
-        }
-        guard vault.generation == store.joining.generation, vault.key?.id == store.joining.keyId else {
+    func checkVault() async throws {
+        switch try await account.readSituation().situation {
+        case .current: return
+        case .oldServer: throw SealedSyncStop.oldServer
+        case .lowerGeneration: throw SealedSyncStop.lowerGeneration
+        case .needsUpgrade: throw SealedSyncStop.needsUpgrade
+        case .serverEmpty, .newAccount: throw SealedSyncStop.serverEmpty
+        // The key that a move of this device made. Until this has joined with it, new devices need the password
+        // that the server has it under
+        case .committed:
+            if let sent = try? await account.sendPendingKey(), sent != .nothingOwed { outcome.keySending = sent }
             throw SealedSyncStop.needsKey
+        case .needsKey: throw SealedSyncStop.needsKey
         }
+    }
+
+    /// The key that a change of the notes password left waiting. The sync doesn't need it, so what passes
+    /// doesn't end it.
+    private func sendOwedKey() async throws {
+        do {
+            outcome.keySending = try await account.sendOwedKey()
+        } catch {
+            guard let stop = SealedSyncStop(error), stop.isPassing else { throw error }
+            setBack(by: stop)
+        }
+        if outcome.keySending == .vaultChanged { try await checkVault() }
     }
 
     private func end(for error: any Error) async {

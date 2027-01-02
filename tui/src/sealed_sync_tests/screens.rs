@@ -20,7 +20,7 @@ use crate::api::SessionClient;
 use crate::change_tests::vault::token;
 use crate::repository::account_answers::{AccountAnswers, Answer};
 use crate::db::Database;
-use crate::sealed_sync::lock::{while_a_note_is_open, LOCK_SUFFIX, NOTE_LOCK_SUFFIX};
+use crate::sealed_sync::lock::{alone, while_a_note_is_open, LOCK_SUFFIX, NOTE_LOCK_SUFFIX};
 use crate::test_support::{database_password, made_up, text_of};
 use crate::sealed_account::Need;
 use crate::sealed_move::MovePurpose;
@@ -176,6 +176,13 @@ fn until(what: &str, is_so: impl Fn() -> bool) {
         assert!(begun.elapsed() < FOR_EVER, "it never comes to this: {what}");
         std::thread::yield_now();
     }
+}
+
+/// Wait for what a lock has ended, and nobody hears of any more, to give the turn of a sync back. The server is
+/// at rest before that: its last answer is still to be read
+#[track_caller]
+fn until_it_lets_go(device: &Device) {
+    until("what ran has let go", || alone(device.conn()).is_some());
 }
 
 /// Only letters and digits are compared, as the ends of lines come between. A dialogue is read without what
@@ -461,7 +468,7 @@ fn the_vault_still_locks_itself_during_a_move_which_the_next_unlock_goes_on_with
         });
         until("it locks itself", || person.tick().app(|app| !app.is_unlocked()));
         drop(go_on);
-        until("the server is at rest", || server.is_at_rest());
+        until_it_lets_go(device);
         server.behave();
         person.app(|app| app.sync_in_background = false);
         person.unlock().reads(done);
@@ -1212,11 +1219,58 @@ fn a_joining_that_a_lock_ends_goes_on_with_the_next_unlock() {
     until("the request arrives", || is_reached.try_recv().is_ok());
     person.lock();
     drop(go_on);
-    until("the server is at rest", || account.server.is_at_rest());
+    until_it_lets_go(&device);
     account.server.behave();
     person.app(|app| app.sync_in_background = false);
     person.unlock().reads_nothing_of("join.title");
     assert_eq!(person.app(|app| app.all_notes().len()), 3, "{}", person.screen());
+}
+
+/// What the last unlock began can be at a request still, as the server is slow, and has the turn of a sync
+/// until it's through. Nobody is asked for anything because of that, and it goes on by itself
+#[test]
+fn an_unlock_before_the_last_one_s_sync_has_let_go_asks_for_nothing_and_goes_on_soon() {
+    type Begin = fn() -> (Account, Device);
+    let cases: [(&str, Begin); 3] = [
+        ("one page is in", || {
+            let theirs = made_up();
+            let (account, device) = halfway_in(&theirs);
+            {
+                let person = Person::at(&device);
+                let mut pages = 0;
+                account.server.before(move |seen| {
+                    pages += usize::from(seen.is("POST sync/pull"));
+                    (pages > 1).then(Reply::lost)
+                });
+                person.unlock().key('u').enter(&theirs);
+            }
+            assert!(device.sealed().is_joining().unwrap());
+            account.server.behave();
+            (account, device)
+        }),
+        ("the account's key is still to be opened, by this vault's password", || halfway_in(database_password())),
+        ("the account is still to get its first key", || {
+            let server = FakeServer::new();
+            let device = apart(server.empty_account());
+            for number in 1..4 {
+                device.write(&id(number), &format!("number {number}"));
+            }
+            (Account::existing(&server, device.account.clone(), [0; 32]), device)
+        }),
+    ];
+    for (name, begin) in cases {
+        let (_account, device) = begin();
+        let person = Person::at(&device);
+        let turn = alone(device.conn()).unwrap();
+        person.unlock().reads_nothing_of("join.title");
+        assert!(!device.sealed().is_joined().unwrap() || device.sealed().is_joining().unwrap(), "{name}");
+        drop(turn);
+        // The seconds that it waits are over
+        person.app(|app| assert!(app.sync_paused_until.take().is_some(), "{name}"));
+        person.tick().reads_nothing_of("join.title");
+        assert_eq!(person.app(|app| (app.all_notes().len(), app.account.need.clone())), (3, Need::Nothing), "{name}:\n{}", person.screen());
+        assert!(device.sealed().is_joined().unwrap() && !device.sealed().is_joining().unwrap(), "{name}");
+    }
 }
 
 #[test]

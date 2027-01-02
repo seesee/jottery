@@ -507,6 +507,34 @@ import Testing
         }),
     ].map { $0.stops(.unreadableReply) }
 
+    /// Every note of a large account, refused or not to be opened: what is kept of that has an end, and the
+    /// user is still told how much it is.
+    @Test(arguments: [true, false]) func aLotThatCannotBeVerifiedIsCounted(isPush: Bool) async throws {
+        let device = try SealedDevice()
+        let ids = try (0..<1_003).map { try device.note("\($0)") }
+        if isPush {
+            device.server.change { state in
+                state.before = { request in
+                    guard request.name == "v2/sync/push" else { return nil }
+                    let refused = JSONValue.array(request.pushed.filter { !$0.isVersion }.map {
+                        .object(["kind": .string($0.kind), "id": .string($0.id), "head": .null, "ancestor": .null])
+                    })
+                    let none = JSONValue.array([])
+                    let skipped = JSONValue.array(request.pushed.filter(\.isVersion).map {
+                        .object(["kind": .string($0.kind), "id": .string($0.id)])
+                    })
+                    return FakeSealedServer.json(["accepted": none, "rejected": refused, "skipped": skipped, "missingBlobs": none])
+                }
+            }
+        } else {
+            for id in ids { device.server.plant(WireItem(id: id), in: device.account) }
+        }
+        for _ in 1...2 {
+            let outcome = try await device.syncing()
+            #expect(outcome.unverified.count == 1_000 && outcome.unrecorded == 3)
+        }
+    }
+
     static let pushLies: [Case] = [
         Case("files missing that nothing names", ofNotes { _, answer, _ in
             answer["missingBlobs"] = .array((0..<1000).map { _ in .string(UUID().uuidString) })
@@ -596,6 +624,7 @@ import Testing
     static let otherVaults: [(name: String, stop: SealedSyncStop, change: JSON)] = [
         ("an older one", .lowerGeneration, ["generation": 0, "state": "empty"]),
         ("a newer one", .needsKey, ["generation": 2]),
+        ("one newer than any will ever be", .needsKey, ["generation": .integer(1 << 40)]),
         ("one with another key", .needsKey, ["keyId": .string(SyncKeys.newToken())]),
         ("empty", .serverEmpty, ["state": "empty"]),
         ("one from before sealed sync", .needsUpgrade, ["state": "legacy"]),
@@ -614,10 +643,9 @@ import Testing
         }
     }
 
-    static let vaults: [Case] = otherVaults.dropLast().map { other in
-        Case("\(other.name), at once", saying(other.change, from: 1)).stops(other.stop)
-    } + [Route.push, .pull, .getFile, .putFile].flatMap { route in
-        otherVaults.map { other in
+    static let vaults: [Case] = otherVaults.flatMap { other in
+        let atOnce = Case("\(other.name), at once", saying(other.change, from: 1)).stops(other.stop)
+        return (other.change.isEmpty ? [] : [atOnce]) + [Route.push, .pull, .getFile, .putFile].map { route in
             Case("\(other.name), asked why it refused a \(route)", { vault in
                 saying(other.change, from: 2)(vault)
                 vault.server.change { $0.before = { route.is($0) ? FakeSealedServer.refuse(409, "vault_changed") : nil } }
@@ -834,7 +862,8 @@ import Testing
         let ids = vault.before.notes.keys.filter { $0 != Name.undone.id } + (0..<10_000).map { _ in UUID().uuidString.lowercased() }
         Self.give(ids.map { id in Self.item(vault.undoneDeletion) { $0.id = id } }, in: vault)
         let outcome = try await vault.mine.synced()
-        #expect(outcome.lostByServer.isEmpty && outcome.unverified.count == ids.count)
+        #expect(outcome.lostByServer.isEmpty && outcome.unverified.count == 1_000)
+        #expect(outcome.unrecorded == ids.count - 1_000)
         try vault.expectNothingLost()
         Self.turnHonest(vault)
         vault.mine.clock.pass(days: 31)

@@ -296,6 +296,8 @@ struct SyncSavedSearch: Codable {
 
 struct DeleteAccountRequest: Codable {
     let currentPassword: String
+    /// Only for the notes of a sealed account.
+    var atLeastGeneration: Int?
 }
 
 struct UserLoginRequest: Codable {
@@ -333,7 +335,10 @@ struct SyncChanges: Sendable {
     /// deleted, and are now in the bin. Normally a note reaches the bin first,
     /// so a lot of these at once is suspicious.
     var removedByServerIds: Set<String> = []
-    /// How many of those the sync has had so far, if it hands over what it stores bit by bit.
+    /// Notes and saved searches whose copy on the server can't be read, so that the one here was kept.
+    /// Only version 1's sync says it here: see `SealedSyncOutcome.unverified`.
+    var unreadableIds: Set<String> = []
+    /// How many of those removed the sync has had so far, if it hands over what it stores bit by bit.
     /// Never set by `merge`.
     var removedSoFar = 0
     var fullReloadRequired: Bool = false
@@ -375,6 +380,7 @@ struct SyncChanges: Sendable {
         updatedIds.formUnion(other.updatedIds)
         deletedIds.formUnion(other.deletedIds)
         removedByServerIds.formUnion(other.removedByServerIds)
+        unreadableIds.formUnion(other.unreadableIds)
         fullReloadRequired = fullReloadRequired || other.fullReloadRequired
     }
 }

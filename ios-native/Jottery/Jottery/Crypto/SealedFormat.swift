@@ -8,7 +8,7 @@ import Foundation
 // Everything here is pure: no storage, network or clock. Much of what it reads is
 // chosen by the server, so every failure is a `SealedDataError`, never a trap.
 //
-// Nothing calls this until sealed sync is switched on
+// Runs only for accounts of a server with `SEALED_SYNC`
 // (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
 
 private let format = "jottery/2"
@@ -95,8 +95,13 @@ struct SyncKeys: Sendable {
         try shortHMAC(["legacy", kind, id, date])
     }
 
+    /// Without a `-` or a `_`, which about every second one has. A device that leaves a sealed account keeps its tokens, and
+    /// version 1's clients only take standard base64 for a hash: web drops another, and then goes by the dates.
     static func newToken() -> String {
-        SymmetricKey(size: .bits128).withUnsafeBytes { shortId($0) }
+        while true {
+            let token = SymmetricKey(size: .bits128).withUnsafeBytes { shortId($0) }
+            if !token.contains(where: { $0 == "-" || $0 == "_" }) { return token }
+        }
     }
 
     // MARK: - Items and files

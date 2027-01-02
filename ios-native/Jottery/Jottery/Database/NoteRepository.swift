@@ -91,6 +91,13 @@ struct NoteRepository: Sendable {
         }
     }
 
+    /// The notes that can be typed in.
+    func editableIds() throws -> Set<String> {
+        try db.dbPool.read { db in
+            try String.fetchSet(db, sql: "SELECT id FROM notes WHERE NOT (deleted OR locked OR archived)")
+        }
+    }
+
     /// Whether a sync has finished since this device was linked.
     private static func hasSynced(_ db: Database) throws -> Bool {
         try String.fetchOne(db, sql: "SELECT last_sync_at FROM sync_metadata WHERE id = 1") != nil
@@ -164,7 +171,8 @@ struct NoteRepository: Sendable {
     ///
     /// Throws `noteNotFound` if the note has gone since it was read, or into the bin: a sync does
     /// that before any list has heard of it. `isTyped`: it comes from the editor, which takes nothing
-    /// for a note that is locked or archived. If it is by now, this throws `noteReadOnly`.
+    /// for a note that is locked or archived. If it is by now, this throws `noteReadOnly`. And `merge`
+    /// throws `noteUnreadable` if what is stored doesn't open.
     func update(_ note: DecryptedNote, over seen: Seen? = nil, isTyped: Bool = false, key: SymmetricKey) throws {
         let encContent = try CryptoService.encryptText(note.content, key: key)
         let encTags = try CryptoService.encryptStringArray(note.tags, key: key)
@@ -244,7 +252,8 @@ struct NoteRepository: Sendable {
     /// that replaces something that wasn't `seen`, it goes into history first.
     private func merge(_ edit: NoteEditorFields, over seen: Seen, key: SymmetricKey, in db: Database) throws {
         guard let record = try NoteRecord.fetchOne(db, key: edit.noteId) else { return }
-        let stored = NoteEditorFields(note: try decrypt(record, key: key))
+        guard let note = try? decrypt(record, key: key) else { throw AppStateError.noteUnreadable }
+        let stored = NoteEditorFields(note: note)
         let before: NoteEditorFields? = if case .fields(let fields) = seen { fields } else { nil }
         var (merged, replacesUnseen) = (stored, false)
         func take<Value>(_ field: WritableKeyPath<NoteEditorFields, Value>, _ isSame: (Value, Value) -> Bool) {
@@ -334,20 +343,26 @@ struct NoteRepository: Sendable {
         }
     }
 
+    /// Where an edit that has had to wait is now.
+    enum LateEdit { case inNote, inHistory, nowhere }
+
     /// Save an edit that has had to wait, made to the note when its hash was
     /// `baseHash`, or when it was as `base` says if it had none. What it replaces goes
     /// into history. The edit itself goes there instead, dated `heldAt`, if the note has
-    /// changed since or could have (there's nothing to tell by), if it can't be read,
-    /// which is for Keep Server to repair, or if the caller knows of something newer
-    /// (`historyOnly`). Returns false if the note isn't here, or is in the bin, locked or archived,
-    /// and stays without this edit.
+    /// changed since or could have (there's nothing to tell by), if it can't be read, or if the caller
+    /// knows of something newer (`historyOnly`). `.nowhere` if the note isn't here, or is in the bin,
+    /// locked or archived, and stays without this edit. So does one that can't be read once this device
+    /// has joined, as nobody would find it there, unless Keep Server can still repair that.
     func saveWaitingEdit(
         _ edit: NoteEditorFields, baseHash: String?, base: NoteRecord? = nil, heldAt: String, historyOnly: Bool,
         key: SymmetricKey
-    ) throws -> Bool {
+    ) throws -> LateEdit {
         try db.dbPool.write { db in
             guard let stored = try NoteRecord.fetchOne(db, key: edit.noteId),
-                  historyOnly || !(stored.deleted || stored.locked || stored.archived) else { return false }
+                  historyOnly || !(stored.deleted || stored.locked || stored.archived) else { return .nowhere }
+            let isReadable = (try? decrypt(stored, key: key)) != nil
+            guard try isReadable || !SyncRepository.isJoined(in: db)
+                || ConflictRepository.isWaiting(noteId: edit.noteId, in: db) else { return .nowhere }
             let isUnchanged = if let baseHash = baseHash?.nonEmpty {
                 stored.contentHash == baseHash
             } else {
@@ -355,11 +370,11 @@ struct NoteRepository: Sendable {
                     BodyComparison(key: key).difference(from: $0, to: stored) == .none
                 } == true
             }
-            guard !historyOnly, isUnchanged, (try? decrypt(stored, key: key)) != nil else {
-                guard var edited = try editing(stored, with: edit, key: key, in: db) else { return true }
+            guard !historyOnly, isUnchanged, isReadable else {
+                guard var edited = try editing(stored, with: edit, key: key, in: db) else { return .inNote }
                 edited.modifiedAt = heldAt
                 try VersionRepository.createVersion(from: edited, reason: "pre-overwrite", key: key, in: db)
-                return true
+                return .inHistory
             }
             try recordChange(id: edit.noteId, key: key, keepingAs: { _ in "pre-overwrite" }, in: db) { note, _ in
                 let wasDrawing = note.syntaxLanguage == NoteType.drawing
@@ -370,7 +385,7 @@ struct NoteRepository: Sendable {
                 // As `update` does.
                 note.version = max(note.version, 1)
             }
-            return true
+            return .inNote
         }
     }
 
@@ -579,7 +594,7 @@ struct NoteRepository: Sendable {
             if needsSync && !isOnlyBinned { return .keptLocalEdit }
             if isDeleted {
                 try db.execute(sql: """
-                    UPDATE notes SET needs_sync = 0, only_binned = 0, deleted_elsewhere = 1 WHERE id = ?
+                    UPDATE notes SET needs_sync = 0, only_binned = 0, lacked_token = NULL, deleted_elsewhere = 1 WHERE id = ?
                 """, arguments: [id])
                 return .nothingToDo
             }
@@ -682,12 +697,12 @@ struct NoteRepository: Sendable {
             }
             if let ifModifiedAt {
                 try db.execute(sql: """
-                    UPDATE notes SET needs_sync = 0, only_binned = 0, deleted_elsewhere = 0
+                    UPDATE notes SET needs_sync = 0, only_binned = 0, lacked_token = NULL, deleted_elsewhere = 0
                     WHERE id = ? AND modified_at = ?
                 """, arguments: [id, ifModifiedAt])
             } else {
                 try db.execute(sql: """
-                    UPDATE notes SET needs_sync = 0, only_binned = 0, deleted_elsewhere = 0 WHERE id = ?
+                    UPDATE notes SET needs_sync = 0, only_binned = 0, lacked_token = NULL, deleted_elsewhere = 0 WHERE id = ?
                 """, arguments: [id])
             }
         }
@@ -703,6 +718,19 @@ struct NoteRepository: Sendable {
         OR EXISTS (SELECT 1 FROM note_sync_metadata
                    WHERE note_id = notes.id AND conflict_data IS NOT NULL))
         """
+
+    /// Whether that is a change which was made here. What is unsent only because the account lacks it isn't,
+    /// unless it's in a conflict. `NoteRecord.isOnlyLacked`
+    static let isChangedSQL = """
+        (((notes.needs_sync = 1 OR (notes.sync_hash IS NULL AND notes.synced_at IS NULL))
+            AND NOT (notes.lacked_token IS NOT NULL AND notes.lacked_token IS notes.content_hash))
+        OR EXISTS (SELECT 1 FROM note_sync_metadata
+                   WHERE note_id = notes.id AND conflict_data IS NOT NULL))
+        """
+
+    static func isChanged(id: String, in db: Database) throws -> Bool {
+        try Bool.fetchOne(db, sql: "SELECT \(isChangedSQL) FROM notes WHERE id = ?", arguments: [id]) ?? true
+    }
 
     /// Goes by the note as it's stored now. One that isn't stored is unsent.
     static func isUnsent(id: String, in db: Database) throws -> Bool {
@@ -851,6 +879,7 @@ struct NoteRepository: Sendable {
                 let wasUnsent = unsent.contains(record.id) && record.syncedAt != nil
                 record.needsSync = hasSynced || wasUnsent
                 record.onlyBinned = record.onlyBinned && wasUnsent
+                if !record.onlyBinned, !record.isOnlyLacked { record.lackedToken = nil }
                 let existing = try NoteRecord.fetchOne(db, key: record.id)
                 if let existing, !Date.isLater(record.modifiedAt, than: existing.modifiedAt) {
                     keptNewer += 1
@@ -872,26 +901,38 @@ struct NoteRepository: Sendable {
     /// this device has joined, any that no server has accepted as it is.
     /// Returns the number of notes purged.
     ///
-    /// The deletion is sent with the time the note was binned, so an edit made
-    /// elsewhere since then still beats it.
+    /// The deletion is sent with the time of the note's last change, which is when it was binned
+    /// if nothing was changed in it there. So an edit made elsewhere since then still beats it.
+    ///
+    /// Does nothing while this device joins an account, and the next unlock does it. Version 1 moves no hash as
+    /// a note is taken out of the bin, so until the whole pull is here, nobody knows that another device did that.
     @discardableResult
     func purgeOldDeletedNotes(
         olderThan interval: TimeInterval = 30 * 24 * 60 * 60, key: SymmetricKey? = nil
     ) throws -> Int {
         let cutoff = Date().addingTimeInterval(-interval).iso8601
         return try db.dbPool.write { db in
+            if try SyncRepository.isComparing(in: db) { return 0 }
             let isUnsent = try SyncRepository.isJoined(in: db) ? Self.isUnsentSQL : "needs_sync = 1"
             let rows = try Row.fetchAll(db, sql: """
-                SELECT id, deleted_at FROM notes
+                SELECT id, deleted_at, modified_at FROM notes
                 WHERE deleted = 1 AND NOT \(isUnsent) AND local_deleted_at IS NOT NULL AND local_deleted_at < ?
             """, arguments: [cutoff])
             for row in rows {
-                let id: String = row["id"]
-                let deletedAt: String? = row["deleted_at"]
-                try Self.permanentlyDelete(id: id, deletedAt: deletedAt ?? cutoff, key: key, in: db)
+                let deletedAt = Self.lastChange(deletedAt: row["deleted_at"], modifiedAt: row["modified_at"])
+                try Self.permanentlyDelete(id: row["id"], deletedAt: deletedAt, key: key, in: db)
             }
             return rows.count
         }
+    }
+
+    /// The server takes no deletion from before the note's last change, and compares to the last digit, while a
+    /// `Date` here is only good to the millisecond. So it's the next one, as far as this device's clock has got.
+    private static func lastChange(deletedAt: String?, modifiedAt: String?) -> String {
+        let now = Date()
+        guard let last = [deletedAt, modifiedAt].compactMap({ $0.flatMap(Date.init(iso8601:)) }).max() else { return now.iso8601 }
+        // And a half, so that it's later whether the text is rounded or cut off
+        return min(last.addingTimeInterval(0.0015), now).iso8601
     }
 
     // MARK: - Private

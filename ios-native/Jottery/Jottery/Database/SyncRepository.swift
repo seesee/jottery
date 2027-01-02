@@ -154,6 +154,8 @@ struct SyncRepository: Sendable {
                     last_pull_at = NULL,
                     pull_cursor = NULL,
                     server_key_opened = 0,
+                    server_key_seen = NULL,
+                    account_notes = NULL,
                     pending_wrapped_key = NULL
                 WHERE id = 1
             """, arguments: [userId])
@@ -174,6 +176,8 @@ struct SyncRepository: Sendable {
                     last_pull_at = NULL,
                     pull_cursor = NULL,
                     server_key_opened = 0,
+                    server_key_seen = NULL,
+                    account_notes = NULL,
                     pending_wrapped_key = NULL
                 WHERE id = 1
             """)
@@ -184,9 +188,13 @@ struct SyncRepository: Sendable {
 
     // MARK: - Wrapped Key
 
-    func markServerKeyOpened(ifStill connection: Int? = nil) throws {
+    /// `blob`: what the server has, if this vault's password opens it. A later text there is another device's.
+    func markServerKeyOpened(with blob: String? = nil, ifStill connection: Int? = nil) throws {
         try write(ifStill: connection) { db in
-            try db.execute(sql: "UPDATE sync_metadata SET server_key_opened = 1 WHERE id = 1")
+            try db.execute(
+                sql: "UPDATE sync_metadata SET server_key_opened = 1, server_key_seen = COALESCE(?, server_key_seen) WHERE id = 1",
+                arguments: [blob.map(MadeKeys.digest)]
+            )
         }
     }
 
@@ -197,6 +205,13 @@ struct SyncRepository: Sendable {
                 arguments: [blob]
             )
         }
+    }
+
+    /// As part of the change of the password that it's for. Nothing is kept for an account that has been left
+    /// since, or joined.
+    func savePendingWrappedKey(_ waiting: WaitingAccountKey, in db: Database) throws {
+        guard self.db.syncTurns.connection == waiting.connection, try !Self.isJoined(in: db) else { return }
+        try db.execute(sql: "UPDATE sync_metadata SET pending_wrapped_key = ? WHERE id = 1", arguments: [waiting.blob])
     }
 
     /// It's on the server. One saved since then, by another password change, still waits.

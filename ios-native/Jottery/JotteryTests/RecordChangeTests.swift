@@ -87,7 +87,7 @@ struct UnjoinedChangeTests {
             edit.content = "waited"
 
             #expect(try vault.notes.saveWaitingEdit(
-                edit, baseHash: base, heldAt: "2026-01-04T00:00:00.000Z", historyOnly: only, key: key))
+                edit, baseHash: base, heldAt: "2026-01-04T00:00:00.000Z", historyOnly: only, key: key) == .inHistory)
 
             #expect(try vault.note(asStored: noteId) == before)
             #expect(try vault.storedVersions() == ["local 3 2026-01-04T00:00:00.000Z pre-overwrite new<own: waited"])
@@ -107,7 +107,7 @@ struct UnjoinedChangeTests {
                 if changed { try vault.set("content = ?", [try ChangeVault.sealed("newer")]) }
 
                 #expect(try vault.notes.saveWaitingEdit(
-                    edit, baseHash: before, base: base, heldAt: "2026-01-04T00:00:00.000Z", historyOnly: false, key: key))
+                    edit, baseHash: before, base: base, heldAt: "2026-01-04T00:00:00.000Z", historyOnly: false, key: key) == (changed ? .inHistory : .inNote))
 
                 let what = Comment(rawValue: "\(before ?? "none"), \(now ?? "none"), changed: \(changed)")
                 #expect(try vault.note().content == (changed ? "newer" : "waited"), what)
@@ -126,6 +126,7 @@ struct UnjoinedChangeTests {
             "deleted_at": "-", "version": "0", "word_wrap": "1", "syntax_language": "markdown", "show_preview": "0",
             "color": "-", "content_hash": "new", "parent_hash": "-", "hash_chain": "new", "needs_sync": "1", "sync_hash": "-",
             "local_deleted_at": "-", "from_inbox": "0", "only_binned": "0", "deleted_elsewhere": "0", "extra": "-",
+            "is_brought": "0", "lacked_token": "-", "lost_token": "-", "twofold_token": "-",
         ].merging(fields) { $1 }
     }
 
@@ -240,9 +241,13 @@ struct UnjoinedChangeTests {
 
         #expect(try vault.notes.purgeOldDeletedNotes(olderThan: 0) == (start == .unsent ? 0 : 1))
 
-        #expect(try vault.sync.deletions() == (start == .unsent ? [] : [
-            DeletionRecord(kind: "note", id: noteId, deletedAt: "2026-01-05T00:00:00.000Z"),
-        ]))
+        let deletions = try vault.sync.deletions()
+        #expect(deletions.map(\.id) == (start == .unsent ? [] : [noteId]))
+        // A moment after the note's last change, or the server wouldn't take it
+        for deletion in deletions {
+            #expect(deletion == DeletionRecord(kind: "note", id: noteId, deletedAt: deletion.deletedAt))
+            #expect(deletion.deletedAt > "2026-01-05T00:00:00.000Z" && deletion.deletedAt < "2026-01-05T00:00:00.010Z")
+        }
     }
 
     /// As when a backup is restored: no server had it, and nothing says it's unsent.
@@ -350,7 +355,7 @@ struct UnjoinedChangeTests {
         #expect(try vault.storedSearch(id) == [
             "id": id, "name": "new one", "query": "dog", "display_order": "3", "created_at": "new", "modified_at": "new",
             "synced_at": "-", "deleted": "0", "deleted_at": "-", "version": "1", "needs_sync": "1", "content_hash": "-",
-            "parent_hash": "-", "hash_chain": "-", "sync_hash": "-", "extra": "-",
+            "parent_hash": "-", "hash_chain": "-", "sync_hash": "-", "extra": "-", "is_brought": "0", "lacked_token": "-",
         ])
     }
 

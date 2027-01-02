@@ -75,7 +75,13 @@ final class PendingSaves {
 enum BackgroundTime {
 
     /// Hold on to it until the function this returns is called, or iOS wants it back.
-    static func hold() -> @MainActor () -> Void {
+    static func hold() -> @MainActor () -> Void { begin { $0() } }
+
+    /// The same, but `isOver` is told when iOS wants it back. What it returns is then to be called within seconds, or iOS
+    /// ends the app.
+    static func hold(_ isOver: @escaping @MainActor () -> Void) -> @MainActor () -> Void { begin { _ in isOver() } }
+
+    private static func begin(_ isOver: @escaping @MainActor (_ release: @MainActor () -> Void) -> Void) -> @MainActor () -> Void {
         var task = UIBackgroundTaskIdentifier.invalid
         func release() {
             guard task != .invalid else { return }
@@ -83,7 +89,7 @@ enum BackgroundTime {
             task = .invalid
         }
         task = UIApplication.shared.beginBackgroundTask(withName: "Saving") {
-            MainActor.assumeIsolated { release() }
+            MainActor.assumeIsolated { isOver(release) }
         }
         return release
     }

@@ -64,10 +64,11 @@ extension NoteRepository {
         }
 
         if isJoined {
-            let isUnsent = try Self.isUnsent(id: id, in: db)
+            let isChanged = try Self.isChanged(id: id, in: db)
             let item = try before.chainItem(key: key, in: db)
             try after.revise(to: Chain.extend(item, with: SyncKeys.newToken()), accepted: item.acceptedToken)
-            after.onlyBinned = isBinning && !isUnsent
+            after.onlyBinned = isBinning && (!isChanged || before.onlyBinned)
+            if after.onlyBinned { after.lackedToken = before.lackedToken }
             after.modifiedAt = date ?? Date().iso8601
         } else {
             switch stamp {
@@ -81,8 +82,8 @@ extension NoteRepository {
             }
             after.modifiedAt = date ?? (stamp == .edit ? after.modifiedAt : Date().iso8601)
             after.needsSync = true
-            // From when this device had joined. It would let a deletion elsewhere take this
-            after.onlyBinned = false
+            // From when this device had joined. They would let a deletion elsewhere take this
+            (after.onlyBinned, after.lackedToken) = (false, nil)
         }
         try after.update(db)
         return after

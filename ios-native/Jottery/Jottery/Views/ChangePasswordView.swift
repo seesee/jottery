@@ -13,6 +13,8 @@ struct ChangePasswordView: View {
     /// What kind of vault this was when the screen opened, which is what the
     /// change that follows does to it.
     @State private var keepsKey = true
+    /// The account that this device syncs has a key of its own.
+    @State private var isSealed = false
 
     var body: some View {
         NavigationStack {
@@ -32,8 +34,16 @@ struct ChangePasswordView: View {
                         }
                         Text(Self.warning(keepsKey: keepsKey))
                             .foregroundStyle(.secondary)
-                        Text(L.changePasswordOldBackups)
-                            .foregroundStyle(.secondary)
+                        if isSealed {
+                            Text(L.account(appState.account.canReplaceKey ? .passwordLimitsReplace : .passwordLimits))
+                                .foregroundStyle(.secondary)
+                            if appState.account.passwordCase == .changedElsewhere {
+                                Text(L.account(.passwordTakesOver))
+                            }
+                        } else {
+                            Text(L.changePasswordOldBackups)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
 
@@ -60,12 +70,19 @@ struct ChangePasswordView: View {
                     .disabled(!isValid || isProcessing)
                 }
             }
-            .onAppear { keepsKey = appState.passwordChangeKeepsKey }
+            .onAppear {
+                keepsKey = appState.passwordChangeKeepsKey
+                isSealed = appState.account.isJoined
+                // A joining can have found out meanwhile that the account has another
+                appState.account.showPassword()
+            }
+            .interactiveDismissDisabled(isProcessing)
             .navigationTitle(L.changePasswordTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L.commonCancel) { dismiss() }
+                        .disabled(isProcessing)
                 }
             }
             .alert(L.changePasswordSuccessTitle, isPresented: $showSuccess) {

@@ -162,6 +162,32 @@ struct DrawingCanvasBridgeTests {
         #expect(note.content.contains("attachment:\(ref.id)"))
     }
 
+    /// WebKit gives none if its GPU process doesn't answer for 15 seconds, as on a device that is very busy.
+    @Test("a drawing of which no picture can be made is lost, or the second Done doesn't save it")
+    func noPicture() async throws {
+        let state = try makeState()
+        let (id, session, host) = try await newDrawing(in: state)
+        defer { host.close() }
+        try await host.stroke()
+        await waitUntil { session.isDirty }
+        try await host.run("""
+        (() => {
+          const made = HTMLCanvasElement.prototype.toBlob;
+          HTMLCanvasElement.prototype.toBlob = function (done) { HTMLCanvasElement.prototype.toBlob = made; done(null) };
+        })()
+        """)
+
+        await session.done()
+        #expect(!session.isClosed && session.isDirty && session.offersCancel)
+        #expect(session.errorMessage == L.inkSaveFailed)
+        #expect(try attachments(of: id, in: state).isEmpty)
+
+        await session.done()
+        #expect(session.isClosed)
+        let ref = try #require(try attachments(of: id, in: state).first)
+        #expect(try InkInFile.read(contents(of: ref, in: state)).strokes.count == 1)
+    }
+
     @Test func aFailedStoreLeavesTheStrokesOnThePage() async throws {
         let state = try makeState()
         let (id, session, host) = try await newDrawing(in: state)

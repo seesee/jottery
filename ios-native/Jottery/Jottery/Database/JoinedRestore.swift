@@ -36,8 +36,9 @@ struct JoinedRestore {
         }
 
         if let existing {
+            // Whatever its token: another would only have it go up again as a change
+            if isSameBody(existing, backedUp) { return nil }
             let own = try existing.chainItem(key: key, in: db)
-            if own.contentHash == token, isSameBody(existing, backedUp) { return nil }
             if own.contentHash != token, let ownToken = own.contentHash, chain.contains(ownToken) {
                 // A later state of what is here
                 item.acceptedToken = own.acceptedToken
@@ -70,7 +71,7 @@ struct JoinedRestore {
                 return false
             }
             var held = backedUp
-            (held.needsSync, held.onlyBinned) = (false, false)
+            (held.needsSync, held.onlyBinned, held.syncedAt) = (false, false, nil)
             held.syncHash = held.contentHash
             try held.insert(db)
             return true
@@ -81,6 +82,8 @@ struct JoinedRestore {
             comparison.difference(from: $0, to: $1) == .none
         }) else { return false }
         placed.onlyBinned = placed.contentHash == backedUp.contentHash && (backedUp.onlyBinned || !wasUnsent)
+        // The backup's was with a server that may have been another
+        placed.syncedAt = existing?.syncedAt
         if let existing {
             placed.version = max(existing.version, placed.version)
             placed.deletedElsewhere = existing.deletedElsewhere

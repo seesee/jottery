@@ -62,7 +62,7 @@ struct SavedSearchEditingTests {
             try state.saveSearch(name: name, query: "#\(name)")
         }
         for search in state.savedSearches {
-            try repo.markSynced(id: search.id, syncedAt: Date().iso8601)
+            try repo.markSynced(#require(try repo.getRaw(id: search.id)), syncedAt: Date().iso8601)
         }
         return repo
     }

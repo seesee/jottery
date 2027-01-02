@@ -15,6 +15,7 @@ protocol ChainedRecord {
     var hashChain: String? { get set }
     var syncHash: String? { get set }
     var needsSync: Bool { get set }
+    var lackedToken: String? { get set }
 }
 
 extension NoteRecord: ChainedRecord {
@@ -54,6 +55,27 @@ extension ChainedRecord {
     /// conflict is unsent as well: `NoteRepository.isUnsent`.
     var isMarkedUnsent: Bool { needsSync || (syncHash == nil && syncedAt == nil) }
 
+    /// Whether it's only unsent because the account lacks it as it is. Nobody here has changed that, so to the
+    /// rules of a pull it's an item in step. A note in a conflict is changed all the same.
+    var isOnlyLacked: Bool { lackedToken != nil && lackedToken == contentHash }
+
+    /// However each was written.
+    func hasSameChain(as other: Self) -> Bool {
+        func decoded(_ chain: String?) -> [String]? { chain.flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) } }
+        return hashChain == other.hashChain || decoded(hashChain) == decoded(other.hashChain)
+    }
+
+    /// For a backup, which isn't to have a mark that says nothing any more.
+    var markedLackedToken: String? { needsSync && (isOnlyLacked || (self as? NoteRecord)?.onlyBinned == true) ? lackedToken : nil }
+
+    /// Have it go up as it is, as the account lacks that. `hasChange`: something else is unsent than that, and
+    /// `isBinning`, no more than that the note was put in the bin, which a deletion may take along too.
+    mutating func isLacked(as token: String, over accepted: String?, hasChange: Bool, isBinning: Bool = false) {
+        let before = isBinning ? lackedToken ?? (isMarkedUnsent ? syncHash : nil) : nil
+        lackedToken = hasChange ? before : token
+        (contentHash, syncHash, needsSync) = (token, accepted, true)
+    }
+
     /// The last token of the item that a server accepted. With nothing marked as unsent
     /// that's its own, conflict or not, and `syncHash` can be out of date.
     func acceptedToken(key: SymmetricKey?, in db: Database) throws -> String? {
@@ -81,6 +103,7 @@ extension ChainedRecord {
         hashChain = try Self.encoded(revision.hashChain)
         syncHash = accepted
         needsSync = true
+        lackedToken = nil
     }
 
     static func encoded(_ chain: [String]) throws -> String {

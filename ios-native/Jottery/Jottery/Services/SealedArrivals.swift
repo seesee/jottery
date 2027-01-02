@@ -15,6 +15,8 @@ struct SealedEffects: Sendable {
     var hasMoreToPush = false
     var pushed = 0
     var pulled = 0
+    /// Refusals of a push that there was no room to record.
+    var unrecorded = 0
 
     mutating func merge(_ other: SealedEffects) {
         changes.merge(other.changes)
@@ -24,6 +26,7 @@ struct SealedEffects: Sendable {
         hasMoreToPush = hasMoreToPush || other.hasMoreToPush
         pushed += other.pushed
         pulled += other.pulled
+        unrecorded += other.unrecorded
     }
 }
 
@@ -37,6 +40,10 @@ struct SealedArrivals {
     let db: Database
     /// They answer a push, which was refused for them.
     var isAnswer = false
+    /// Items from before are still being held against what the account has.
+    var isJoining = false
+    /// Files that this sync has sent.
+    var sentFiles: Set<String> = []
     var effects = SealedEffects()
 
     var key: SymmetricKey { items.key }
@@ -58,8 +65,14 @@ struct SealedArrivals {
         let own = try held.map { (id: $0.versionKey, contentHash: try items.token(of: $0) as String?) }
         switch Chain.resolveVersion(held: own, pulled: (body.versionKey, body.contentHash)) {
         case .ignore:
-            guard let held, !held.sent else { return }
-            try Self.markSent(held.versionKey, in: db)
+            guard let held else { return }
+            // One from a backup can have got another number there
+            if held.version != body.version {
+                try db.execute(
+                    sql: "UPDATE note_versions SET version = ? WHERE version_key = ?", arguments: [body.version, held.versionKey]
+                )
+            }
+            if !held.sent { try Self.markSent(held.versionKey, in: db) }
         case .storeAndRename:
             if let held { try rename(held) }
             fallthrough
@@ -121,7 +134,8 @@ struct SealedArrivals {
     private mutating func takeSearch(_ body: SealedBody, over same: SavedSearchRepository.SavedSearchRecord? = nil) throws {
         guard case .search(let theirs) = body else { return }
         let arrived = try items.search(from: theirs, at: now)
-        if let same, BodyComparison(key: key).difference(from: same, to: arrived) == .none { return }
+        if let same, !same.isMarkedUnsent, BodyComparison(key: key).difference(from: same, to: arrived) == .none, same.hasSameChain(as: arrived),
+           Date(iso8601: same.modifiedAt) == Date(iso8601: arrived.modifiedAt) { return }
         try arrived.save(db)
         try DeletionRecord.deleteOne(db, key: ["kind": SavedSearchRepository.SavedSearchRecord.kind, "id": theirs.id])
         effects.pulled += 1
@@ -153,7 +167,8 @@ struct SealedArrivals {
             if isAnswer { effects.hasMoreToPush = true }
             return false
         }
-        (pushed.contentHash, pushed.syncHash, pushed.needsSync) = (own, token, true)
+        let (hasChange, isBinning) = if case .live(_, _, let unsent, let onlyBinned, _) = local { (unsent, onlyBinned) } else { (true, false) }
+        pushed.isLacked(as: own, over: token, hasChange: hasChange, isBinning: isBinning)
         try pushed.update(db)
         effects.hasMoreToPush = true
         return true
@@ -235,8 +250,8 @@ extension SealedItems {
             let token = try held.ownToken(keys: keys)
             let note = held as? NoteRecord
             return .live(
-                token: token, chain: Chain.repair(held.chainItem(token: token)), unsent: isUnsent,
-                onlyBinned: note?.onlyBinned == true && !isWaiting, deletedElsewhere: note?.deletedElsewhere == true
+                token: token, chain: Chain.repair(held.chainItem(token: token)),
+                unsent: isUnsent && (isWaiting || !held.isOnlyLacked), onlyBinned: note?.onlyBinned == true && !isWaiting, deletedElsewhere: note?.deletedElsewhere == true
             )
         }
         guard let deletion else { return .none }

@@ -67,18 +67,19 @@ struct ChangeVault: Sendable {
                 deleted: false, deletedAt: nil, version: 3, needsSync: start == .unsent
             )
         }
+        // Before there is anything to make ready for it: that it does so is for SealedJoinItemsTests
+        if joined { try join() }
         try write { db in
             try note.insert(db)
             for search in searches { try search.insert(db) }
         }
         if joined {
-            try join()
             for table in ["notes", "saved_searches"] { try set("extra = ?", [try Self.sealed(Self.extra)], on: table) }
         }
     }
 
     func join() throws {
-        try sync.join(syncKey: Self.syncKey, generation: 1, keyId: SyncKeys(syncKey: Self.syncKey).keyId, key: key)
+        try sync.join(syncKey: Self.syncKey, generation: 1, keyId: SyncKeys(syncKey: Self.syncKey).keyId, keyUpdatedAt: nil, key: key)
     }
 
     private static func record(_ start: Start) throws -> NoteRecord {
@@ -222,6 +223,9 @@ struct ChangeVault: Sendable {
         .legacyToken(kind: "search", id: searchId, date: modifiedAt)
     static let syncKey = Data(repeating: 9, count: 32)
     static let syncKeys = try! SyncKeys(syncKey: syncKey)
+    /// Of a later copy of the account.
+    static let otherSyncKey = Data(repeating: 5, count: 32)
+    static let otherKeyId = try! SyncKeys(syncKey: otherSyncKey).keyId
 
     // MARK: - A Conflict
 
@@ -309,7 +313,7 @@ extension Change {
             var edit = NoteEditorFields(note: try $0.note())
             edit.content = "waited"
             #expect(try $0.notes.saveWaitingEdit(
-                edit, baseHash: "own", heldAt: "2026-01-04T00:00:00.000Z", historyOnly: false, key: key))
+                edit, baseHash: "own", heldAt: "2026-01-04T00:00:00.000Z", historyOnly: false, key: key) == .inNote)
         },
         Change(
             name: "an old version restored",
@@ -425,7 +429,7 @@ extension Change {
             let same = NoteEditorFields(note: try $0.note())
             #expect(try $0.notes.saveWaitingEdit(
                 same, baseHash: "own", heldAt: "2026-01-04T00:00:00.000Z",
-                historyOnly: false, key: key))
+                historyOnly: false, key: key) == .inNote)
         },
         Change(
             name: "text and files, left as they were", versions: [kept("pre-replace")], setUp: { try $0.addFile() }

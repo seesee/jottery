@@ -59,6 +59,25 @@ struct ConflictRepository: Sendable {
         return data.flatMap { try? opened($0, key: key) }
     }
 
+    /// The same, but one that can't be read is given as far as it's known, with a side that can't be read:
+    /// the note waits for the user all the same, who can only keep this side.
+    static func shown(noteId: String, key: SymmetricKey, in db: Database) throws -> ConflictInfo? {
+        try NoteSyncRecord.fetchOne(db, sql: """
+            SELECT * FROM note_sync_metadata WHERE note_id = ? AND conflict_data IS NOT NULL
+            """, arguments: [noteId]).map { shown($0, key: key) }
+    }
+
+    private static func shown(_ row: NoteSyncRecord, key: SymmetricKey) -> ConflictInfo {
+        if let data = row.conflictData, let conflict = try? opened(data, key: key) { return conflict }
+        Log.debug("[Sync] The conflict stored for note \(row.noteId) can't be read")
+        return ConflictInfo(
+            id: row.noteId, localContent: "", localTags: [], localModifiedAt: row.syncedAt, localAttachments: [],
+            serverContent: "", serverTags: [], serverModifiedAt: row.syncedAt, serverEncryptedContent: "",
+            serverEncryptedTags: [], serverVersion: row.serverVersion, serverAttachments: [], serverPinned: false,
+            serverShowPreview: nil, serverContentHash: row.syncHash.nonEmpty, localUnreadable: true, serverUnreadable: true
+        )
+    }
+
     /// Whether the note waits for the user, even if the conflict can't be read.
     static func isWaiting(noteId: String, in db: Database) throws -> Bool {
         try Bool.fetchOne(db, sql: """
@@ -74,18 +93,12 @@ struct ConflictRepository: Sendable {
     }
 
     /// Every stored conflict with its note as it is now, in the order they were
-    /// found. One that can't be read is left out, and left where it is.
+    /// found, and as `shown` gives it.
     func waiting(key: SymmetricKey) throws -> [(conflict: ConflictInfo, note: NoteRecord)] {
         try db.dbPool.read { db in
             let rows = try NoteSyncRecord.filter(Column("conflict_data") != nil).order(Column.rowID).fetchAll(db)
             return try rows.compactMap { row in
-                guard let data = row.conflictData, let note = try NoteRecord.fetchOne(db, key: row.noteId) else { return nil }
-                do {
-                    return (try Self.opened(data, key: key), note)
-                } catch {
-                    Log.debug("[Sync] The conflict stored for note \(row.noteId) can't be read: \(error)")
-                    return nil
-                }
+                try NoteRecord.fetchOne(db, key: row.noteId).map { (Self.shown(row, key: key), $0) }
             }
         }
     }

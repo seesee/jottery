@@ -292,28 +292,28 @@ The clients treat the server as untrusted for the content of notes, but not for 
 - **Keep access after a password change.** Changing the password re-wraps the master key but doesn't replace it, so anyone who already has the master key, or an old wrapped copy and the old password, can still read notes encrypted afterwards.
 - **Read the account password.** The server receives it at every sign-in, which is why it must differ from the notes password (see [Wrapped Key Security](#wrapped-key-security)).
 
-### Sealed Sync (Not Switched On)
+### Sealed Sync
 
-The clients and the server contain a second way to sync that closes several of the limits above. **It isn't switched on, so it protects nobody yet**: no released client uses it, of the clients only web and the TUI can join a sealed account, and a server lets no account in unless its operator sets `SEALED_SYNC`. Until then the list above is what holds. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#two-ways-to-sync) explains the two ways.
+From 1.9.0 the clients and the server have a second way to sync that closes several of the limits above. **It is off by default**: a server lets no account in unless its operator sets `SEALED_SYNC`, and it protects only an account that uses it. For every other account the list above is what holds. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#two-ways-to-sync) explains the two ways.
 
-**What it will protect, for an account that uses it:**
+**What it protects, for an account that uses it:**
 
 - **Everything in a note is encrypted as one item**: text, tags, dates, flags, colour, language, and the names and types of its files. So are versions and saved searches. The server can no longer read or change any of these by themselves.
 - **An item is bound to what it is.** Its kind, id and revision are authenticated with it, and a file's id with the file. An item or file that was changed, or passed off as another, doesn't open, and the client keeps its own copy and records that it couldn't verify the server's.
 - **Only a deletion made by one of the account's devices deletes.** It is sealed like everything else.
 - **The server doesn't choose the salt** of the wrapped key. That is random, and the user id and the key's generation are authenticated with it.
-- **The key for the server's copy is separate** from the key of each device's own vault, so that it can be replaced without re-encrypting the devices. The web client and the TUI can do that, where a server allows it; iOS can't yet.
+- **The key for the server's copy is separate** from the key of each device's own vault, so that it can be replaced without re-encrypting the devices. Web, iOS and the TUI can do that, where a server allows it.
 
-So a server won't be able to make a device show, send or delete anything that no device of the account made. A device that was lost or stolen while it was in the account is still one of its devices: what it seals is genuine.
+So a server can't make a device show, send or delete anything that no device of the account made. A device that was lost or stolen while it was in the account is still one of its devices: what it seals is genuine.
 
 #### What a Server Can Do That No Client Can See
 
-Sealing proves who made an item, not that it is the latest one, or that it is all there is. A malicious or compromised server will still be able to:
+Sealing proves who made an item, not that it is the latest one, or that it is all there is. A malicious or compromised server can still:
 
 - **Withhold.** It can leave out a change, a file or everything, and the device believes that it is up to date. Clients pull everything again every 30 days, which finds what was left out, but not if the server leaves it out then too.
 - **Stay behind.** It can serve only states that it once had. A device recognises a state as older, and sends its own again, only if that state is among the note's last 50 changes. Anything older it takes for the newest, as a new device or one that was away for long does with any old state. An edit that hasn't been sent isn't replaced. Otherwise:
   - **An old text** replaces the one on the device, whose own goes into the note's history. If the note had already changed 50 times by the old state, nothing looks wrong to the device, and that version stays on it alone.
-  - **An old deletion** of a note that was brought back, and has changed 50 times since, deletes it again. iOS puts it in the bin. So does the TUI, which asks first if there are 10 or more within 24 hours. Web uses the bin if the note had changed fewer than 50 times when it was deleted, or if many are deleted at once. If not, it removes the note for good, with its history. Web is planned to use the bin here too, before anyone can join.
+  - **An old deletion** of a note that was brought back, and has changed 50 times since, deletes it again. Web and iOS put it in the bin. So does the TUI, which asks first if there are 10 or more within 24 hours.
 - **Say that it took what it threw away.** The device marks the item as sent. A note that the server still has in an older state is sent again after the next full pull, if that state is among the note's last 50 changes. If not, the device takes the older state, as above. A new note is sent again only when it is changed, and a version only when the device finds that the server has lost a state of its note. Until then the only copy is on that device.
 - **Serve devices differently.** Each sees something consistent. They find out only if one of them gets a state that the other made.
 - **Delete everything.** The devices keep what they hold. What only the server had is lost.
@@ -324,7 +324,7 @@ Sealing proves who made an item, not that it is the latest one, or that it is al
 These limits stay as they are:
 
 - **The account password.** The server still receives it at every sign-in, so it must differ from the notes password.
-- **An old password.** Changing the notes password doesn't change the sync key. Whoever kept an old wrapped key, the server included, and knows the old password can still read everything, later notes too. Only a new sync key ends that, which the web client and the TUI can make, where a server allows it.
+- **An old password.** Changing the notes password doesn't change the sync key. Whoever kept an old wrapped key, the server included, and knows the old password can still read everything, later notes too. Only a new sync key ends that, which web, iOS and the TUI can make, where a server allows it.
 - **A weak notes password.** The server holds the wrapped key, so it can guess at the password as often as it likes, without anybody noticing.
 - **The web client's code** comes from the server, so a web user has to trust it.
 - **A device's own vault** can be opened by someone who has the device's storage from before a password change, and the old password.

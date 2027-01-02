@@ -117,7 +117,7 @@ extension SealedSync {
             if hasServerTakenAny { try holdAccused(in: db) }
             // First, as nothing says it again once the items that name the files are marked as taken
             try noteMissing(answer.missingBlobs, namedBy: answer.results.compactMap { queue.isSent($0.key) }, in: db)
-            var arrivals = SealedArrivals(items: items, joining: store.joining, now: store.now, db: db, isAnswer: true)
+            var arrivals = self.arrivals(in: db, isAnswer: true)
 
             for result in answer.results {
                 guard let sent = queue.isSent(result.key) else { continue }
@@ -133,7 +133,7 @@ extension SealedSync {
                 case .rejected(nil):
                     if isAgain {
                         lost.append(result.key)
-                        try record(result.key, rev: "", .noHead, in: db)
+                        if try !record(result.key, rev: "", .noHead, in: db) { arrivals.effects.unrecorded += 1 }
                     } else {
                         headless.append(sent.step)
                     }
@@ -159,7 +159,9 @@ extension SealedSync {
                 guard asked == token else { continue }
                 // It has the note, by its own word, and passes over its versions all the same
                 lost += versions
-                for version in versions { try record(version, of: id, rev: "", .noHead, in: db) }
+                for version in versions where try !record(version, of: id, rev: "", .noHead, in: db) {
+                    arrivals.effects.unrecorded += 1
+                }
             }
             effects = arrivals.effects
         }
@@ -209,14 +211,20 @@ extension SealedSync {
             try store.write { db in
                 guard try cleanToken(of: id, in: db) == token else { return }
                 guard let found else {
-                    try db.execute(sql: "UPDATE notes SET needs_sync = 1, sync_hash = NULL WHERE id = ?", arguments: [id])
+                    try db.execute(
+                        sql: """
+                            UPDATE notes SET needs_sync = 1, sync_hash = NULL, content_hash = ?, lacked_token = ?, lost_token = ?
+                            WHERE id = ?
+                            """,
+                        arguments: [token, token, token, id]
+                    )
                     try db.execute(sql: "UPDATE note_versions SET sent = 0 WHERE note_id = ?", arguments: [id])
                     effects.hasMoreToPush = true
                     return
                 }
                 switch open(found) {
                 case .opened(let body):
-                    var arrivals = SealedArrivals(items: items, joining: store.joining, now: store.now, db: db)
+                    var arrivals = self.arrivals(in: db)
                     try arrivals.apply(kind: NoteRecord.kind, id: id, body)
                     effects = arrivals.effects
                     // It may have come after the versions were passed over, so they get another try
@@ -257,7 +265,7 @@ extension SealedSync {
         default: false
         }
         if isContradiction {
-            try record(sent.key, rev: item.rev, .contradiction, in: arrivals.db)
+            if try !record(sent.key, rev: item.rev, .contradiction, in: arrivals.db) { arrivals.effects.unrecorded += 1 }
             return false
         }
         var version: VersionBody?
@@ -336,7 +344,7 @@ extension SealedArrivals {
             // As it went up. Worked out again, it could lack what the server took before this
             try note.accept(token: token, chain: sent.state.chain, at: now)
         } else if note.isMarkedUnsent {
-            (note.syncHash, note.syncedAt, note.needsSync) = (sent.token, now, true)
+            (note.syncHash, note.syncedAt, note.needsSync, note.lackedToken) = (sent.token, now, true, nil)
             // Another device's deletion may take it along only if that is all that was done to it since
             note.onlyBinned = pushed.map { BodyComparison(key: key).difference(from: $0, to: note) == .binned } ?? false
         } else {
@@ -354,9 +362,9 @@ extension SealedArrivals {
         if token == sent.token {
             search.syncHash = token
             search.hashChain = try NoteRecord.encoded(sent.state.chain)
-            (search.contentHash, search.syncedAt, search.needsSync) = (token, now, false)
+            (search.contentHash, search.syncedAt, search.needsSync, search.lackedToken) = (token, now, false, nil)
         } else if search.isMarkedUnsent {
-            (search.syncHash, search.syncedAt, search.needsSync) = (sent.token, now, true)
+            (search.syncHash, search.syncedAt, search.needsSync, search.lackedToken) = (sent.token, now, true, nil)
         } else {
             return
         }

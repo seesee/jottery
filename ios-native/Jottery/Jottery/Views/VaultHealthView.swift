@@ -8,9 +8,14 @@ struct VaultHealthView: View {
     @State private var work: Task<Void, Never>?
     @State private var noteToDelete: VaultHealthReport.UnreadableNote?
 
+    /// What isn't in step with the synced account, which no scan has to look for.
+    private var sealed: SealedHealth? { appState.account.health() }
+
     var body: some View {
         Form {
             statusSection
+
+            if let sealed { SealedHealthSections(health: sealed) }
 
             if let report = model.report {
                 if !report.unreadableNotes.isEmpty {
@@ -53,9 +58,12 @@ struct VaultHealthView: View {
             if model.isScanning {
                 progressRow(L.healthScanning)
             } else if let report = model.report {
-                if report.isHealthy {
-                    Label(L.healthAllGood, systemImage: "checkmark.seal.fill")
-                        .foregroundStyle(.green)
+                if report.isHealthy, let sealed, sealed.isEmpty {
+                    // Too early to say while the server's copy of something is still to be replaced
+                    if !sealed.isReplacing {
+                        Label(L.healthAllGood, systemImage: "checkmark.seal.fill")
+                            .foregroundStyle(.green)
+                    }
                 } else {
                     Label(L.healthProblemsFound, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)

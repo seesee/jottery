@@ -260,11 +260,12 @@ actor SyncClient {
     }
 
     /// Delete every note the account has on the server. Devices keep their
-    /// copies. The password goes with it, as for deleting the account.
-    func deleteServerNotes(sessionId: String, currentPassword: String) async throws {
+    /// copies. The password goes with it, as for deleting the account. A sealed
+    /// account ends above `atLeastGeneration`, the highest this device has seen.
+    func deleteServerNotes(sessionId: String, currentPassword: String, atLeastGeneration: Int? = nil) async throws {
         var request = try sessionRequest("user/notes", "DELETE", sessionId)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(DeleteAccountRequest(currentPassword: currentPassword))
+        request.httpBody = try JSONEncoder().encode(DeleteAccountRequest(currentPassword: currentPassword, atLeastGeneration: atLeastGeneration))
 
         let (data, response) = try await session.data(for: request)
         try validateResponse(response, data: data)

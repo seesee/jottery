@@ -10,6 +10,8 @@ import Testing
 struct SealedStateMigrationTests {
 
     private static let lastBefore = "ios_w3_settings_2"
+    /// The last step of v1.3.1, of v1.6.2, and of sealed sync's own first one.
+    private static let earlierVersions = ["ios_007_add_envelope", lastBefore, "ios_010_sealed_sync"]
     private static let allTables = [
         "notes", "note_versions", "saved_searches", "note_deletions", "note_sync_metadata", "attachments",
         "settings", "sync_metadata", "encryption_metadata",
@@ -23,11 +25,11 @@ struct SealedStateMigrationTests {
     }
 
     /// A vault as the released app leaves it, made by its own migrations.
-    private func previousVault(at path: String, _ fill: (Database) throws -> Void) throws {
+    private func previousVault(at path: String, upTo last: String = lastBefore, _ fill: (Database) throws -> Void) throws {
         var config = Configuration()
         config.foreignKeysEnabled = true
         let pool = try DatabasePool(path: path, configuration: config)
-        try DatabaseManager.migrator.migrate(pool, upTo: Self.lastBefore)
+        try DatabaseManager.migrator.migrate(pool, upTo: last)
         try pool.write(fill)
         try pool.close()
     }
@@ -142,6 +144,80 @@ struct SealedStateMigrationTests {
         let unsent = try notes.filter { try repo.isUnsent($0) }.map(\.id)
         #expect(Set(unsent) == ["edited", "never-synced", "binned-here", "deleted-elsewhere-edited", "in-conflict"])
         #expect(try syncRepo.getMetadata()?.pullCursor == "cursor")
+    }
+
+    // MARK: - From every earlier version
+
+    private func tables(_ db: Database) throws -> [String] {
+        try String.fetchAll(db, sql: """
+            SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'grdb_migrations' ORDER BY name
+            """)
+    }
+
+    /// Something of its own in every column of every table: what none of the app's code reads is kept too.
+    private func fillAll(_ db: Database) throws {
+        // First what others refer to
+        for table in try tables(db).sorted(by: { a, b in a == "notes" && b != "notes" }) {
+            let columns = try db.columns(in: table)
+            func values(_ row: Int) -> [any DatabaseValueConvertible] {
+                columns.enumerated().map { index, column in
+                    switch column.type.uppercased() {
+                    case "INTEGER": column.name == "id" ? 1 : column.name.contains("deleted") ? 0 : index + row
+                    case "BLOB": Data([UInt8(index), UInt8(row)])
+                    default: column.name == "id" || column.name.hasSuffix("_id") ? "id-\(row)" : "\(table) \(column.name) \(row)"
+                    }
+                }
+            }
+            let isOneRow = columns.contains { $0.name == "id" && $0.type.uppercased() == "INTEGER" }
+            let names = columns.map { "\"\($0.name)\"" }.joined(separator: ", ")
+            for row in isOneRow ? 1...1 : 1...3 {
+                try db.execute(
+                    sql: "INSERT OR REPLACE INTO \(table) (\(names)) VALUES (\(columns.map { _ in "?" }.joined(separator: ", ")))",
+                    arguments: StatementArguments(values(row))
+                )
+            }
+        }
+    }
+
+    @Test(arguments: earlierVersions) func everyRowOfEveryTableSurvives(from version: String) throws {
+        let path = try databasePath()
+        var before: [String: [Row]] = [:]
+        try previousVault(at: path, upTo: version) { db in
+            try fillAll(db)
+            for table in try tables(db) { before[table] = try Row.fetchAll(db, sql: "SELECT * FROM \(table) ORDER BY rowid") }
+        }
+        #expect(before.count >= 9 && before.values.allSatisfy { !$0.isEmpty })
+        #expect((before["sealed_sync"] != nil) == (version == "ios_010_sealed_sync"))
+
+        let db = try DatabaseManager(path: path)
+
+        try db.dbPool.read { db in
+            for (table, rows) in before {
+                let names = try #require(rows.first).columnNames.map { "\"\($0)\"" }.joined(separator: ", ")
+                #expect(try Row.fetchAll(db, sql: "SELECT \(names) FROM \(table) ORDER BY rowid") == rows, "\(table)")
+            }
+            // Nothing is on its way: a device that was joined has joined to the end
+            #expect(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sealed_sync WHERE coalesce(joining, owed_key, key_mark) IS NOT NULL") == 0)
+            for table in ["notes", "saved_searches"] {
+                #expect(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM \(table) WHERE is_brought = 0") == 3)
+            }
+            for table in ["sealed_move", "sealed_move_items"] {
+                #expect(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM \(table)") == 0)
+            }
+        }
+    }
+
+    /// Joined before there was a record of the generations seen: what it's in is one.
+    @Test func aDeviceThatHadJoinedHasSeenItsOwnGeneration() throws {
+        let path = try databasePath()
+        try previousVault(at: path, upTo: "ios_010_sealed_sync") { db in
+            try db.execute(sql: """
+                UPDATE sync_metadata SET user_id = 'user';
+                INSERT INTO sealed_sync (id, sync_key, generation, key_id) VALUES (1, 'key', 7, 'id');
+                """)
+        }
+        let repo = SyncRepository(db: try DatabaseManager(path: path))
+        #expect(try repo.seenGeneration(userId: "user") == 7 && repo.seenGeneration(userId: "another") == 0)
     }
 
     @Test func aVaultWithNoServerMigrates() throws {

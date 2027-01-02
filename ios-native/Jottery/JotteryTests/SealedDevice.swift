@@ -11,6 +11,8 @@ final class TestClock: Sendable {
     private let time = OSAllocatedUnfairLock(initialState: Date(iso8601: "2026-06-01T12:00:00.000Z")!)
 
     var now: Date { time.withLock { $0 } }
+    /// For those who live with dates that the app makes, rather than the test.
+    func set(_ now: Date) { time.withLock { $0 = now } }
     func pass(days: Double) { time.withLock { $0 += days * 24 * 60 * 60 } }
 }
 
@@ -24,6 +26,9 @@ struct SealedDevice: Sendable {
             var passes: @Sendable (SealedSurroundings.Moment) throws -> Void = { _ in }
             var typing: @Sendable () async -> Void = {}
             var told: [SyncChanges] = []
+            /// How long a move has waited, each time. It doesn't take any.
+            var waits: [TimeInterval] = []
+            var whileWaiting: @Sendable () async -> Void = {}
         }
         let state = OSAllocatedUnfairLock(initialState: State())
 
@@ -44,6 +49,7 @@ struct SealedDevice: Sendable {
     let service: SyncService
     /// To a real server, if there is one, and then `server` has nothing.
     private let live: URLSessionConfiguration?
+    var configuration: URLSessionConfiguration { live ?? server.configuration }
 
     private var key: SymmetricKey { Self.key }
     var items: SealedItems { SealedItems(key: Self.key, keys: ChangeVault.syncKeys) }
@@ -57,7 +63,10 @@ struct SealedDevice: Sendable {
             .appendingPathComponent("jottery-sealed-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let db = try TestFolder.database(in: dir)
-        self.init(on: server, as: account ?? server.account(), over: db, clock: TestClock(), live: live)
+        let account = account ?? server.account()
+        // The service is of one connection, so this comes before it
+        try SyncRepository(db: db).beginAccount(userId: account.userId)
+        self.init(on: server, as: account, over: db, clock: TestClock(), live: live)
         if joined { try join() }
     }
 
@@ -81,6 +90,12 @@ struct SealedDevice: Sendable {
             key: Self.key,
             surroundings: SealedSurroundings(
                 configuration: configuration, now: { clock.now },
+                wait: { seconds in
+                    await around.state.withLock { state in
+                        state.waits.append(seconds)
+                        return state.whileWaiting
+                    }()
+                },
                 passes: { moment in try around.state.withLock { $0.passes }(moment) },
                 saveUnsavedText: { await around.state.withLock { $0.typing }() }
             )
@@ -96,7 +111,7 @@ struct SealedDevice: Sendable {
     func join(generation: Int? = nil) throws {
         try sync.join(
             syncKey: ChangeVault.syncKey, generation: generation ?? account.generation, keyId: ChangeVault.syncKeys.keyId,
-            key: key
+            keyUpdatedAt: nil, key: key
         )
     }
 
@@ -242,6 +257,49 @@ struct SealedDevice: Sendable {
         case .deletion: "deleted"
         default: nil
         }
+    }
+}
+
+// MARK: - With the vault's lock of now
+
+extension EncryptionRepository {
+    /// A vault of the tests that has none gets one, which no password opens. `key` is the vault's.
+    func lock(of key: SymmetricKey = SealedDevice.key) throws -> EncryptionMetadata {
+        if let stored = try get() { return stored }
+        let blank = try EncryptionMetadata.blank(of: key)
+        try store(blank)
+        return blank
+    }
+}
+
+extension EncryptionMetadata {
+    /// Of a vault with this key, which no password opens.
+    static func blank(of key: SymmetricKey, salt: String = "") throws -> EncryptionMetadata {
+        EncryptionMetadata(
+            salt: salt, iterations: 0, createdAt: "2026-01-01T00:00:00.000Z", algorithm: "AES-256-GCM",
+            verification: try CryptoService.serializeEncryptedJSON(CryptoService.encryptText(verificationPlaintext, key: key))
+        )
+    }
+}
+
+extension SyncRepository {
+    func join(syncKey: Data, generation: Int, keyId: String, keyUpdatedAt: String?, key: SymmetricKey) throws {
+        try join(
+            syncKey: syncKey, generation: generation, keyId: keyId, keyUpdatedAt: keyUpdatedAt, key: key,
+            lock: EncryptionRepository(db: db).lock(of: key)
+        )
+        // As if it had joined long ago. SealedJoinTests is about the way there
+        try db.dbPool.write(Self.endJoining)
+    }
+}
+
+extension SealedVaultService {
+    func putFirstKey(password: String) async throws -> FirstKey {
+        try await putFirstKey(password: password, lock: EncryptionRepository(db: db).lock())
+    }
+
+    func rewrapSyncKey(password: String, over condition: SealedClient.KeyCondition) async throws -> KeySending {
+        try await rewrapSyncKey(password: password, lock: EncryptionRepository(db: db).lock(), over: condition)
     }
 }
 

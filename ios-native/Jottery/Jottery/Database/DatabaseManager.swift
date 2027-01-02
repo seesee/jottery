@@ -358,8 +358,97 @@ final class DatabaseManager: Sendable {
         }
 
         migrator.registerMigration("ios_010_sealed_sync", migrate: addSealedSyncState)
+        migrator.registerMigration("ios_011_sealed_vault", migrate: addSealedVaultState)
 
         return migrator
+    }
+
+    /// Room for the vault's key, for joining and for a move
+    /// (docs/superpowers/plans/2026-12-30-sealed-sync-4-moving.md).
+    private static func addSealedVaultState(_ db: Database) throws {
+        // `unrecorded`: how many items a pull found that can't be verified and have no row of their own.
+        // `key_updated_at`: when the server last had the wrapped key written, as it said itself.
+        // `owed_*`: the wrapped key that the server is still to get, and the time it is to go over.
+        // `made_keys`: digests of the last wrapped keys that this device made, by which it knows them.
+        // `key_mark`: why the server's wrapped key doesn't open with this vault's password (`KeyMark`).
+        // `joining`: 'pull' while what was here before is held against what the account has, then null.
+        // `is_brought`: whether the pull of that joining has brought the item.
+        // `lacked_token`: the token of a state that is only unsent because the account lacks it.
+        // `lost_token`: the same, if the account had it before. It says so for as long as the two are equal.
+        // `twofold_token`: that of a conflict's other side, if this device had another state under it, or one on top of that. It
+        // outlives the conflict, which a joining ends and raises again, and goes on being true of that token.
+        // `server_key_seen`: a digest of the last wrapped key on a server of version 1 that opened with this vault's
+        // password. Null if that was before this column was there.
+        // `account_notes`: what the person has answered about the account, and what is said of its password
+        // (`AccountNotes`). Like the rest of its row it belongs to one connection.
+        try db.execute(sql: """
+            ALTER TABLE sealed_sync ADD COLUMN unrecorded INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE sealed_sync ADD COLUMN key_updated_at TEXT;
+            ALTER TABLE sealed_sync ADD COLUMN owed_key TEXT;
+            ALTER TABLE sealed_sync ADD COLUMN owed_over TEXT;
+            ALTER TABLE sealed_sync ADD COLUMN made_keys TEXT;
+            ALTER TABLE sealed_sync ADD COLUMN key_mark TEXT;
+            ALTER TABLE sealed_sync ADD COLUMN joining TEXT;
+            ALTER TABLE notes ADD COLUMN is_brought INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE saved_searches ADD COLUMN is_brought INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE notes ADD COLUMN lacked_token TEXT;
+            ALTER TABLE saved_searches ADD COLUMN lacked_token TEXT;
+            ALTER TABLE notes ADD COLUMN lost_token TEXT;
+            ALTER TABLE notes ADD COLUMN twofold_token TEXT;
+            ALTER TABLE sync_metadata ADD COLUMN server_key_seen TEXT;
+            ALTER TABLE sync_metadata ADD COLUMN account_notes TEXT;
+            """)
+
+        // `sealed_accounts` outlives the connection to an account: it's what gives away a server that was
+        // put back. `sealed_move` is a key that was made here, encrypted like the notes, and what became
+        // of it isn't known yet: an account's first key, or that of a move, with how far it has got.
+        // Its `owed_key` is the same as above, for a password that was changed meanwhile, and its
+        // `key_updated_at` the time of the last wrapped key on the server that this device had seen to open.
+        // `commit_sent`: the server was told to switch to it, and nothing has shown yet that it hasn't.
+        // `sealed_move_items` says of everything in the account what became of it (`MoveItem`). Its `about` has
+        // a title, so it's encrypted like the notes.
+        try db.execute(sql: """
+            CREATE TABLE sealed_accounts (
+                user_id TEXT PRIMARY KEY,
+                generation INTEGER NOT NULL DEFAULT 0,
+                has_joined INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO sealed_accounts (user_id, generation, has_joined)
+                SELECT user_id, generation, 1 FROM sync_metadata, sealed_sync WHERE user_id IS NOT NULL AND user_id != '';
+            CREATE TABLE sealed_move (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                purpose TEXT NOT NULL,
+                pending_key TEXT NOT NULL,
+                key_id TEXT NOT NULL,
+                generation INTEGER NOT NULL,
+                made_keys TEXT,
+                owed_key TEXT,
+                move_id TEXT,
+                cursor TEXT,
+                key_updated_at TEXT,
+                commit_sent INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE sealed_move_items (
+                kind TEXT NOT NULL,
+                id TEXT NOT NULL,
+                state TEXT NOT NULL,
+                reason TEXT,
+                field TEXT,
+                rev TEXT,
+                size INTEGER,
+                note_id TEXT,
+                gone INTEGER NOT NULL DEFAULT 0,
+                entry TEXT,
+                has_earlier INTEGER NOT NULL DEFAULT 0,
+                can_copy INTEGER NOT NULL DEFAULT 0,
+                about TEXT,
+                copied_to TEXT,
+                copied_from TEXT,
+                copied_as TEXT,
+                lacks_files TEXT,
+                PRIMARY KEY (kind, id)
+            );
+            """)
     }
 
     /// Room for what sealed sync keeps (docs/superpowers/plans/2026-12-30-sealed-sync-3-clients.md).

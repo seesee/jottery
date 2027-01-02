@@ -4,7 +4,7 @@ import Foundation
 // Between what this device stores, encrypted under the vault's key, and the sealed items
 // that version 2 of the sync protocol sends. Nothing here reads or writes the database.
 //
-// Nothing calls this until sealed sync is switched on
+// Runs only for accounts of a server with `SEALED_SYNC`
 // (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
 
 /// Anything synced, as the server has it (docs/sync-protocol.md, "Items"). Of a pulled one,
@@ -219,8 +219,8 @@ struct SealedItems: Sendable {
 
     /// The only place that works out what the server is told about an item, all of it from
     /// the body.
-    private func seal(
-        _ body: SealedBody, kind: BodyItem.Kind, id: String, _ nonce: AES.GCM.Nonce?
+    func seal(
+        _ body: SealedBody, kind: BodyItem.Kind, id: String, _ nonce: AES.GCM.Nonce? = nil
     ) throws -> OutgoingItem {
         do {
             let token: String
@@ -409,7 +409,7 @@ struct SealedItems: Sendable {
     /// By its bytes: `CryptoService.decryptText` drops a byte order mark.
     private func text(_ stored: String) throws -> String { try Self.text(stored, key: key) }
 
-    private static func text(_ stored: String, key: SymmetricKey) throws -> String {
+    static func text(_ stored: String, key: SymmetricKey) throws -> String {
         let bytes = try CryptoService.decrypt(CryptoService.parseEncryptedJSON(stored), key: key)
         let text = String(decoding: bytes, as: UTF8.self)
         guard text.utf8.elementsEqual(bytes) else { throw CryptoError.invalidUTF8 }

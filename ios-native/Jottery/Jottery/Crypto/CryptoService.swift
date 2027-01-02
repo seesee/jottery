@@ -1,6 +1,7 @@
 import CryptoKit
 import CommonCrypto
 import Foundation
+import os
 
 /// Encrypted data wire format — JSON: {"ciphertext":"<base64>","iv":"<base64>"}
 /// Base64 of ciphertext includes the GCM auth tag (last 16 bytes).
@@ -45,6 +46,10 @@ enum CryptoService {
     /// PBKDF2 with the count exactly as given, for a caller that has already
     /// refused a bad one. Everything else wants `deriveKey`.
     static func pbkdf2(password: String, salt: Data, iterations: UInt32) throws -> SymmetricKey {
+        #if DEBUG
+        let isQuick = quickPasswords.withLock { $0.contains(password) }
+        let iterations = isQuick ? 1 + iterations % 97 : iterations
+        #endif
         let passwordData = Array(password.utf8)
         // An array, as an empty `Data` may have no address to pass
         let saltData = Array(salt)
@@ -66,6 +71,11 @@ enum CryptoService {
         guard status == kCCSuccess else { throw CryptoError.keyDerivationFailed }
         return SymmetricKey(data: derivedKey)
     }
+
+    #if DEBUG
+    /// Passwords of tests that make keys by the thousand. A release hasn't got this.
+    static let quickPasswords = OSAllocatedUnfairLock(initialState: Set<String>())
+    #endif
 
     // MARK: - Envelope Encryption
 

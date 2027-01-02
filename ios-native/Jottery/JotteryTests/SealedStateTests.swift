@@ -10,7 +10,7 @@ import Testing
 @MainActor
 struct SealedStateTests {
 
-    private let password = "notes-password-correct-horse"
+    private let password = MadeUp.password
     private let syncKey = Data((0..<32).map { UInt8($0 ^ 0xA5) })
     private var keyId: String { get throws { try SyncKeys(syncKey: syncKey).keyId } }
 
@@ -22,8 +22,11 @@ struct SealedStateTests {
 
     private func key(_ state: AppState) throws -> SymmetricKey { try #require(state.keyManager.masterKey) }
 
-    private func join(_ state: AppState) throws {
-        try #require(state.syncRepo).join(syncKey: syncKey, generation: 3, keyId: keyId, key: key(state))
+    private func join(_ state: AppState, generation: Int = 3) throws {
+        if try state.syncRepo?.getMetadata()?.userId == nil { try state.syncRepo?.beginAccount(userId: MadeUp.userId) }
+        try #require(state.syncRepo).join(
+            syncKey: syncKey, generation: generation, keyId: keyId, keyUpdatedAt: nil, key: key(state)
+        )
     }
 
     /// Synchronous, so GRDB's blocking `write` is used rather than its async overload.
@@ -46,6 +49,35 @@ struct SealedStateTests {
             try db.execute(sql: "UPDATE note_versions SET sent = 1")
             try db.execute(sql: "UPDATE notes SET hash_chain = '[\"a\"]', sync_hash = 'a' WHERE id = ?", arguments: [noteId])
         }
+    }
+
+    // MARK: - What can't be verified
+
+    /// A server can make up as much of it as it likes.
+    @Test func onlySoManyRecordsAreKeptAndTheRestIsCounted() async throws {
+        let state = try await makeVault()
+        let repo = try #require(state.syncRepo)
+        try join(state)
+        func record(_ id: Int, rev: String = "rev") throws -> Bool {
+            var isKept = false
+            try write(state) {
+                isKept = try SyncRepository.recordUnverified(kind: "note", id: "\(id)", rev: rev, reason: "sealed", in: $0)
+            }
+            return isKept
+        }
+        for id in 1...1_000 { #expect(try record(id)) }
+        for id in 1_001...1_005 { #expect(try !record(id)) }
+        // One that is there already is brought up to date
+        #expect(try record(7, rev: "later"))
+        #expect(try repo.unverifiedItems().count == 1_000)
+        #expect(try repo.unverifiedItems().first { $0.id == "7" }?.rev == "later")
+        try write(state) { try SyncRepository.countUnrecorded(5, in: $0) }
+        #expect(try repo.sealedState()?.unrecorded == 5)
+
+        // Everything comes again
+        try write(state) { try SyncRepository.beginFullPull(in: $0) }
+        #expect(try repo.unverifiedItems().isEmpty && repo.sealedState()?.unrecorded == 0)
+        #expect(try record(1_001))
     }
 
     // MARK: - Joining and leaving
@@ -74,10 +106,10 @@ struct SealedStateTests {
         let repo = try #require(state.syncRepo)
 
         #expect(throws: SealedDataError.unsupportedKey) {
-            try repo.join(syncKey: Data(repeating: 1, count: 16), generation: 1, keyId: "x", key: key(state))
+            try repo.join(syncKey: Data(repeating: 1, count: 16), generation: 1, keyId: "x", keyUpdatedAt: nil, key: key(state))
         }
         #expect(throws: SealedDataError.unsupportedKey) {
-            try repo.join(syncKey: syncKey, generation: 1, keyId: "another", key: key(state))
+            try repo.join(syncKey: syncKey, generation: 1, keyId: "another", keyUpdatedAt: nil, key: key(state))
         }
         #expect(try !repo.isJoined())
     }
@@ -89,10 +121,10 @@ struct SealedStateTests {
         try join(state)
         try fillSealedState(state, noteId: note.id)
 
-        try join(state)
+        try join(state, generation: 4)
 
         let repo = try #require(state.syncRepo)
-        #expect(try repo.sealedState() == SealedSyncState(generation: 3, keyId: keyId, cursor: nil, lastFullPull: nil))
+        #expect(try repo.sealedState() == SealedSyncState(generation: 4, keyId: keyId, cursor: nil, lastFullPull: nil))
         #expect(try repo.unverifiedItems().isEmpty)
         #expect(try repo.heldBackItems().isEmpty)
     }
@@ -125,6 +157,8 @@ struct SealedStateTests {
 
         try mark()
         try join(state)
+        #expect(try uploaded() == [1, 2, 0], "joined already")
+        try join(state, generation: 4)
         #expect(try uploaded() == [0, 0, 0], "joining again")
 
         try mark()
@@ -325,9 +359,9 @@ struct SealedStateTests {
         let state = try await makeVault()
         try join(state)
 
-        try await state.changePassword(currentPassword: password, newPassword: "another-password-entirely-9")
+        try await state.changePassword(currentPassword: password, newPassword: MadeUp.nextPassword)
         state.lock()
-        try await state.unlock(password: "another-password-entirely-9")
+        try await state.unlock(password: MadeUp.nextPassword)
 
         #expect(try state.syncRepo?.syncKey(key: key(state)) == syncKey)
     }
@@ -676,7 +710,8 @@ struct SealedStateTests {
 
         // Not possible today, but what's there would be under a key that's gone
         let fresh = try TestVaults.makeState()
-        try fresh.syncRepo?.join(syncKey: syncKey, generation: 1, keyId: keyId, key: SymmetricKey(size: .bits256))
+        try fresh.syncRepo?.join(syncKey: syncKey, generation: 1, keyId: keyId, keyUpdatedAt: nil, key: SymmetricKey(size: .bits256))
+        try TestVaults.execute(fresh, "DELETE FROM encryption_metadata", [])
         let outcome = try VaultFromBackup.restore(from: url, password: password, into: #require(fresh.db))
         #expect(outcome.result.notes == 1)
         #expect(try fresh.syncRepo?.isJoined() == false)
@@ -818,7 +853,7 @@ struct SealedStateTests {
         let items = try batches(of: backup(state), key: key(state))
 
         #expect(Set(items.keys) == ["notes", "versions", "saved_searches"])
-        let new: Set = ["extra", "onlyBinned", "deletedElsewhere", "deletionHeld", "serverHash", "sent"]
+        let new: Set = ["extra", "onlyBinned", "deletedElsewhere", "deletionHeld", "serverHash", "sent", "lackedToken"]
         for item in items.values.joined() { #expect(new.isDisjoint(with: item.keys)) }
         let search = try #require(items["saved_searches"]?.first)
         #expect(Set(["contentHash", "parentHash", "hashChain"]).isDisjoint(with: search.keys))

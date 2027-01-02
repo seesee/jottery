@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import os
 import Testing
 
@@ -122,6 +123,51 @@ import Testing
         #expect(await device.service.sealedOutcome == nil)
     }
 
+    /// When the server gets to a push that the app gave up waiting for.
+    enum Arrival: CaseIterable, Sendable { case never, beforeTheNext, afterTheNext }
+
+    /// Nobody waits for the question about the vault, and the sync of version 1 goes on as ever.
+    @MainActor
+    @Test("While sealed sync is off, a server too slow to answer costs no text and leaves nothing behind", arguments: Arrival.allCases)
+    func aSlowServerWithSealedSyncOff(_ arrival: Arrival) async throws {
+        let app = try await AccountApp(.toUpgrade { _ in })
+        let (device, late) = (app.device, OSAllocatedUnfairLock(initialState: FakeSealedServer.Request?.none))
+        device.server.change { $0.isSealedSyncOn = false }
+        func syncs() async throws {
+            try? await device.service.sync()
+            #expect(await !app.account.followUp(password: MadeUp.Quick.password))
+            #expect(app.account.need == .nothing && app.account.topCard == nil && app.account.settingsCards.isEmpty)
+        }
+        func sealedRows() throws -> [String: [Row]] {
+            try TestVaults.everyRow(device.db).filter { $0.key.contains("sealed") || $0.key.contains("pending") || $0.key.contains("move") }
+        }
+        let rows = try sealedRows()
+        let id = try device.note("first")
+        try await syncs()
+
+        try device.edit(id, "second")
+        device.server.change { $0.before = { request in
+            if request.name == "v1/sync/push" { late.withLock { $0 = request } }
+            return .failure(.timedOut)
+        } }
+        try await syncs()
+        device.server.change { $0.before = { _ in nil } }
+        let held = try #require(late.withLock { $0 })
+
+        try device.edit(id, "third")
+        if arrival == .beforeTheNext { device.server.carryOut(held) }
+        try await syncs()
+        if arrival == .afterTheNext { device.server.carryOut(held) }
+        try await syncs()
+
+        #expect(try device.text(id) == "third")
+        let other = try device.anotherBefore()
+        try await other.service.sync()
+        #expect(try other.text(id) == "third")
+        #expect(try rows.isEmpty == false && sealedRows() == rows)
+        #expect(app.requests.filter { $0.contains(" v2/") }.allSatisfy { $0 == "GET v2/vault" })
+    }
+
     /// A sync that waits in the middle of a page until the gate opens.
     private func midway(_ device: SealedDevice) async throws -> (gate: AsyncGate, sync: Task<Void, Never>) {
         try device.plant(UUID().uuidString.lowercased(), "theirs", chain: [SyncKeys.newToken()])
@@ -172,7 +218,7 @@ import Testing
         try await state.createVault(password: "notes-password-correct-horse")
         let (syncRepo, key) = (try #require(state.syncRepo), try #require(state.keyManager.masterKey))
         try syncRepo.beginAccount(userId: "someone")
-        try syncRepo.join(syncKey: ChangeVault.syncKey, generation: 1, keyId: ChangeVault.syncKeys.keyId, key: key)
+        try syncRepo.join(syncKey: ChangeVault.syncKey, generation: 1, keyId: ChangeVault.syncKeys.keyId, keyUpdatedAt: nil, key: key)
         state.settings.syncEnabled = true
         let client = SyncClient(endpoint: account.endpoint, apiKey: account.apiKey, configuration: server.configuration)
         state.syncClient = client
@@ -181,9 +227,9 @@ import Testing
         await state.checkAccountKeyAfterBiometricUnlock()
         #expect(!state.needsNotesPasswordForAccountKey)
         // Still to be done, once there is a way
-        #expect(await !EnvelopeService.changePasswordServer(
-            syncRepo: syncRepo, syncClient: client, newPassword: "another-password-altogether", masterKeyData: Data(count: 32)
-        ))
+        #expect(try await EnvelopeService.waitingKey(
+            syncRepo: syncRepo, newPassword: MadeUp.nextPassword, masterKeyData: Data(count: 32)
+        ) == nil)
         try syncRepo.savePendingWrappedKey("from before")
         try await EnvelopeService.flushPendingWrappedKey(syncClient: client, syncRepo: syncRepo)
         #expect(try syncRepo.getMetadata()?.pendingWrappedKey == "from before")

@@ -7,7 +7,7 @@ A lightweight, self-hosted sync server for Jottery that stores encrypted note da
 - **End-to-end encryption**: Server stores only encrypted payloads
 - **SQLite backend**: Simple, portable database
 - **RESTful API**: Standard HTTP/JSON interface
-- **Conflict resolution**: each note carries a hash chain, so an edit made on top of the server's copy wins and true conflicts are detected; timestamps decide only when one side has no hash, and between two copies of a note's first text
+- **Conflict resolution**: each note carries a hash chain, so an edit made on top of the server's copy wins and true conflicts are detected; timestamps decide only when one side has no hash, between two copies of a note's first text, and when a first text has another hash but exactly the same time, which counts as the same save
 - **Multi-user, multi-device**: accounts need an admin's approval, and each device gets its own API key
 - **Attachment support**: Store encrypted file attachments
 - **Inbox**: a separate, submit-only token lets scripts drop notes into an account
@@ -140,8 +140,8 @@ authors. The inbox is in [docs/INBOX-API.md](../docs/INBOX-API.md). Every error 
 the shape `{ "error": "message" }`, sometimes with a `code`.
 
 This section covers what those leave out: signing in to the dashboard, and the
-admin routes. It also lists the routes of sealed sync, which no released client
-uses yet.
+admin routes. It also lists the routes of [sealed sync](#sealed-sync), which is off
+by default.
 
 ### Register User Account
 
@@ -253,9 +253,21 @@ To add another device without the password, `POST /api/v1/auth/clone-device` wit
 
 ### Sealed Sync
 
-The second version of the sync protocol, under `/api/v2`. Everything synced is a sealed item that the server stores and can't read, and an account moves over in one switch. [docs/sync-protocol.md](../docs/sync-protocol.md#version-2-not-yet-in-use) describes the fields, limits and refusals.
+The second version of the sync protocol, under `/api/v2`. Everything synced is a sealed item that the server stores and can't read, and an account moves over in one switch. [docs/sync-protocol.md](../docs/sync-protocol.md#version-2-sealed-sync) describes the fields, limits and refusals.
 
-**Don't turn it on yet.** `SEALED_SYNC` is `false` by default, and then no account can move: a first key and the start of a move get 403 with `code: "sealed_sync_off"`. No released client can use version 2, every other client of an account that has moved is refused, and there is [no way back](#going-back-to-a-version-before-sealed-sync) for it. The setting is there for developing the clients, on a server without real notes. Turning it off again leaves accounts that have moved working, but they can't replace their key, or take a new one after their notes were deleted from the server.
+`SEALED_SYNC` is `false` by default, and then no account can move: a first key and the start of a move get 403 with `code: "sealed_sync_off"`. Every account syncs as before, from any version of the apps.
+
+**Leave it off in 1.9.0.** While an account moves, a request that reaches the server very late can put an older text of a note back. It is rare, and will be mended in a later release. Nothing of the kind happens while sealed sync is off.
+
+**Leave it off until every device of every account is on 1.9.0 or later.** Those are the first apps that can use it. Before you turn it on:
+
+- **It is for the whole server.** The apps then offer each user the upgrade. One device does it for the account, and the others then join with the notes password. An account that has nothing on the server yet starts on sealed sync without being asked.
+- **Older apps are refused** by an account that has moved, and don't sync until they are updated.
+- **There is no way back** for an account that has moved, other than [restoring a backup from before](#going-back-to-a-version-before-sealed-sync), which loses everything synced since.
+- **Back up first**: the database here, and a backup in each user's app.
+- **Leave room for a second copy** of every account's data: it is there twice during the move and for [30 days after](#old-copies-after-a-move).
+
+**Turning it off again** moves nobody back. Accounts that have moved go on syncing, but can't replace their key. If their notes are deleted from the server, they can't sync again until it is back on. A move that was interrupted can't go on until then either.
 
 All of these take a device's API key:
 

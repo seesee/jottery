@@ -208,7 +208,7 @@ struct MainView: View {
     /// Whether the system's bar runs down the side of the screen (iPhone Duo).
     @State private var hasVerticalBar = false
     /// An alert from here would take the canvas off the screen, and can wait for it.
-    private var canAlert: Bool { appState.openDrawing == nil }
+    private var canAlert: Bool { appState.openDrawing == nil && appState.account.dialogue == nil }
 
     var body: some View {
         @Bindable var state = appState
@@ -239,6 +239,7 @@ struct MainView: View {
             appState.keyManager.recordActivity()
         }
         .sheet(item: $state.presentedSheet) { AppSheetView(sheet: $0) }
+        .accountDialogues(isHere: appState.presentedSheet == nil)
         .drawingCover()
         .overlay {
             ToastView()

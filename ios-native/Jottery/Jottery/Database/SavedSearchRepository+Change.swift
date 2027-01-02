@@ -19,6 +19,8 @@ extension SavedSearchRepository {
             let item = try before.chainItem(key: key, in: db)
             try after.revise(to: Chain.extend(item, with: SyncKeys.newToken()), accepted: item.acceptedToken)
         }
+        // Not joined, no hash moves that would tell
+        after.lackedToken = nil
         after.modifiedAt = now
         after.version = before.version.oneMoreOrMost
         after.needsSync = true

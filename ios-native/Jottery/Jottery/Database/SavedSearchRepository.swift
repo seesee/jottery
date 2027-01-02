@@ -29,6 +29,8 @@ struct SavedSearchRepository: Sendable {
         var hashChain: String?
         var syncHash: String?
         var extra: String?
+        /// As on a note.
+        var lackedToken: String?
 
         enum CodingKeys: String, CodingKey {
             case id
@@ -47,6 +49,7 @@ struct SavedSearchRepository: Sendable {
             case hashChain = "hash_chain"
             case syncHash = "sync_hash"
             case extra
+            case lackedToken = "lacked_token"
         }
     }
 
@@ -168,12 +171,13 @@ struct SavedSearchRepository: Sendable {
 
     // MARK: - Sync Helpers
 
-    /// Mark a saved search as synced after successful push.
-    func markSynced(id: String, syncedAt: String) throws {
+    /// Mark a saved search as synced after successful push, unless it has changed or been deleted since it was read for that.
+    func markSynced(_ sent: SavedSearchRecord, syncedAt: String) throws {
         try db.dbPool.write { db in
             try db.execute(sql: """
-                UPDATE saved_searches SET needs_sync = 0, synced_at = ? WHERE id = ?
-            """, arguments: [syncedAt, id])
+                UPDATE saved_searches SET needs_sync = 0, synced_at = ?
+                WHERE id = ? AND version = ? AND modified_at = ? AND deleted = ? AND display_order = ? AND name = ? AND query = ?
+            """, arguments: [syncedAt, sent.id, sent.version, sent.modifiedAt, sent.deleted, sent.displayOrder, sent.name, sent.query])
         }
     }
 

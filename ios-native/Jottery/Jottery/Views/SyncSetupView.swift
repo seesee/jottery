@@ -240,6 +240,13 @@ struct SyncSetupView: View {
     /// account's key differs and the user is being asked whether to merge
     /// (`mergeAndJoin` / `declineMerge` take it from there).
     private func join(_ device: NewDevice, notesPassword: String) async throws -> Bool {
+        if try await wayIn(device, notesPassword: notesPassword) != .masterKey {
+            try save(device)
+            // The joining is the first sync, and says on the note list how far it is
+            appState.setupSync(apiKey: device.apiKey)
+            appState.seeToAccount(password: notesPassword) { _ in }
+            return true
+        }
         if case .differs(let accountKey) = try await checkAccountKeyBeforeJoining(
             device, notesPassword: notesPassword
         ) {
@@ -254,6 +261,13 @@ struct SyncSetupView: View {
     /// Save the new device's credentials and turn sync on, and publish this
     /// vault's key if the account has none.
     private func completeJoin(_ device: NewDevice, notesPassword: String) async throws {
+        try save(device)
+        registeredApiKey = device.apiKey
+
+        await publishAccountKey(deviceClient: device.client, notesPassword: notesPassword)
+    }
+
+    private func save(_ device: NewDevice) throws {
         try KeychainService.storeAPIKey(device.apiKey)
         try appState.settingsRepo?.updateSync(enabled: true, endpoint: device.endpoint)
 
@@ -262,9 +276,19 @@ struct SyncSetupView: View {
 
         appState.settings.syncEnabled = true
         appState.settings.syncEndpoint = device.endpoint
-        registeredApiKey = device.apiKey
+    }
 
-        await publishAccountKey(deviceClient: device.client, notesPassword: notesPassword)
+    /// Of a sealed account, this vault's key is nobody else's business. If its key doesn't open, the device is revoked
+    /// again, and nothing has changed.
+    private func wayIn(_ device: NewDevice, notesPassword: String) async throws -> WayIn {
+        do {
+            return try await WayIn.find(
+                SealedClient(endpoint: device.endpoint, apiKey: device.apiKey), userId: device.userId, notesPassword: notesPassword
+            )
+        } catch {
+            try? await device.client.revokeThisDevice()
+            throw error is SealedDataError ? SyncSetupError.accountKeyUnreadable : error
+        }
     }
 
     /// The user chose to merge: re-encrypt this vault onto the account's key

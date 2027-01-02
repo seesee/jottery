@@ -15,6 +15,9 @@ struct SealedSyncState: Codable, FetchableRecord, Equatable, Sendable {
     let lastFullPull: String?
     /// A pull from the beginning is under way, and goes on from `cursor`.
     var isPullingAll = false
+    /// How many items pulls have found since the last one from the beginning that can't be verified and
+    /// weren't recorded, as there were too many.
+    var unrecorded = 0
 
     enum CodingKeys: String, CodingKey {
         case generation
@@ -22,6 +25,7 @@ struct SealedSyncState: Codable, FetchableRecord, Equatable, Sendable {
         case cursor
         case lastFullPull = "last_full_pull"
         case isPullingAll = "is_pulling_all"
+        case unrecorded
     }
 }
 
@@ -31,7 +35,7 @@ struct SealedJoining: Equatable, Sendable {
     let generation: Int
     let keyId: String
     /// The stored sync key, which is encrypted anew at each joining.
-    fileprivate let mark: String
+    let mark: String
 }
 
 /// Something deleted for good. Today's sync removes the row once the server has
@@ -121,7 +125,7 @@ extension SyncRepository {
 
     static func sealedState(in db: Database) throws -> SealedSyncState? {
         try SealedSyncState.fetchOne(
-            db, sql: "SELECT generation, key_id, cursor, last_full_pull, is_pulling_all FROM sealed_sync"
+            db, sql: "SELECT generation, key_id, cursor, last_full_pull, is_pulling_all, unrecorded FROM sealed_sync"
         )
     }
 
@@ -151,20 +155,60 @@ extension SyncRepository {
     }
 
     /// Hold `syncKey`, encrypted under the vault's `key`. Whatever an earlier key
-    /// or generation left is cleared first. Throws `SyncIsRunning` while a sync of version 1 is, as
-    /// what its server answers would be taken for the sealed account's.
-    func join(syncKey: Data, generation: Int, keyId: String, key: SymmetricKey) throws {
-        guard try SyncKeys(syncKey: syncKey).keyId == keyId else { throw SealedDataError.unsupportedKey }
+    /// or generation left is cleared first, a pending key too: this one is it, or it leads nowhere any
+    /// more. `keyUpdatedAt` is the time of the wrapped key that `syncKey` was in: without it, a change of the
+    /// password before the first sync goes over whatever the server has. Throws `SyncIsRunning` while a sync
+    /// of version 1 is, as what its server answers would be taken for the sealed account's.
+    ///
+    /// `lock` is the vault's that gave `key`: with another by now, this throws `VaultLockChanged`. If `syncKey`
+    /// is the pending key, what the server is owed of it is still owed after this. What it was owed of any
+    /// other, that of the account until now too, is dropped. `mark` is for a key that opened with
+    /// another password than this vault's: that one stays the server's, and nothing is owed.
+    ///
+    /// A device that has joined with this key at this generation already stays as it is, with what is owed.
+    /// Only if it can't read its copy of the key does it get that again.
+    ///
+    /// What is here from before is made ready in the same step, and the next sync goes on with it by itself
+    /// (SyncRepository+Joining.swift). With `connection`, this throws `SealedSyncStop.left` if that one is over:
+    /// `syncKey` is then another account's.
+    func join(
+        syncKey: Data, generation: Int, keyId: String, keyUpdatedAt: String?, key: SymmetricKey,
+        lock: EncryptionMetadata, mark: KeyMark? = nil, on connection: Int? = nil
+    ) throws {
+        let keys = try SyncKeys(syncKey: syncKey)
+        guard keys.keyId == keyId else { throw SealedDataError.unsupportedKey }
         let stored = try CryptoService.serializeEncryptedJSON(CryptoService.encrypt(syncKey, key: key))
         let turns = db.syncTurns
         try db.dbPool.write { db in
             guard !turns.isVersion1Running else { throw SyncIsRunning() }
+            guard connection == nil || connection == turns.connection else { throw SealedSyncStop.left }
+            try Self.requireLock(lock, of: key, in: db)
+            if let joined = try Self.joining(in: db), joined.generation == generation, joined.keyId == keyId {
+                guard (try? Self.syncKey(key: key, in: db)) != syncKey else { return }
+                return try db.execute(
+                    sql: "UPDATE sealed_sync SET sync_key = ?, key_updated_at = ?, key_mark = ?",
+                    arguments: [stored, keyUpdatedAt, mark?.rawValue]
+                )
+            }
+            // If it's the pending key, this device knows the wrapped ones that it made of it
+            let pending = try Row.fetchOne(
+                db, sql: "SELECT generation, made_keys, owed_key, key_updated_at FROM sealed_move WHERE key_id = ?",
+                arguments: [keyId]
+            )
+            // One is wrapped for its generation
+            let owed: String? = if mark == nil, let pending, pending["generation"] == generation { pending["owed_key"] } else { nil }
+            let over: String? = owed.map { _ in pending?["key_updated_at"] ?? OwedKey.overNoOthers }
             try Self.leave(in: db)
             try Self.forgetUploads(in: db)
-            try db.execute(
-                sql: "INSERT INTO sealed_sync (id, sync_key, generation, key_id) VALUES (1, ?, ?, ?)",
-                arguments: [stored, generation, keyId]
-            )
+            try db.execute(sql: """
+                INSERT INTO sealed_sync
+                    (id, sync_key, generation, key_id, key_updated_at, made_keys, owed_key, owed_over, key_mark, joining)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, 'pull')
+                """, arguments: [
+                    stored, generation, keyId, keyUpdatedAt, pending?["made_keys"] as String?, owed, over, mark?.rawValue,
+                ])
+            try Self.prepareItems(keys: keys, key: key, in: db)
+            try Self.hasSeen(generation, isJoined: true, in: db)
         }
     }
 
@@ -194,7 +238,8 @@ extension SyncRepository {
 
     /// Forget the key and everything that was true of one account on one server,
     /// as part of `db`'s transaction. Notes, versions and searches stay, with
-    /// their hashes and chains, and so do conflicts and unsent deletions.
+    /// their hashes and chains, and so do conflicts and unsent deletions. So does the highest generation
+    /// seen, for the day this device comes back.
     static func leave(in db: Database) throws {
         // Not for an account that never joined, which goes on as it always has
         if try isJoined(in: db) { try forgetUploads(in: db) }
@@ -203,6 +248,11 @@ extension SyncRepository {
             DELETE FROM sealed_unverified;
             DELETE FROM sealed_held_back;
             DELETE FROM sealed_lost_uploads;
+            DELETE FROM sealed_move;
+            DELETE FROM sealed_move_items;
+            UPDATE notes SET is_brought = 0 WHERE is_brought != 0;
+            UPDATE notes SET lost_token = NULL WHERE lost_token IS NOT NULL;
+            UPDATE saved_searches SET is_brought = 0 WHERE is_brought != 0;
             UPDATE note_deletions SET sent = 0 WHERE sent = 1;
             UPDATE note_versions SET sent = 0 WHERE sent = 1;
             """)
@@ -227,7 +277,7 @@ extension SyncRepository {
     /// Everything comes again, so what still doesn't open is found again.
     static func beginFullPull(in db: Database) throws {
         try db.execute(sql: """
-            UPDATE sealed_sync SET cursor = NULL, is_pulling_all = 1;
+            UPDATE sealed_sync SET cursor = NULL, is_pulling_all = 1, unrecorded = 0;
             DELETE FROM sealed_unverified WHERE is_replaced = 0 AND NOT \(isAboutPush);
             """)
     }
@@ -245,12 +295,43 @@ extension SyncRepository {
         try db.dbPool.read { try UnverifiedItem.order(Column.rowID).fetchAll($0) }
     }
 
+    /// Version 1's sync has met a copy on the server that can't be read, and kept the one here. Everything of that
+    /// goes as the device joins, or disconnects.
+    func recordUnreadable(kind: String, id: String) throws {
+        _ = try db.dbPool.write { try Self.recordUnverified(kind: kind, id: id, rev: "", reason: "unreadable", in: $0) }
+    }
+
+    /// What version 1's sync has set aside is good again: what the server has can be read, or is this device's own, or gone.
+    func clearUnreadable(kind: String, ids: [String]) throws {
+        let recorded = Set(try unverifiedItems().filter { $0.kind == kind }.map(\.id)).intersection(ids)
+        guard !recorded.isEmpty else { return }
+        try db.dbPool.write { db in
+            for id in recorded { try Self.clearUnverified(kind: kind, id: id, in: db) }
+        }
+    }
+
+    /// The server chooses how many there are, so there's an end to it.
+    static let maxUnverified = 1_000
+
+    /// Returns false if there are too many to keep another.
+    @discardableResult
     static func recordUnverified(
         kind: String, id: String, noteId: String? = nil, rev: String, reason: String, in db: Database
-    ) throws {
+    ) throws -> Bool {
+        let hasRoom = try Bool.fetchOne(db, sql: """
+            SELECT (SELECT COUNT(*) FROM sealed_unverified) < ?
+                OR EXISTS (SELECT 1 FROM sealed_unverified WHERE kind = ? AND id = ?)
+            """, arguments: [maxUnverified, kind, id]) == true
+        guard hasRoom else { return false }
         // The user's choice was about that very copy
         let isReplaced = try replacedRev(kind: kind, id: id, in: db) == rev
         try UnverifiedItem(kind: kind, id: id, rev: rev, reason: reason, isReplaced: isReplaced, noteId: noteId).save(db)
+        return true
+    }
+
+    /// A pull has found that many for which there was no room.
+    static func countUnrecorded(_ count: Int, in db: Database) throws {
+        try db.execute(sql: "UPDATE sealed_sync SET unrecorded = unrecorded + ?", arguments: [count])
     }
 
     /// What went wrong with a push. It stays until nothing of that is unsent, or the server gives an
@@ -286,11 +367,12 @@ extension SyncRepository {
     /// Have the next sync put this device's copy of a note or a search over the server's, which
     /// doesn't open. It goes up as a change, and says that it follows the bad one, or the server
     /// would refuse it. Returns false, having done nothing, if the server's copy isn't known, or
-    /// there's none here, or one that waits in a conflict.
+    /// there's none here, or one that waits in a conflict, or this device is still joining.
     func replaceWithOwn(_ item: UnverifiedItem, key: SymmetricKey) throws -> Bool {
         guard !item.rev.isEmpty else { return false }
         return try db.dbPool.write { db in
-            guard try Self.isJoined(in: db) else { return false }
+            // While joining, whether this device's copy is any good for that isn't known yet
+            guard try Self.isJoined(in: db), try !Self.isComparing(in: db) else { return false }
             let hasOwn = switch item.kind {
             case NoteRecord.kind:
                 try !ConflictRepository.isWaiting(noteId: item.id, in: db)

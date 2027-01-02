@@ -662,7 +662,7 @@ fn end_joining(app: &mut App, result: JoinResult, is_own: bool) {
         Need::Password { why, .. } => why,
         _ => PasswordFor::Replaced,
     };
-    let need = app.db.as_ref().and_then(|db| need_after(db.connection(), why, &result, true));
+    let need = need_after(why, &result, true);
     let over = match &result {
         JoinResult::Joined { .. } if is_own => Some("password.fixed"),
         JoinResult::Joined { has_other_password: true, .. } => Some("join.done_differs"),
@@ -672,8 +672,8 @@ fn end_joining(app: &mut App, result: JoinResult, is_own: bool) {
     };
     if let Some(need) = need {
         let was_emptied = matches!(app.account.need, Need::Emptied { .. });
-        // Nothing was done if it's another sync that runs, or the server couldn't be asked
-        let is_unchanged = matches!(result, JoinResult::SyncIsRunning) || was_emptied && matches!(result, JoinResult::Stopped { is_in: false, is_in_now: false, .. });
+        // Nothing was done if the server couldn't be asked
+        let is_unchanged = was_emptied && matches!(result, JoinResult::Stopped { is_in: false, is_in_now: false, .. });
         if !is_unchanged {
             app.account.need = need;
         }

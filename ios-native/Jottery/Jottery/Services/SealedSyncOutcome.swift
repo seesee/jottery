@@ -47,6 +47,18 @@ enum SealedSyncStop: Error, Equatable, Sendable {
 }
 
 extension SealedSyncStop {
+    /// What an account that isn't as this device joined it is to a sync. That of one that is as it was makes no sense.
+    init(_ situation: SealedJoinRules.Situation) {
+        self = switch situation {
+        case .oldServer: .oldServer
+        case .lowerGeneration: .lowerGeneration
+        case .needsUpgrade: .needsUpgrade
+        case .serverEmpty, .newAccount: .serverEmpty
+        case .committed, .needsKey: .needsKey
+        case .current: .unreadableReply
+        }
+    }
+
     /// Nil for an error that isn't known, which is a fault of this client's.
     init?(_ error: any Error) {
         if let stop = error as? SealedSyncStop {
@@ -55,7 +67,7 @@ extension SealedSyncStop {
         }
         guard let error = error as? SealedSyncError else { return nil }
         self = switch error {
-        case .vaultChanged, .keyChanged: .moving
+        case .vaultChanged, .keyChanged, .moveInProgress, .moveLost, .copyChanged, .copyIncomplete: .moving
         case .storageQuotaExceeded: .overQuota
         case .sealedSyncOff: .switchedOff
         case .oldServer: .oldServer
@@ -123,6 +135,9 @@ struct SealedSyncOutcome: Sendable {
     /// part of it couldn't be done, that is told here too.
     var stop: SealedSyncStop?
     var failure: (any Error)?
+    /// What became of a wrapped key that the server was owed for a change of the notes password. If it
+    /// couldn't be sent, it still is.
+    var keySending = SealedVaultService.KeySending.nothingOwed
     /// Whether everything that the server had was pulled, whatever became of the rest.
     var hasPulled = false
     /// How long the server asked to be left alone, though `stop` may name something else.
@@ -139,6 +154,8 @@ struct SealedSyncOutcome: Sendable {
     /// Everything that is known not to be in step, from earlier syncs too.
     var unverified: [UnverifiedItem] = []
     var heldBack: [HeldBackItem] = []
+    /// How many more there are than `unverified` has: only so many are kept.
+    var unrecorded = 0
     /// Entries of a page that were no items, and had no name to be recorded under.
     var nameless = 0
     /// By note: the files that neither this device nor the server has.

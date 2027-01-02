@@ -21,7 +21,9 @@ extension SealedArrivals {
             return try end(conflict, over: note, local, remote)
         }
 
-        switch PullRules.decide(local: local, remote: remote) {
+        let decided = PullRules.decide(local: local, remote: remote, isJoining: isJoining)
+        let isSame = try isSameNote(note, body, decided, conflict, remote)
+        switch isSame ? .take : decided {
         case .report: return
         case .ignore:
             guard note == nil else { return }
@@ -33,23 +35,33 @@ extension SealedArrivals {
             let arrived = try items.note(from: theirs, held: note, at: now)
             if let note {
                 // Every push comes back like this. Anything else under the token that is held is
-                // taken, or two devices could differ for ever
-                if local.token == remote.token, isAsHeld(note, arrived) { return }
-                try keepOtherSide(of: conflict, over: note, remote)
+                // taken, or two devices could differ for ever. The chain too: version 1 left the same hash with
+                // different ones, and the next edit on each device would carry that on
+                if local.token == remote.token, !note.isMarkedUnsent, isAsHeld(note, arrived), note.hasSameChain(as: arrived),
+                   Date(iso8601: note.modifiedAt) == Date(iso8601: arrived.modifiedAt) { return }
+                try keepOtherSide(of: conflict, over: note, chain: remote.chain, arrived)
                 try keepUnlessKnown(note, local, over: arrived, remote)
             }
             try arrived.save(db)
             try ConflictRepository.remove(noteId: id, in: db)
             try SyncRepository.cancelDeletion(id: id, in: db)
+            if isSame, let note { try sendsTheRest(of: note, local, remote) }
             effects.pulled += 1
             changed(id, endsConflict: isWaiting)
         case .push:
+            if let note, let conflict, hasMovedOn(from: conflict, remote) {
+                switch body {
+                case .note(let theirs):
+                    return try ask(about: note, local, theirs, remote, instead: conflict, ancestor: ancestor)
+                case .deletion(let theirs): return try ask(about: note, theirs, remote, instead: conflict)
+                case .version, .search: return
+                }
+            }
             // What is chosen in a conflict goes up on top of the side that it was with
-            guard !isWaiting, var note else { return }
-            guard try push(note, local, over: remote) else { return }
-            note = try NoteRecord.fetchOne(db, key: id) ?? note
-            note.onlyBinned = false
-            try note.update(db)
+            guard !isWaiting, let note, try push(note, local, over: remote) else { return }
+            if !isJoining, let had = note.isMarkedUnsent ? note.syncHash?.nonEmpty : local.token {
+                try db.execute(sql: "UPDATE notes SET lost_token = ? WHERE id = ? AND lacked_token = ?", arguments: [had, id, had])
+            }
             try markVersionsUnsent(of: id)
         case .conflict:
             guard let note, case .note(let theirs) = body else { return }
@@ -68,19 +80,47 @@ extension SealedArrivals {
             try markVersionsUnsent(of: id)
         case .delete:
             guard let note else { return }
-            if fate(of: note, local, remote) == .lost { effects.lostByServer.insert(id) }
+            if fate(of: note, local, remote) == .lost { try nameAsLost(note) }
             try bin(note, remote)
         case .resendDeletion: try resend(deletion, local, over: remote)
         }
     }
 
-    private mutating func changed(_ id: String, endsConflict: Bool = false) {
+    /// Whether the person would be asked to choose between two that differ in nothing but dates and chain
+    /// (`PullRules.isSameNote`): two devices can have made the same of a note, as with the copies that each makes of
+    /// one in a move.
+    private func isSameNote(
+        _ note: NoteRecord?, _ body: SealedBody, _ action: PullAction, _ conflict: ConflictInfo?, _ remote: RemoteItem
+    ) throws -> Bool {
+        let isToAsk = action == .conflict || action == .push && conflict.map { hasMovedOn(from: $0, remote) } == true
+        guard isToAsk, let note, case .note(let theirs) = body, let own = try? items.body(of: note) else { return false }
+        // As this device would send it
+        return PullRules.isSameNote(own, try items.body(of: items.note(from: theirs, held: note, at: now)))
+    }
+
+    /// The note isn't pushed then, and only whoever pushes one is told what the server lacks of it. It can have removed a
+    /// file that it had, if nothing there named it while the note waited in a conflict. So all go up again, and none is
+    /// removed here before. So do the steps of its history that the server lost with the note.
+    private mutating func sendsTheRest(of note: NoteRecord, _ local: LocalItem, _ remote: RemoteItem) throws {
+        for file in SyncService.decodeAttachments(note.attachments) where !sentFiles.contains(file.id) {
+            try db.execute(sql: "UPDATE attachments SET uploaded = 0 WHERE id = ?", arguments: [file.data])
+            if db.changesCount > 0 { effects.hasMoreToPush = true }
+        }
+        if fate(of: note, local, remote) == .lost { try markVersionsUnsent(of: note.id) }
+        let hasSteps = try Bool.fetchOne(
+            db, sql: "SELECT EXISTS (SELECT 1 FROM note_versions WHERE note_id = ? AND sent = 0 AND NOT \(NoteVersionRecord.isDeviceLocalSQL))",
+            arguments: [note.id]
+        )
+        if hasSteps == true { effects.hasMoreToPush = true }
+    }
+
+    mutating func changed(_ id: String, endsConflict: Bool = false) {
         effects.changes.updatedIds.insert(id)
         if endsConflict { effects.hasNewConflicts = true }
     }
 
     /// The server drops the versions of a note that is deleted, so they go up with it again.
-    private func markVersionsUnsent(of id: String) throws {
+    func markVersionsUnsent(of id: String) throws {
         try db.execute(sql: "UPDATE note_versions SET sent = 0 WHERE note_id = ?", arguments: [id])
     }
 
@@ -95,7 +135,7 @@ extension SealedArrivals {
         held.parentHash = remote.chain.dropFirst().first
         held.hashChain = try NoteRecord.encoded(remote.chain)
         (held.syncHash, held.syncedAt, held.needsSync) = (remote.token, now, false)
-        (held.onlyBinned, held.deletedElsewhere) = (false, true)
+        (held.onlyBinned, held.lackedToken, held.deletedElsewhere) = (false, nil, true)
         if !held.deleted {
             (held.deleted, held.deletedAt, held.localDeletedAt) = (true, now, now)
             effects.changes.removedByServerIds.insert(note.id)
@@ -112,7 +152,7 @@ extension SealedArrivals {
     private mutating func end(
         _ conflict: ConflictInfo?, over note: NoteRecord, _ local: LocalItem, _ remote: RemoteItem
     ) throws {
-        try keepOtherSide(of: conflict, over: note, remote)
+        try keepOtherSide(of: conflict, over: note, chain: remote.chain)
         var settled = note
         try settled.accept(token: local.token, chain: remote.chain, at: now)
         try settled.update(db)
@@ -120,17 +160,57 @@ extension SealedArrivals {
         changed(note.id, endsConflict: true)
     }
 
+    /// Whether the other side came from the account as it is now.
+    func isOfThisAccount(_ conflict: ConflictInfo) -> Bool {
+        conflict.serverKeyId == joining.keyId && conflict.serverGeneration == joining.generation
+    }
+
+    /// Whether the server's copy was built on the side that the user is to choose about. This device
+    /// can know that copy already, from another's backup, but the user hasn't seen it.
+    private func hasMovedOn(from conflict: ConflictInfo, _ remote: RemoteItem) -> Bool {
+        guard isOfThisAccount(conflict),
+              let side = conflict.serverContentHash else { return false }
+        return side != remote.token && remote.chain.contains(side)
+    }
+
     /// The other side of a conflict that ends, or gets another, without anybody being asked. It
-    /// may be nowhere else, unless the server's copy was built on it: then a device knew it. A
-    /// deletion has no text to keep, and one that can't be read is no use.
-    private mutating func keepOtherSide(of conflict: ConflictInfo?, over note: NoteRecord, _ remote: RemoteItem) throws {
-        guard let conflict, conflict.serverDeletedForGoodAt == nil,
-              !(conflict.serverContentHash.map(remote.chain.contains) ?? false),
-              SyncService.decryptServerNoteForDisplay(
-                content: conflict.serverEncryptedContent, syncTags: conflict.serverEncryptedTags, key: key
-              ) != nil else { return }
+    /// may be nowhere else (`PullRules.keeping`). A deletion has no text to keep, and one that can't be read is no use.
+    /// `arrived`: what the server has now, nil if that is no note, or this device's side.
+    mutating func keepOtherSide(
+        of conflict: ConflictInfo?, over note: NoteRecord, chain: [String], _ arrived: NoteRecord? = nil
+    ) throws {
+        guard var conflict, conflict.serverDeletedForGoodAt == nil, canRead(conflict) else { return }
+        let twofold = try SyncRepository.twofoldToken(of: note.id, in: db)
+        switch try PullRules.keeping(
+            otherSide: conflict.serverContentHash, stoodForTwo: twofold != nil && twofold == conflict.serverContentHash, under: chain,
+            isElsewhere: isElsewhere(conflict, note, arrived)
+        ) {
+        case .not: return
+        case .underItsToken: break
+        case .underNewToken: conflict.serverContentHash = SyncKeys.newToken()
+        }
         try SyncService.keepServerSideInHistory(of: conflict, over: note, syncedAt: now, key: key, in: db)
         effects.hasMoreToPush = true
+    }
+
+    /// Whether all that the history would show of the other side is here already: a pin or the bin isn't in there.
+    private func isElsewhere(_ conflict: ConflictInfo, _ note: NoteRecord, _ arrived: NoteRecord?) throws -> Bool {
+        let side = try SyncService.applyingServerCopy(from: conflict, to: note, syncedAt: now, key: key, in: db)
+        let comparison = BodyComparison(key: key)
+        func isIn(_ note: NoteRecord) -> Bool {
+            var version = NoteVersionRecord.from(note, reason: "")
+            version.extra = note.extra
+            return comparison.isSame(version, as: side)
+        }
+        if try isIn(note) || isIn(readBack(note)) || arrived.map(isIn) == true { return true }
+        return try NoteVersionRecord.filter(Column("note_id") == note.id).fetchAll(db).contains { comparison.isSame($0, as: side) }
+    }
+
+    /// Whether the other side of a conflict can be read.
+    private func canRead(_ conflict: ConflictInfo) -> Bool {
+        SyncService.decryptServerNoteForDisplay(
+            content: conflict.serverEncryptedContent, syncTags: conflict.serverEncryptedTags, key: key
+        ) != nil
     }
 
     /// What became of a state that the server had accepted.
@@ -143,7 +223,8 @@ extension SealedArrivals {
     /// for its last, which can be far older: `Chain.cut` keeps the token there that a device had
     /// accepted when it settled a conflict.
     private func fate(of note: NoteRecord, _ local: LocalItem, _ remote: RemoteItem) -> Fate {
-        guard let accepted = note.isMarkedUnsent ? note.syncHash?.nonEmpty ?? local.token : local.token,
+        // Of one that the server lacked, what this device had of it is what counts, not what the server had before
+        guard let accepted = note.isMarkedUnsent ? note.lackedToken ?? note.syncHash?.nonEmpty ?? local.token : local.token,
               !remote.chain.contains(accepted), local.token.map(remote.chain.contains) != true else { return .known }
         let isCut = remote.chain.count >= Chain.maxLength && Set(remote.chain.dropLast()).isDisjoint(with: local.chain)
         return isCut ? .tooFarBack : .lost
@@ -173,7 +254,20 @@ extension SealedArrivals {
         // It can be there already, and have been lost with the note
         try markVersionsUnsent(of: note.id)
         effects.hasMoreToPush = true
-        if fate == .lost { effects.lostByServer.insert(note.id) }
+        if fate == .lost { try nameAsLost(note) }
+    }
+
+    /// Only what a server is known to have accepted. That isn't known of a state from a backup, which comes without
+    /// the time of a sync, and what is here as this device joins was for another server. Nor is it of what the account
+    /// merely lacks, unless that was found to have had it: nobody was told then, as it was to go up again.
+    private mutating func nameAsLost(_ note: NoteRecord) throws {
+        if isJoining { return }
+        if let lacked = note.lackedToken {
+            let lost = try String.fetchOne(db, sql: "SELECT lost_token FROM notes WHERE id = ?", arguments: [note.id])
+            if lost == lacked { effects.lostByServer.insert(note.id) }
+        } else if note.syncedAt?.nonEmpty != nil, !note.isMarkedUnsent || note.syncHash?.nonEmpty != nil {
+            effects.lostByServer.insert(note.id)
+        }
     }
 
     /// Whether nothing would change by storing what arrived, flags and all.
@@ -196,9 +290,9 @@ extension SealedArrivals {
     ) throws {
         if let conflict, conflict.serverContentHash == remote.token, conflict.serverDeletedForGoodAt == nil,
            try conflict.holdsServerSideWhole(in: db) { return }
-        try keepOtherSide(of: conflict, over: note, remote)
-
         let theirs = try items.note(from: body, held: note, at: now)
+        try keepOtherSide(of: conflict, over: note, chain: remote.chain, theirs)
+
         var asked = try side(of: note)
         asked.serverContent = body.content
         asked.serverTags = body.tags
@@ -221,7 +315,16 @@ extension SealedArrivals {
 
         var waiting = note
         waiting.syncHash = try note.isMarkedUnsent ? note.syncHash : note.ownToken(keys: items.keys)
-        (waiting.contentHash, waiting.needsSync, waiting.onlyBinned) = (local.token, true, false)
+        (waiting.contentHash, waiting.needsSync, waiting.onlyBinned, waiting.lackedToken) = (local.token, true, false, nil)
+        // It can know of that copy, but the person doesn't
+        let held = ChainItem(
+            contentHash: local.token, parentHash: note.parentHash, hashChain: local.chain, acceptedToken: waiting.syncHash
+        )
+        if let side = Chain.apart(held, from: remote.chain, with: SyncKeys.newToken()) {
+            (waiting.contentHash, waiting.parentHash) = (side.revision.contentHash, side.revision.parentHash)
+            (waiting.hashChain, waiting.syncHash) = (try NoteRecord.encoded(side.revision.hashChain), side.acceptedToken)
+            if let token = remote.token { try SyncRepository.markTwofold(token, of: note.id, in: db) }
+        }
         try waiting.update(db)
         try save(asked, from: remote, parent: body.parentHash)
     }
@@ -233,8 +336,8 @@ extension SealedArrivals {
     ) throws {
         if let conflict, conflict.serverContentHash == remote.token, conflict.serverDeletedForGoodAt != nil,
            try conflict.holdsServerSideWhole(in: db) { return }
-        try keepOtherSide(of: conflict, over: note, remote)
-        var asked = try conflict ?? side(of: note)
+        try keepOtherSide(of: conflict, over: note, chain: remote.chain)
+        var asked = try conflict.flatMap { canRead($0) ? $0 : nil } ?? side(of: note)
         asked.serverDeletedForGoodAt = body.deletedAt
         // One from before joining may lack them
         asked.serverCreatedAt = asked.serverCreatedAt ?? note.createdAt
@@ -329,7 +432,7 @@ extension NoteRecord {
     /// A server has this very state.
     mutating func accept(token: String?, chain: [String], at now: String) throws {
         (contentHash, syncHash, syncedAt, needsSync) = (token, token, now, false)
-        (onlyBinned, deletedElsewhere) = (false, false)
+        (onlyBinned, lackedToken, deletedElsewhere) = (false, nil, false)
         hashChain = try Self.encoded(chain)
     }
 }

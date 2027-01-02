@@ -18,7 +18,7 @@ struct JoinedWritesTests {
         state.keyManager.unlockWithKeyData(Data(repeating: 7, count: 32))
         state.isLocked = false
         let sync = SyncRepository(db: try #require(state.db))
-        if joined { try sync.join(syncKey: syncKey, generation: 1, keyId: SyncKeys(syncKey: syncKey).keyId, key: key) }
+        if joined { try sync.join(syncKey: syncKey, generation: 1, keyId: SyncKeys(syncKey: syncKey).keyId, keyUpdatedAt: nil, key: key) }
         let ids = try (0..<notes).map { try #require(try state.createNote(content: "first \($0)")).id }
         try TestVaults.execute(state, "UPDATE notes SET needs_sync = 0, sync_hash = content_hash, version = 1", [])
         try await state.loadNotes()

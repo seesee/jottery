@@ -141,12 +141,12 @@ struct JoinedChangeTests {
             let before = try vault.note(asStored: noteId)
             var edit = NoteEditorFields(note: try vault.note())
             #expect(try vault.notes.saveWaitingEdit(
-                edit, baseHash: base, heldAt: "2026-01-04T00:00:00.000Z", historyOnly: only, key: key))
+                edit, baseHash: base, heldAt: "2026-01-04T00:00:00.000Z", historyOnly: only, key: key) == .inNote)
             #expect(try vault.storedVersions().isEmpty, "it says what the note says")
             edit.content = "waited"
 
             #expect(try vault.notes.saveWaitingEdit(
-                edit, baseHash: base, heldAt: "2026-01-04T00:00:00.000Z", historyOnly: only, key: key))
+                edit, baseHash: base, heldAt: "2026-01-04T00:00:00.000Z", historyOnly: only, key: key) == .inHistory)
 
             #expect(try vault.note(asStored: noteId) == before)
             #expect(try vault.storedVersions() == ["uuid 3 2026-01-04T00:00:00.000Z pre-overwrite token<own: waited"])
@@ -194,8 +194,8 @@ struct JoinedChangeTests {
         #expect(try vault.storedVersions() == [kept("pre-overwrite", from: .unhashed)])
     }
 
-    /// What this device alone had before it joined goes on being its own: it gets no
-    /// number, and isn't stored a second time.
+    /// What this device alone had before it joined goes on being its own: it gets no number. The note has a new
+    /// token since, as its hash may not have moved with its last change, so its next version is another state.
     @Test func aVersionOnlyThisDeviceHasStaysSo() throws {
         let vault = try ChangeVault(.unsent)
         let record = try #require(try vault.notes.getRaw(id: noteId))
@@ -206,9 +206,12 @@ struct JoinedChangeTests {
 
         try vault.notes.markSynced(id: noteId, syncedAt: "2026-01-06T00:00:00.000Z", serverVersion: 4)
         let accepted = try #require(try vault.notes.getRaw(id: noteId))
-        try vault.versions.createVersion(from: accepted, reason: "sync", key: key)
+        #expect(accepted.contentHash != record.contentHash)
+        for _ in 0..<2 { try vault.versions.createVersion(from: accepted, reason: "sync", key: key) }
 
-        #expect(try vault.versions.getVersions(noteId: noteId).map(\.versionKey) == held)
+        let keys = try vault.versions.getVersions(noteId: noteId).map(\.versionKey)
+        #expect(keys.count == 2 && keys.contains(held[0]))
+        #expect(keys.filter { $0.contains(":local:") } == held)
     }
 
     /// As when it was made before its note had one.
@@ -230,7 +233,7 @@ struct JoinedChangeTests {
             "deleted_at": "-", "version": "0", "word_wrap": "1", "syntax_language": "markdown", "show_preview": "0",
             "color": "-", "content_hash": "token", "parent_hash": "-", "hash_chain": "token", "needs_sync": "1",
             "sync_hash": "-", "local_deleted_at": "-", "from_inbox": "0", "only_binned": "0", "deleted_elsewhere": "0",
-            "extra": "-",
+            "extra": "-", "is_brought": "0", "lacked_token": "-", "lost_token": "-", "twofold_token": "-",
         ].merging(fields) { $1 }
     }
 
@@ -663,12 +666,13 @@ struct JoinedChangeTests {
 
         if leavesFirst { try vault.sync.leave() }
         let syncKey = hasNewKey ? Data(repeating: 10, count: 32) : ChangeVault.syncKey
-        try vault.sync.join(syncKey: syncKey, generation: 2, keyId: SyncKeys(syncKey: syncKey).keyId, key: key)
+        try vault.sync.join(syncKey: syncKey, generation: 2, keyId: SyncKeys(syncKey: syncKey).keyId, keyUpdatedAt: nil, key: key)
         #expect(try await vault.service.resolveConflict(noteId: noteId, strategy: .keepServer))
 
         let stored = try #require(try vault.note(asStored: noteId))
         #expect(stored["content"] == "theirs")
-        #expect(stored["hash_chain"] == "token,server,server-parent,accepted")
+        // What the other account had accepted is no token, so joining left it out
+        #expect(stored["hash_chain"] == "token,server,server-parent")
         #expect(stored["needs_sync"] == "1")
     }
 
@@ -809,7 +813,7 @@ struct JoinedChangeTests {
         try state.saveSearch(name: "one", query: "#one")
         try state.saveSearch(name: "two", query: "#two")
         try #require(state.syncRepo).join(syncKey: ChangeVault.syncKey, generation: 1,
-                                          keyId: SyncKeys(syncKey: ChangeVault.syncKey).keyId, key: key)
+                                          keyId: SyncKeys(syncKey: ChangeVault.syncKey).keyId, keyUpdatedAt: nil, key: key)
 
         func expectToken(after name: String, _ action: () async throws -> Void) async throws {
             try await database.write {
@@ -1053,18 +1057,34 @@ struct ChangeSitesTests {
             ".delete(db", "arrived.save(db", "DeletionRecord.deleteOne(db", "deletion.save(db", "id).save(db", "id).save(db",
             "nil).insert(db", "pushed.update(db", "rebased.update(db",
         ],
+        // One notes what the account had and lost
         "SealedArrivals+Notes.swift": [
-            ".cancelDeletion(", "arrived.save(db", "held.update(db", "note.update(db", "settled.update(db", "waiting.update(db",
+            ".cancelDeletion(", "UPDATE notes", "arrived.save(db", "held.update(db", "settled.update(db", "waiting.update(db",
+        ],
+        // Joining: what the account lacks is to go up, and what it has under the same token is settled
+        "SealedArrivals+Joining.swift": [
+            "UPDATE notes", "deletion.delete(db", "deletion.update(db", "note.update(db", "search.update(db",
+        ],
+        // Before it, every item gets the token that it goes by, and in it a mark for what the account has. One notes which
+        // token of a conflict stood for two states
+        "SyncRepository+Joining.swift": [
+            "UPDATE \\(", "UPDATE \\(", "UPDATE \\(", "UPDATE notes", "UPDATE notes", "UPDATE notes", "UPDATE saved_searches",
         ],
         // The first marks a note that the server has lost, under the token that it has
         "SealedSync+Push.swift": [
             "UPDATE notes", "changed.update(db", "deletion.update(db", "held.save(db", "item.save(db", "note.update(db", "search.update(db",
         ],
+        // What a move brought is forgotten with the account
+        "SyncRepository+Sealed.swift": [
+            "UPDATE notes", "UPDATE notes", "UPDATE saved_searches", "heldAt).save(db", "noteId).save(db", "own.update(db", "replaced.save(db",
+        ],
+        // Moving: a copy of a note under a new id, with its versions. Later states of it are changes like any others
+        "SealedMove+Copies.swift": ["made.insert(db", "version.insert(db", "version.insert(db"],
         // Other tables
+        "SyncRepository+Move.swift": ["item.insert(db"],
         "EncryptionRepository.swift": ["metadata.save(db"],
         "SettingsRepository.swift": ["settings.save(db"],
         "SyncRepository.swift": ["record.save(db"],
-        "SyncRepository+Sealed.swift": ["heldAt).save(db", "noteId).save(db", "own.update(db", "replaced.save(db"],
         "VaultFromBackup.swift": ["metadata.insert(db"],
         "VersionRepository.swift": [
             "record.insert(db", "record.insert(db", "version.delete(db", "version.insert(db", "version.insert(db", "version.insert(db",

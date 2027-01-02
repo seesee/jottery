@@ -38,6 +38,9 @@ final class AppState {
     var syncEnabled: Bool = false
     var syncStatusMessage: String?
 
+    /// What the synced account needs from the person.
+    @ObservationIgnored private(set) lazy var account = SyncedAccount(app: self)
+
     /// Set when a Face ID unlock finds that the account has no wrapped key on
     /// the server. `MainView` then asks for the notes password once, so the key
     /// can be published (see `checkAccountKeyAfterBiometricUnlock()`).
@@ -200,6 +203,8 @@ final class AppState {
     /// The last edit that went into a new note, as its own had been deleted. Until the editor
     /// has heard of that, it can hand it over again, with more.
     @ObservationIgnored var editInNewNote: (edit: NoteEditorFields, id: String, newFileIds: [String: String])?
+    /// Notes that an import or a restore on this device left in the bin, locked or archived.
+    @ObservationIgnored var replacedHere: Set<String> = []
     /// Swept at launch, lock and wipe, so nothing decrypted outlives the session.
     @ObservationIgnored var temporaryFiles = TemporaryFiles.shared
     @ObservationIgnored var attachmentThumbnails = AttachmentThumbnails.shared
@@ -748,18 +753,33 @@ final class AppState {
         // Background envelope setup (non-fatal). Legacy vaults are migrated;
         // envelope vaults have the server key published if it is missing, which
         // repairs accounts whose first device never uploaded one.
-        if settings.syncEnabled {
-            Task {
-                await EnvelopeService.tryEnvelopeSetup(
-                    appState: self,
-                    password: password,
-                    masterKey: key,
-                    vault: metadata
-                )
-            }
+        seeToAccount(password: password) { app in
+            _ = await EnvelopeService.tryEnvelopeSetup(
+                appState: app,
+                password: password,
+                masterKey: key,
+                vault: metadata
+            )
         }
 
         return true
+    }
+
+    /// After an unlock, by Face ID if there's no `password`: find out what the account needs, before the first sync of a
+    /// device that hasn't joined a sealed one. Then `keepKey`, which is version 1's upkeep of the account's key, unless
+    /// that has nothing to do with the account any more.
+    func seeToAccount(password: String?, _ keepKey: @escaping @MainActor (AppState) async -> Void) {
+        guard settings.syncEnabled else { return }
+        account.begin { [weak self] in
+            guard let self, await !account.followUp(password: password), !isLocked else { return }
+            Task { await keepKey(self) }
+        }
+    }
+
+    /// Everything that a joining or a move can have stored. An open editor keeps its text, and takes the rest from the list.
+    func readAgain() async {
+        do { try await loadNotes() } catch { Log.debug("[Sync] could not read the vault again: \(error)") }
+        if let syncService { await showWaitingConflicts(of: syncService) }
     }
 
     /// Clean up what older builds left in the vault. Runs on every unlock, and
@@ -853,13 +873,7 @@ final class AppState {
     /// `static` (and takes no `self`) so it can run inside `Task.detached`
     /// without capturing the MainActor-isolated `AppState` instance.
     nonisolated private static func verifyWithToken(_ json: String, key: SymmetricKey) -> Bool {
-        do {
-            let encrypted = try CryptoService.parseEncryptedJSON(json)
-            let plaintext = try CryptoService.decryptText(encrypted, key: key)
-            return plaintext == EncryptionMetadata.verificationPlaintext
-        } catch {
-            return false
-        }
+        EncryptionMetadata.isToken(json, of: key)
     }
 
     /// Verify the key by decrypting one note from the database.
@@ -922,7 +936,7 @@ final class AppState {
                     isTyped: true, key: key
                 )
             } catch let error as AppStateError where error.meansNewNote {
-                try saveEditInNewNote(NoteEditorFields(note: pending), over: base)
+                try saveEditInNewNote(NoteEditorFields(note: pending), over: base, held: pending)
             }
             pendingEditorNote = nil
             return true
@@ -1096,6 +1110,8 @@ final class AppState {
         needsNotesPasswordForAccountKey = false
         pendingAccountKeyMerge = nil
         accountKeyNotice = nil
+        forgetSealedKeySending()
+        account.forget()
     }
 
     /// Clear the account a device has left from the database, the key of a sealed
@@ -1181,43 +1197,47 @@ final class AppState {
     /// The user agreed to move this vault onto the account's key.
     func mergeOntoAccountKey(_ pending: PendingAccountKeyMerge) async {
         pendingAccountKeyMerge = nil
-        let connection = db?.syncTurns.connection
         do {
-            try await switchVaultToMasterKey(pending.accountKey, notesPassword: pending.notesPassword)
+            // The server has it wrapped with the password that opened it
+            try await switchVaultToMasterKey(
+                pending.accountKey, notesPassword: pending.notesPassword, isNewToServer: pending.hasNewPassword
+            )
         } catch {
             Log.debug("[Envelope] Merging onto the account key failed: \(error)")
             reportError(L.syncMergeFailedOnUnlock)
-            return
         }
-        // The server has it wrapped with the password that opened it
-        if pending.hasNewPassword {
-            sendKey(
-                pending.accountKey, wrappedWith: pending.notesPassword, vault: try? encryptionRepo?.get(),
-                over: connection
-            )
-        }
+    }
+
+    /// What became of the wrapped key of the last password change, on a device that has joined a sealed
+    /// account. Nil if it still waits. After `passwordChangedElsewhere`, the user has to hear that new
+    /// devices need the password of the other one. `SyncRepository.keyMark` says so for as long as it's true.
+    private(set) var sealedKeySending: SealedVaultService.KeySending?
+    /// Counts them, as the answer to one can come after the next has begun, or after the account was left.
+    @ObservationIgnored private var sealedKeySendings = 0
+
+    private func forgetSealedKeySending() {
+        sealedKeySending = nil
+        sealedKeySendings += 1
     }
 
     /// The last of these, for tests to wait for.
     @ObservationIgnored private(set) var keySending: Task<Void, Never>?
 
-    /// After a password change. A failure is kept and retried at the next unlock or sync, so the user only
-    /// needs telling. `vault` is the vault with that password: if it has another by the time the key is
-    /// wrapped, that change sends its own. `connection` is the one to the account whose key it is.
-    private func sendKey(
-        _ masterKey: Data, wrappedWith newPassword: String, vault: EncryptionMetadata?, over connection: Int?
-    ) {
-        guard settings.syncEnabled, let syncRepo, let encryptionRepo else { return }
+    /// The account's key under a new notes password, to be stored with that. Nil if no server has one.
+    private func accountKey(_ masterKey: Data, under newPassword: String) async throws -> WaitingAccountKey? {
+        guard settings.syncEnabled, let syncRepo else { return nil }
+        return try await EnvelopeService.waitingKey(syncRepo: syncRepo, newPassword: newPassword, masterKeyData: masterKey)
+    }
+
+    /// After a password change, which has stored `waiting`. If this fails, it's retried at the next unlock or
+    /// sync, so the user only needs telling.
+    private func send(_ waiting: WaitingAccountKey) {
+        guard let syncRepo else { return }
         keySending = Task { [syncClient] in
-            let uploaded = await EnvelopeService.changePasswordServer(
-                syncRepo: syncRepo,
-                syncClient: syncClient,
-                newPassword: newPassword,
-                masterKeyData: masterKey,
-                over: connection,
-                isCurrent: { vault.flatMap { (try? encryptionRepo.get())?.hasSameLock(as: $0) } != false }
+            let isSent = await EnvelopeService.sendWaitingKey(
+                syncRepo: syncRepo, syncClient: syncClient, over: waiting.connection
             )
-            if !uploaded { reportError(L.changePasswordServerKeyPending, duration: .seconds(8)) }
+            if !isSent { reportError(L.changePasswordServerKeyPending, duration: .seconds(8)) }
         }
     }
 
@@ -1619,14 +1639,18 @@ final class AppState {
             NoteEditorFields(note: edit), baseHash: waiting.baseHash, base: waiting.base, heldAt: waiting.heldAt,
             historyOnly: waiting.historyOnly || pendingEditorNote?.id == edit.id, key: key
         )
-        if found {
+        if found != .nowhere {
             refreshNoteFromStore(id: edit.id)
+            // An older one that a newer edit has followed isn't missed
+            if found == .inHistory, !waiting.historyOnly, pendingEditorNote?.id != edit.id, account.isJoined {
+                reportWhenSeen(L.account(.lateHistory))
+            }
             return
         }
         guard waiting.historyOnly else {
             let base = waiting.loaded
                 ?? waiting.base.flatMap { try? noteRepo.decrypt($0, key: key) }.map { NoteEditorFields(note: $0) }
-            return try saveEditInNewNote(NoteEditorFields(note: edit), over: base)
+            return try saveEditInNewNote(NoteEditorFields(note: edit), over: base, held: edit)
         }
         // There's no history to go into any more, and the newer edit has a new note already
         let note = try noteRepo.create(
@@ -1871,16 +1895,17 @@ final class AppState {
     // MARK: - Conflict Resolution
 
     /// `shown` is the conflict as the user has seen it.
-    func resolveConflict(noteId: String, strategy: ConflictResolutionStrategy, shown: ConflictInfo? = nil) async throws {
+    @discardableResult
+    func resolveConflict(noteId: String, strategy: ConflictResolutionStrategy, shown: ConflictInfo? = nil) async throws -> Bool {
         // Asked before anything is saved: the list can outlast the service that
         // found the conflict, and then there's nothing to resolve.
         guard let service = syncService,
               await service.pendingConflicts.contains(where: { $0.id == noteId }) else {
             pendingConflicts.removeAll { $0.id == noteId }
-            return
+            return false
         }
         // It locked, or sync ended, while that was being asked.
-        guard syncService === service else { return }
+        guard syncService === service else { return false }
 
         // One left over from an earlier attempt is part of the local side too.
         do {
@@ -1924,7 +1949,7 @@ final class AppState {
         let remaining = await service.pendingConflicts
         // Not after a lock, which has cleared them.
         if syncService === service { pendingConflicts = remaining }
-        guard resolved else { return }
+        guard resolved else { return false }
         // One held meanwhile, by another attempt that failed, is from before this
         // choice. The hash needn't show it: Keep Mine leaves that as it was.
         for index in waitingEdits.indices where waitingEdits[index].note.id == noteId {
@@ -1935,6 +1960,7 @@ final class AppState {
         // Sync immediately so keepLocal pushes the resolved note and keepBoth
         // pushes the duplicate — no manual refresh needed.
         await triggerSync()
+        return true
     }
 
     // MARK: - Attachments
@@ -2259,7 +2285,11 @@ final class AppState {
         guard syncService === service else { return }
         if changes.hasNewConflicts { await showWaitingConflicts(of: service) }
         guard syncService === service else { return }
-        if !changes.isFromFailedSync { lastSyncAt = Date() }
+        if !changes.isFromFailedSync {
+            lastSyncAt = Date()
+            if let outcome = await service.sealedOutcome, syncService === service { account.hasSynced(outcome) }
+            account.syncSucceeded()
+        }
         if changes.removesManyNotes {
             notesRemovedByServer = Array(Set(notesRemovedByServer).union(changes.removedByServerIds))
         }
@@ -2317,6 +2347,7 @@ final class AppState {
         Task { [weak self, service] in
             await self?.showWaitingConflicts(of: service)
             await self?.follow(service)
+            await self?.account.waitUntilSeen()
             await service.startSSE()
             await self?.triggerSync()
         }
@@ -2333,6 +2364,10 @@ final class AppState {
         }
         await service.setUnsavedTextHandler { [weak self] in
             _ = await self?.flushPendingEditorNote()
+        }
+        await service.setFailureHandler { [weak self, weak service] error in
+            guard let self, let service, await syncService === service else { return }
+            await account.syncFailed(error)
         }
     }
 
@@ -2369,6 +2404,8 @@ final class AppState {
             Log.debug("[Sync] triggerSync: sync already in progress — skipping")
             return
         }
+        // It would only be turned away. What was written goes up once that is over
+        guard !account.isWorking else { return }
         Log.debug("[Sync] triggerSync: starting sync cycle")
         isSyncing = true
         syncError = nil
@@ -2443,10 +2480,11 @@ final class AppState {
                 try? await loadNotes()
                 return abandonSync()
             }
-            syncError = [SyncEndpoint.describeSyncFailure(error), tooLarge?.attachmentsMessage]
+            syncError = [account.describe(error), tooLarge?.attachmentsMessage]
                 .compactMap { $0 }.joined(separator: "\n")
             syncStatusMessage = nil
             isSyncing = false
+            await account.syncFailed(error)
             if let delay = SyncRetry.delay(after: error, attempt: syncRetryAttempts) {
                 syncRetryAttempts += 1
                 scheduleAutoSync(after: .seconds(delay))
@@ -2500,10 +2538,11 @@ final class AppState {
                 try? await loadNotes()
                 return abandonSync()
             }
-            syncError = [SyncEndpoint.describeSyncFailure(error), tooLarge?.attachmentsMessage]
+            syncError = [account.describe(error), tooLarge?.attachmentsMessage]
                 .compactMap { $0 }.joined(separator: "\n")
             syncStatusMessage = nil
             isSyncing = false
+            await account.syncFailed(error)
         }
     }
 
@@ -2586,6 +2625,7 @@ final class AppState {
             // Genuinely backgrounded — stop SSE and record timestamp for auto-lock.
             noteEnteredBackground()
             isInBackground = true
+            if !isLocked { account.wentAway() }
             saveBeforeSuspension()
             Task { await syncService?.stopSSE() }
         case .inactive:
@@ -2608,6 +2648,7 @@ final class AppState {
             let wasBackgrounded = backgroundedAt != nil
             backgroundedAt = nil
             keyManager.recordActivity()
+            account.cameBack()
             importSharedInboxItems()
             reportWhatWaited()
             // Only restart SSE and sync when returning from genuine background
@@ -2766,12 +2807,16 @@ final class AppState {
                 }
             }
 
+            let rewrapped = try await syncKey(under: newPassword, key: SymmetricKey(data: masterKeyData))
+            let waiting = try await accountKey(masterKeyData, under: newPassword)
             // Synchronous: local re-wrap (throws on failure so the UI sees the error)
             try EnvelopeService.changePasswordLocal(
                 encryptionRepo: encryptionRepo,
                 newPassword: newPassword,
                 masterKeyData: masterKeyData,
-                replacing: metadata
+                replacing: metadata,
+                owing: rewrapped,
+                sending: waiting
             )
             pendingAccountKeyMerge?.notesPassword = newPassword
 
@@ -2781,10 +2826,8 @@ final class AppState {
             }
 
             // Background: server re-wrap
-            sendKey(
-                masterKeyData, wrappedWith: newPassword, vault: try encryptionRepo.get(),
-                over: db?.syncTurns.connection
-            )
+            if rewrapped.joining != nil { return sendOwedKey(under: newPassword) }
+            if let waiting { send(waiting) }
         } else {
             // LEGACY PATH: full re-encryption
             guard let saltData = metadata.saltData else {
@@ -2823,13 +2866,15 @@ final class AppState {
             var newMetadata = metadata
             newMetadata.salt = newSalt.base64EncodedString()
             newMetadata.verification = verificationJSON
-            try await performReKey(of: metadata, to: newKey) { [newMetadata] in
+            let rewrapped = try await syncKey(under: newPassword, key: currentKey)
+            try await performReKey(
+                of: metadata, to: newKey, whenStored: { self.pendingAccountKeyMerge?.notesPassword = newPassword }
+            ) { [newMetadata] in
                 try VaultReKeyService.reKey(
-                    database: db, from: currentKey, to: newKey, newMetadata: newMetadata
+                    database: db, from: currentKey, to: newKey, newMetadata: newMetadata, owing: rewrapped
                 )
             }
-
-            pendingAccountKeyMerge?.notesPassword = newPassword
+            if rewrapped.joining != nil { return sendOwedKey(under: newPassword) }
 
             // Try envelope migration after legacy password change. Not while the user is asked about the
             // account's key: that is wrapped with the old password until they answer.
@@ -2846,6 +2891,41 @@ final class AppState {
         }
     }
 
+    /// The key of the sealed account that this device has joined, and the one that it has pending, wrapped with
+    /// a new notes password. `key` is the vault's of now.
+    private func syncKey(under newPassword: String, key: SymmetricKey) async throws -> SyncKeyRewrapped {
+        guard let db else { return .notJoined }
+        return try await SealedVaultService.rewrapped(db: db, key: key, password: newPassword)
+    }
+
+    /// Send what the change of the password left the server owed. If that fails, the next sync does it.
+    private func sendOwedKey(under newPassword: String) {
+        forgetSealedKeySending()
+        guard settings.syncEnabled else { return }
+        keySending = Task { [syncService, sealedKeySendings] in
+            do {
+                guard let syncService else { throw SealedSyncStop.offline }
+                let vault = try await syncService.sealedVault()
+                var result = try await vault.sendOwedKey(password: newPassword)
+                // The account may have the pending key instead
+                if [.vaultChanged, .nothingOwed].contains(result) {
+                    let ofPending = try await vault.sendPendingKey(password: newPassword)
+                    if ofPending != .nothingOwed { result = ofPending }
+                }
+                guard sealedKeySendings == self.sealedKeySendings else { return }
+                sealedKeySending = result
+                if result == .passwordChangedElsewhere { account.passwordWasChangedElsewhere() } else { account.showPassword() }
+            } catch SealedSyncStop.left {
+                // Nothing is owed to an account that was left
+            } catch {
+                Log.debug("[Sealed] the server is still owed the key under the new password: \(error)")
+                // A later change sends its own, and says what becomes of it
+                guard sealedKeySendings == self.sealedKeySendings else { return }
+                reportError(L.changePasswordServerKeyPending, duration: .seconds(8))
+            }
+        }
+    }
+
     // MARK: - Re-keying the Vault
 
     /// Move the whole vault onto `newKeyData` and make it this device's key,
@@ -2854,11 +2934,13 @@ final class AppState {
     /// (`VaultReKeyService.ReKeyError`).
     ///
     /// Used to merge this device's notes into an account that already has a
-    /// different key, and when a legacy vault moves onto the account's key.
+    /// different key, and when a legacy vault moves onto the account's key. With
+    /// `isNewToServer`, the server is sent that key under `notesPassword`, as it has it under another.
     @discardableResult
     func switchVaultToMasterKey(
         _ newKeyData: Data,
-        notesPassword: String
+        notesPassword: String,
+        isNewToServer: Bool = false
     ) async throws -> VaultReKeyService.Summary {
         guard let db, let encryptionRepo, let oldKey = keyManager.masterKey,
               let current = try encryptionRepo.get() else {
@@ -2868,10 +2950,12 @@ final class AppState {
         let newMetadata = try await Task.detached(priority: .userInitiated) {
             try EnvelopeService.envelopeMetadata(for: newKeyData, localPassword: notesPassword, current: current)
         }.value
+        let waiting = isNewToServer ? try await accountKey(newKeyData, under: notesPassword) : nil
         let summary = try await performReKey(of: current, to: newKey) {
-            try VaultReKeyService.reKey(database: db, from: oldKey, to: newKey, newMetadata: newMetadata)
+            try VaultReKeyService.reKey(database: db, from: oldKey, to: newKey, newMetadata: newMetadata, sending: waiting)
         }
         Log.debug("[ReKey] Vault moved to a new master key: \(summary)")
+        if let waiting { send(waiting) }
         return summary
     }
 
@@ -2882,11 +2966,12 @@ final class AppState {
     /// tags under the old key. Sync is restarted afterwards on the new key.
     ///
     /// `vault` is what the new metadata was made from. If the vault has got another password or key since,
-    /// nothing changes.
+    /// nothing changes. `whenStored` is for what has to be so before anything else can use the vault again.
     @discardableResult
     private func performReKey(
         of vault: EncryptionMetadata,
         to newKey: SymmetricKey,
+        whenStored: () -> Void = {},
         _ reKey: @escaping @Sendable () throws -> VaultReKeyService.Summary
     ) async throws -> VaultReKeyService.Summary {
         guard !isReKeying, let encryptionRepo else { throw AppStateError.vaultBusy }
@@ -2914,6 +2999,7 @@ final class AppState {
             if syncWasRunning { setupSync() }
             throw error
         }
+        whenStored()
         // Nothing can run between these two: saving reopens with the key in place.
         isReKeying = false
         await didChangeMasterKey(to: newKey, restartSync: syncWasRunning)
@@ -3044,6 +3130,8 @@ enum AppStateError: LocalizedError, Equatable {
     case vaultBusy
     /// The vault was being re-encrypted, or got another password or key, as its password was to change.
     case passwordNotChanged
+    /// Another call is giving the sealed account its first key. This one has sent nothing.
+    case firstKeyBusy
     /// A new notes password is shorter than `PasswordPolicy` allows.
     case passwordTooShort
     /// A version can't be restored, as this file of its can't be had.
@@ -3052,9 +3140,11 @@ enum AppStateError: LocalizedError, Equatable {
     case noteNotFound
     /// It was locked or archived before that.
     case noteReadOnly
+    /// What is stored of it doesn't open.
+    case noteUnreadable
 
     /// Whether what was typed in the note can only go into a new one.
-    var meansNewNote: Bool { self == .noteNotFound || self == .noteReadOnly }
+    var meansNewNote: Bool { [.noteNotFound, .noteReadOnly, .noteUnreadable].contains(self) }
 
     var errorDescription: String? {
         switch self {
@@ -3065,10 +3155,11 @@ enum AppStateError: LocalizedError, Equatable {
         case .syncBusy: return L.appErrorSyncBusy
         case .vaultBusy: return L.vaultBusy
         case .passwordNotChanged: return L.changePasswordNotChanged
+        case .firstKeyBusy: return L.appErrorFirstKeyBusy
         case .passwordTooShort: return L.notesPasswordTooShort(PasswordPolicy.minimumNotesPasswordLength)
         case .versionAttachmentUnavailable(let filename): return L.errorVersionAttachmentUnavailable(filename)
         case .noteNotFound: return L.previewNoteNotFound
-        case .noteReadOnly: return L.errorCouldntSaveNote
+        case .noteReadOnly, .noteUnreadable: return L.errorCouldntSaveNote
         }
     }
 }

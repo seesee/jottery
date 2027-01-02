@@ -58,7 +58,7 @@ jobs:
 
       # Package.resolved holds the package versions the app was tested with,
       # so resolution must not move them. Tried again because GitHub sometimes
-      # breaks off a download, and five jobs each make three.
+      # breaks off a download, and six jobs each make three.
       - name: Fetch the packages
         working-directory: ios-native/Jottery
         run: |
@@ -109,6 +109,61 @@ jobs:
         if: failure()
         with:
           name: ios-test-results-${{ strategy.job-index }}
+          path: ios-native/Jottery/TestResults.xcresult
+          retention-days: 7
+
+  # Of each kind 200 instead of the suite's 8. The faults that it is for show in a few of them
+  random-devices:
+    name: iOS Random Devices
+    runs-on: xcode-27
+    # About twelve go to the build and the simulator. The lives take under five on a
+    # developer's Mac, and up to five times as long on the runner
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # As in the tests above
+      - name: Fetch the packages
+        working-directory: ios-native/Jottery
+        run: |
+          for attempt in 1 2 3; do
+            xcodebuild -resolvePackageDependencies \
+              -project Jottery.xcodeproj \
+              -scheme Jottery \
+              -disableAutomaticPackageResolution && exit 0
+            echo "::warning::Fetching the packages failed (attempt $attempt of 3)"
+            # What a broken download left behind makes the next one fail too
+            rm -rf ~/Library/Caches/org.swift.swiftpm/repositories
+            sleep 15
+          done
+          exit 1
+
+      # They open no web page, so nothing has to run by itself as above
+      - name: Run 200 random lives of each kind
+        working-directory: ios-native/Jottery
+        shell: bash  # Which stops at a failure in a pipe too
+        env:
+          TEST_RUNNER_RANDOM_SEEDS: 1-200
+        run: |
+          xcodebuild test \
+            -project Jottery.xcodeproj \
+            -scheme Jottery \
+            -destination 'platform=iOS Simulator,name=iPhone 17' \
+            -disableAutomaticPackageResolution \
+            -only-testing:JotteryTests/SealedSyncDevicesTests \
+            -resultBundlePath TestResults.xcresult | tee "$RUNNER_TEMP/random-devices.log"
+          # Each of the four kinds says this once it's done, if it was given the seeds.
+          # With another name for the suite none would run, and that passes too
+          test "$(grep -c 'Done: \[' "$RUNNER_TEMP/random-devices.log")" -eq 4
+
+      - name: Upload test results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: ios-test-results-random-devices
           path: ios-native/Jottery/TestResults.xcresult
           retention-days: 7
 
