@@ -6,8 +6,8 @@ import GRDB
 // that stores it (`SyncRepository.join`). What it holds from before is then held against what the account has,
 // by the sync that follows at once, or by the next one if that is stopped. That needs no password any more.
 //
-// `SyncService.join` does it in the turn of a sync. Nothing in the interface calls it until sealed sync is
-// switched on (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
+// `SyncService.join` does it in the turn of a sync. It runs only for accounts of a
+// server with `SEALED_SYNC`.
 
 /// What came of asking to join. `isIn`: whether this device is in the account all the same, by this try or an
 /// earlier one, and if only by a key that the account had before. Nothing of version 1 syncs then, and the next
