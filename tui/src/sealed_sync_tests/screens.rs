@@ -20,7 +20,7 @@ use crate::api::SessionClient;
 use crate::change_tests::vault::token;
 use crate::repository::account_answers::{AccountAnswers, Answer};
 use crate::db::Database;
-use crate::sealed_sync::lock::{while_a_note_is_open, LOCK_SUFFIX, NOTE_LOCK_SUFFIX};
+use crate::sealed_sync::lock::{alone, while_a_note_is_open, LOCK_SUFFIX, NOTE_LOCK_SUFFIX};
 use crate::test_support::{database_password, made_up, text_of};
 use crate::sealed_account::Need;
 use crate::sealed_move::MovePurpose;
@@ -176,6 +176,13 @@ fn until(what: &str, is_so: impl Fn() -> bool) {
         assert!(begun.elapsed() < FOR_EVER, "it never comes to this: {what}");
         std::thread::yield_now();
     }
+}
+
+/// Wait for what a lock has ended, and nobody hears of any more, to give the turn of a sync back. The server is
+/// at rest before that: its last answer is still to be read
+#[track_caller]
+fn until_it_lets_go(device: &Device) {
+    until("what ran has let go", || alone(device.conn()).is_some());
 }
 
 /// Only letters and digits are compared, as the ends of lines come between. A dialogue is read without what
@@ -461,7 +468,7 @@ fn the_vault_still_locks_itself_during_a_move_which_the_next_unlock_goes_on_with
         });
         until("it locks itself", || person.tick().app(|app| !app.is_unlocked()));
         drop(go_on);
-        until("the server is at rest", || server.is_at_rest());
+        until_it_lets_go(device);
         server.behave();
         person.app(|app| app.sync_in_background = false);
         person.unlock().reads(done);
@@ -1212,7 +1219,7 @@ fn a_joining_that_a_lock_ends_goes_on_with_the_next_unlock() {
     until("the request arrives", || is_reached.try_recv().is_ok());
     person.lock();
     drop(go_on);
-    until("the server is at rest", || account.server.is_at_rest());
+    until_it_lets_go(&device);
     account.server.behave();
     person.app(|app| app.sync_in_background = false);
     person.unlock().reads_nothing_of("join.title");
