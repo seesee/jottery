@@ -88,7 +88,7 @@ impl Need {
 /// What a look at the account has found
 #[derive(Debug)]
 pub struct Looked {
-    /// None if the server couldn't be asked, so that what was known stays
+    /// None if the server couldn't be asked, or another sync has the vault, so that what was known stays
     pub need: Option<Need>,
     /// This device is in the account, and the server lets accounts move
     pub can_replace_key: bool,
@@ -180,7 +180,7 @@ fn look_at(joiner: &Joiner<'_>, password: Option<&str>, is_unlock: bool, on_page
             };
             *is_under_way = true;
             match give_first_key(joiner, &account, password, &mut *on_page)? {
-                Given::Joined(result) => Ok(after(joiner.conn, PasswordFor::Own, result, true)),
+                Given::Joined(result) => Ok(after(PasswordFor::Own, result, true)),
                 // Another device was first, whose key the same password may open
                 Given::Taken(reading) if reading.vault.as_ref().is_some_and(|vault| matches!(vault.state, VaultState::Ready(_))) => {
                     Ok(join_or_ask(joiner, &reading, is_joined, Some(password), on_page))
@@ -221,12 +221,12 @@ fn join_or_ask(joiner: &Joiner<'_>, reading: &Reading, was_in: bool, password: O
         _ if was_in => PasswordFor::Replaced,
         _ => PasswordFor::Upgraded,
     };
-    after(joiner.conn, why, join(joiner, password, on_page), password.is_some())
+    after(why, join(joiner, password, on_page), password.is_some())
 }
 
 /// What is left to ask after a joining, which is nothing if this device is in with the key of now
-fn after(conn: &Connection, why: PasswordFor, result: JoinResult, had_password: bool) -> Looked {
-    let need = need_after(conn, why, &result, had_password);
+fn after(why: PasswordFor, result: JoinResult, had_password: bool) -> Looked {
+    let need = need_after(why, &result, had_password);
     let (stop, error) = match &result {
         JoinResult::SyncIsRunning => (Some(StopReason::AlreadySyncing.into()), None),
         JoinResult::Stopped { stop, .. } => (Some(*stop), None),
@@ -237,11 +237,12 @@ fn after(conn: &Connection, why: PasswordFor, result: JoinResult, had_password: 
 }
 
 /// None if nothing is known that wasn't before. `had_password`: there was one to try.
-pub fn need_after(conn: &Connection, why: PasswordFor, result: &JoinResult, had_password: bool) -> Option<Need> {
+pub fn need_after(why: PasswordFor, result: &JoinResult, had_password: bool) -> Option<Need> {
     let ask = |is_in, has_own_key, trouble, is_another| Some(Need::Password { why, is_in, has_own_key, trouble, is_another });
     match *result {
         JoinResult::Joined { .. } | JoinResult::Stopped { is_in_now: true, .. } => Some(Need::Nothing),
-        JoinResult::SyncIsRunning => ask(SealedSyncRepository::new(conn).is_joined().unwrap_or(false), false, None, false),
+        // No password was tried, and the sync that runs can be what gets this device in
+        JoinResult::SyncIsRunning => None,
         JoinResult::WrongPassword { has_own_key, is_in } => ask(is_in, has_own_key, None, false),
         // One that was given has opened a key then
         JoinResult::NeedsPassword { has_own_key, is_in } => ask(is_in, has_own_key, None, is_in && had_password),

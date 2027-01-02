@@ -1226,6 +1226,53 @@ fn a_joining_that_a_lock_ends_goes_on_with_the_next_unlock() {
     assert_eq!(person.app(|app| app.all_notes().len()), 3, "{}", person.screen());
 }
 
+/// What the last unlock began can be at a request still, as the server is slow, and has the turn of a sync
+/// until it's through. Nobody is asked for anything because of that, and it goes on by itself
+#[test]
+fn an_unlock_before_the_last_one_s_sync_has_let_go_asks_for_nothing_and_goes_on_soon() {
+    type Begin = fn() -> (Account, Device);
+    let cases: [(&str, Begin); 3] = [
+        ("one page is in", || {
+            let theirs = made_up();
+            let (account, device) = halfway_in(&theirs);
+            {
+                let person = Person::at(&device);
+                let mut pages = 0;
+                account.server.before(move |seen| {
+                    pages += usize::from(seen.is("POST sync/pull"));
+                    (pages > 1).then(Reply::lost)
+                });
+                person.unlock().key('u').enter(&theirs);
+            }
+            assert!(device.sealed().is_joining().unwrap());
+            account.server.behave();
+            (account, device)
+        }),
+        ("the account's key is still to be opened, by this vault's password", || halfway_in(database_password())),
+        ("the account is still to get its first key", || {
+            let server = FakeServer::new();
+            let device = apart(server.empty_account());
+            for number in 1..4 {
+                device.write(&id(number), &format!("number {number}"));
+            }
+            (Account::existing(&server, device.account.clone(), [0; 32]), device)
+        }),
+    ];
+    for (name, begin) in cases {
+        let (_account, device) = begin();
+        let person = Person::at(&device);
+        let turn = alone(device.conn()).unwrap();
+        person.unlock().reads_nothing_of("join.title");
+        assert!(!device.sealed().is_joined().unwrap() || device.sealed().is_joining().unwrap(), "{name}");
+        drop(turn);
+        // The seconds that it waits are over
+        person.app(|app| assert!(app.sync_paused_until.take().is_some(), "{name}"));
+        person.tick().reads_nothing_of("join.title");
+        assert_eq!(person.app(|app| (app.all_notes().len(), app.account.need.clone())), (3, Need::Nothing), "{name}:\n{}", person.screen());
+        assert!(device.sealed().is_joined().unwrap() && !device.sealed().is_joining().unwrap(), "{name}");
+    }
+}
+
 #[test]
 fn with_two_passwords_the_other_way_out_is_this_device_s() {
     let theirs = made_up();
