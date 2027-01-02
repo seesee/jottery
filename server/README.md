@@ -257,6 +257,8 @@ The second version of the sync protocol, under `/api/v2`. Everything synced is a
 
 `SEALED_SYNC` is `false` by default, and then no account can move: a first key and the start of a move get 403 with `code: "sealed_sync_off"`. Every account syncs as before, from any version of the apps.
 
+**Leave it off in 1.9.0.** While an account moves, a request that reaches the server very late can put an older text of a note back. It is rare, and will be mended in a later release. Nothing of the kind happens while sealed sync is off.
+
 **Leave it off until every device of every account is on 1.9.0 or later.** Those are the first apps that can use it. Before you turn it on:
 
 - **It is for the whole server.** The apps then offer each user the upgrade. One device does it for the account, and the others then join with the notes password. An account that has nothing on the server yet starts on sealed sync without being asked.
