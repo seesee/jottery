@@ -178,6 +178,30 @@ struct SealedSyncDevicesTests {
         #expect(isDone.withLock { $0 })
     }
 
+    /// The only thing that runs here by a clock is the other request, whose end says that the time is up.
+    @Test("On a slow machine nobody is given up on as the person types, as a life would then go on beside the typing", arguments: [true, false])
+    func aSlowAnswerIsWaitedFor(hasOwnLimit: Bool) async throws {
+        let isTimeUp = DispatchSemaphore(value: 0)
+        let server = ScriptedServer { _, _ in
+            isTimeUp.wait()
+            return .status(200)
+        }
+        func ask(_ host: String, _ configuration: URLSessionConfiguration) async -> URLError.Code? {
+            configuration.timeoutIntervalForRequest = hasOwnLimit ? 120 : 0.1
+            var request = URLRequest(url: URL(string: "https://\(host)/api/v2/vault")!)
+            if hasOwnLimit { request.timeoutInterval = 0.1 }
+            do { _ = try await URLSession(configuration: configuration).data(for: request) } catch { return (error as? URLError)?.code }
+            return nil
+        }
+        async let answer = ask(server.host, server.configuration)
+        for await _ in server.events { break }
+        let silent = URLSessionConfiguration.ephemeral
+        silent.protocolClasses = [SilentTransport.self]
+        #expect(await ask("silent.example", silent) == .timedOut)
+        isTimeUp.signal()
+        #expect(await answer == nil)
+    }
+
     @Test(arguments: Household.Life.allCases) func everyDeviceEndsWithTheSameAndNoTextIsLost(_ life: Household.Life) async throws {
         let environment = ProcessInfo.processInfo.environment
         let bounds = environment["RANDOM_SEEDS"]?.split(separator: "-").compactMap { UInt64($0) }
@@ -195,4 +219,12 @@ struct SealedSyncDevicesTests {
         }
         if bounds != nil { print("Done: \(Household.done.withLock { $0 }.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" })") }
     }
+}
+
+/// Never answers, and leaves a request the limit that it has.
+private final class SilentTransport: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {}
+    override func stopLoading() {}
 }

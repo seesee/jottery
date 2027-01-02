@@ -10,7 +10,7 @@ final class ScriptedServer: Sendable {
         let method, url: String
         let headers: [String: String]
         let body: Data
-        /// How long the client waits without a byte.
+        /// How long the client would wait without a byte. Here it waits on: see `ScriptedTransport`.
         let timeout: TimeInterval
 
         /// Without the scheme, the host and `/api`.
@@ -126,7 +126,16 @@ final class ScriptedServer: Sendable {
 
 private final class ScriptedTransport: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    /// URLSession goes by the limit of the request that this returns. No client gives up here by the machine's clock: a
+    /// script can have a person do all sorts of things first, which takes a busy machine more than the app's 30 seconds.
+    /// A test that is about a limit answers with `.failure(.timedOut)`.
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        let patient = (request as NSURLRequest).mutableCopy() as! NSMutableURLRequest
+        if property(forKey: ownLimit, in: request) == nil { setProperty(request.timeoutInterval, forKey: ownLimit, in: patient) }
+        patient.timeoutInterval = SealedClient.TimeLimit.whole
+        return patient as URLRequest
+    }
+    private static let ownLimit = "the limit that the client gave it"
     override func stopLoading() { ScriptedServer.answering(request.url?.host)?.ended() }
 
     override func startLoading() {
@@ -138,7 +147,7 @@ private final class ScriptedTransport: URLProtocol, @unchecked Sendable {
         let asked = ScriptedServer.Request(
             method: request.httpMethod ?? "", url: url.absoluteString, headers: request.allHTTPHeaderFields ?? [:],
             body: request.httpBody ?? request.httpBodyStream.map(Self.read) ?? Data(),
-            timeout: request.timeoutInterval
+            timeout: Self.property(forKey: Self.ownLimit, in: request) as? TimeInterval ?? request.timeoutInterval
         )
         // All requests of all tests start on one thread: a script that holds one would hold every other
         server.beginsAnswer()
